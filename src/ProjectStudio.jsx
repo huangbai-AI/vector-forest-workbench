@@ -48,6 +48,7 @@ function StepEditor({ step, project, members, current, draft, onDraft, blockers,
   const projectLink = current.link || project.link
   const documentLink = draft.link || projectLink
   const canRead = /\/\b(?:docx|wiki)\//.test(documentLink || '')
+  const isMobileNoAi = typeof window !== 'undefined' && !window.webkit?.messageHandlers?.localCli && window.matchMedia?.('(max-width: 860px)').matches
 
   async function act(kind, task) {
     setWork(kind)
@@ -65,8 +66,8 @@ function StepEditor({ step, project, members, current, draft, onDraft, blockers,
       </select></label>
       <label>节点资料链接<input type="url" placeholder="粘贴文档或素材链接" value={draft.link || ''} onChange={event => update({ link: event.target.value })}/></label>
     </div>
-    {step.ai && <div className="studio-AI-tools">
-      <Button size="sm" type="button" variant="outline" disabled={Boolean(work)} onClick={() => setShowAssist(value => !value)}><Sparkles size={15}/>AI 起草</Button>
+    {step.ai && (!isMobileNoAi || canRead || source) && <div className="studio-AI-tools">
+      {!isMobileNoAi && <Button size="sm" type="button" variant="outline" disabled={Boolean(work)} onClick={() => setShowAssist(value => !value)}><Sparkles size={15}/>AI 起草</Button>}
       {canRead && <Button size="sm" type="button" variant="ghost" disabled={Boolean(work)} onClick={() => act('read', async () => {
         setSource(await request('content.read', { projectId: project.id, url: documentLink }))
       })}><FileText size={15}/>{work === 'read' ? '正在读取飞书…' : source ? '重新读取飞书' : '读取飞书资料'}</Button>}

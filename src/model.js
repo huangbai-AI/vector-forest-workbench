@@ -43,6 +43,13 @@ export const stagePeriod = (stage, project, atStart) => {
 }
 
 export const reviewKinds = [roughKind, ...fineKinds]
-export const videoTypes = { mp4:'video/mp4', mov:'video/quicktime', webm:'video/webm' }
+export const videoTypes = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+}
 export const videoLimit = 1024 ** 3
 export const videoReviewLink = (stageId, videoId) => '#review/' + stageId + '/' + videoId

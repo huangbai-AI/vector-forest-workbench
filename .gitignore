@@ -7,3 +7,15 @@ data/
 .env.*
 !.env.example
 .vercel/
+macos-app/*.app/
+macos-app/*.dmg
+macos-app/release/
+.DS_Store
+installers/
+public/downloads/*.apk
+public/downloads/*.dmg
+mobile-app/android/build/
+mobile-app/android/*.apk
+mobile-app/android/*.keystore
+mobile-app/android/res/
+mobile-app/android/icon-*.png

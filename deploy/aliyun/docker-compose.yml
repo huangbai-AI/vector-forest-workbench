@@ -1,0 +1,34 @@
+services:
+  workbench:
+    build:
+      context: ../..
+      dockerfile: deploy/aliyun/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4173
+      WORKBENCH_DATA: /data
+    volumes:
+      - workbench_data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file:
+      - .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - workbench
+
+volumes:
+  workbench_data:
+  caddy_data:
+  caddy_config:

@@ -2,9 +2,38 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#fafafa" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="向量森林" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>向量森林 · 项目工作台</title>
+    <script>
+      (function () {
+        if (!Array.prototype.at) Array.prototype.at = function (n) { n = Math.trunc(n) || 0; if (n < 0) n += this.length; return (n < 0 || n >= this.length) ? undefined : this[n]; };
+        if (!String.prototype.at) String.prototype.at = function (n) { n = Math.trunc(n) || 0; if (n < 0) n += this.length; return (n < 0 || n >= this.length) ? undefined : this.charAt(n); };
+        if (!Object.hasOwn) Object.hasOwn = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+        if (window.crypto && !window.crypto.randomUUID) {
+          window.crypto.randomUUID = function () {
+            var b = new Uint8Array(16);
+            window.crypto.getRandomValues(b);
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            var h = Array.from(b, function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+            return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+          };
+        }
+        window.addEventListener('error', function (e) {
+          var r = document.getElementById('root');
+          if (r && !r.childElementCount) r.innerHTML = '<div style="padding:32px;font-family:-apple-system,sans-serif;color:#333"><h3>页面加载异常</h3><p style="color:#666;font-size:13px">' + String(e.message || e.error || '未知错误') + '</p><button onclick="location.reload()" style="padding:6px 14px;border-radius:6px;border:1px solid #ccc;background:#fff;cursor:pointer">重新加载</button></div>';
+        });
+      })();
+    </script>
   </head>
   <body><div id="root"></div><script type="module" src="/src/App.jsx"></script></body>
 </html>

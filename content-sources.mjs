@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { generateText } from 'ai'
-import { cloud, fail } from './storage.mjs'
+import { cloud, fail, readJson } from './storage.mjs'
+import { checkLocalCli, runAntigravityCli, runCodexCli } from './local-cli.mjs'
 
 const runFile = promisify(execFile)
 const documentLimit = 20000
@@ -14,10 +15,13 @@ const textValue = (value, limit) => typeof value === 'string' ? value.trim().sli
 function documentLink(value) {
   let url
   try { url = new URL(textValue(value, 3000)) } catch { fail('请填写有效的飞书文档链接') }
-  const host = process.env.FEISHU_DOC_HOST?.trim().toLowerCase() || ''
-  if (!host) fail('请先为工作台配置团队飞书域名', 503)
+  const configuredHost = process.env.FEISHU_DOC_HOST?.trim().toLowerCase() || ''
+  const hostname = url.hostname.toLowerCase()
+  const isFeishuHost = configuredHost
+    ? hostname === configuredHost
+    : (hostname.endsWith('.feishu.cn') || hostname.endsWith('.larksuite.com'))
   const path = url.pathname.match(/^\/(docx|wiki)\/([A-Za-z0-9]{8,128})\/?$/)
-  if (url.protocol !== 'https:' || url.hostname !== host || url.username || url.password || url.port || !path) {
+  if (url.protocol !== 'https:' || !isFeishuHost || url.username || url.password || url.port || !path) {
     fail('请填写团队的飞书云文档或知识库文档链接')
   }
   return { type: path[1], token: path[2], sourceUrl: `${url.origin}/${path[1]}/${path[2]}` }
@@ -87,15 +91,49 @@ async function readSharedDocument(link, appId, appSecret) {
   return { title: metadata.data?.document?.title || titleFromWiki, text: body.data?.content }
 }
 
+async function readPublicDocument(link) {
+  try {
+    const res = await fetch(link.sourceUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+      },
+      signal: AbortSignal.timeout(10000),
+    })
+    if (!res.ok) return null
+    const html = await res.text()
+    const title = html.match(/<title>([^<]+)<\/title>/i)?.[1]?.replace(/\s*[-–|]\s*飞书云文档.*$/, '').trim() || ''
+    const desc = html.match(/<meta[^>]+name="description"[^>]+content="([^"]+)"/i)?.[1]?.trim() || ''
+    // Extract embedded plain text blocks if publicly exposed in SSR payload
+    const blocks = [...html.matchAll(/"text"\s*:\s*"([^"\\]{4,2000})"/g)]
+      .map(m => m[1].replace(/\\n/g, '\n').trim())
+      .filter(t => t && !/^(https?:|function|window\.|var |const )/.test(t))
+    const unique = [...new Set(blocks)]
+    const body = unique.length >= 3 ? unique.join('\n') : desc
+    if (body && body.length >= 20 && !/登录|扫码|请先登录/.test(body)) {
+      return { title: title || '飞书文档', text: body }
+    }
+  } catch {}
+  return null
+}
+
 async function readLocalDocument(link) {
   let payload
   try {
+    const env = {
+      ...process.env,
+      PATH: [process.env.HOME ? `${process.env.HOME}/.local/bin` : '', '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH || ''].filter(Boolean).join(':'),
+    }
     const { stdout } = await runFile('lark-cli', ['docs', '+fetch', '--doc', link.sourceUrl, '--as', 'user', '--doc-format', 'markdown'], {
-      encoding: 'utf8', timeout: 12000, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+      encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env,
     })
     payload = JSON.parse(stdout)
   } catch (error) {
-    if (error.code === 'ENOENT') fail('本机尚未安装飞书命令行，可配置飞书应用后再读取', 503)
+    if (error.code === 'ENOENT') {
+      const pub = await readPublicDocument(link)
+      if (pub) return pub
+      fail('本机尚未配置飞书应用（FEISHU_APP_ID / FEISHU_APP_SECRET）或 lark-cli。私有文档请先复制正文粘贴到下方「飞书脚本」，再点「AI 生成标题与文案」', 503)
+    }
     if (permissionFailure(error.stdout || error.stderr)) fail('当前飞书账号没有文档读取权限或登录已失效', 403)
     if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') fail('文档内容较长，可复制需要的章节到工作台', 413)
     fail('本机飞书暂时无法读取此文档，请核对登录和链接', 502)
@@ -156,7 +194,51 @@ async function completeWithProvider({ key, base, model, system, prompt, maxOutpu
   return textValue(result?.choices?.[0]?.message?.content, 18000)
 }
 
-export async function completeWorkbenchText({ system, prompt, maxOutputTokens = 2300 }) {
+export async function resolveGeminiFallback(actorId) {
+  let apiKey = process.env.GEMINI_API_KEY?.trim() || ''
+  let model = process.env.WORKBENCH_GEMINI_MODEL?.trim() || 'gemini-3.6-flash'
+  let baseUrl = 'https://generativelanguage.googleapis.com/v1beta'
+  try {
+    const loaded = await readJson('agents.json', () => ({ users: {} }))
+    const users = loaded.data?.users || {}
+    const orderedBuckets = actorId && users[actorId]
+      ? [users[actorId], ...Object.entries(users).filter(([id]) => id !== actorId).map(([, b]) => b)]
+      : Object.values(users)
+    for (const bucket of orderedBuckets) {
+      const hit = (bucket.items || []).find(item => item.provider === 'gemini' && item.apiKey)
+      if (hit) {
+        apiKey = hit.apiKey
+        if (hit.model) model = hit.model
+        if (hit.baseUrl) baseUrl = hit.baseUrl
+        break
+      }
+    }
+  } catch {}
+  return apiKey ? { apiKey, model, baseUrl } : null
+}
+
+async function completeWithGemini({ apiKey, model, baseUrl, system, prompt, maxOutputTokens }) {
+  const url = `${baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+  let response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { maxOutputTokens },
+      }),
+      signal: AbortSignal.timeout(60000),
+    })
+  } catch { modelFailure() }
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) fail(payload?.error?.message || `Gemini 接口返回 ${response.status}`, 502)
+  const parts = payload?.candidates?.[0]?.content?.parts || []
+  return textValue(parts.map(p => p.text).filter(Boolean).join('\n'), 18000)
+}
+
+export async function completeWorkbenchText({ system, prompt, maxOutputTokens = 2300, actorId = '' }) {
   const base = process.env.WORKBENCH_AI_BASE_URL?.trim()
   const key = process.env.WORKBENCH_AI_API_KEY?.trim()
   const model = process.env.WORKBENCH_AI_TEXT_MODEL?.trim()
@@ -165,19 +247,93 @@ export async function completeWorkbenchText({ system, prompt, maxOutputTokens = 
     if (!base || !key || !model) fail('自有 AI 接口配置不完整，请联系管理员设置地址、密钥和文字模型', 503)
     text = await completeWithProvider({ key, base, model, system, prompt, maxOutputTokens })
   } else {
-    if (!cloud && !process.env.AI_GATEWAY_API_KEY && !process.env.VERCEL_OIDC_TOKEN) {
-      fail('AI 尚未配置，可以先手动起草，或由管理员连接 AI 接口', 503)
+    if (!cloud) {
+      const codex = await checkLocalCli('codex-cli')
+      if (codex.installed) {
+        try {
+          text = textValue(await runCodexCli({ system, prompt }), 18000)
+        } catch (error) {
+          console.error('Codex CLI text fallback:', error.message)
+        }
+      }
+      if (!text) {
+        const agyCli = await checkLocalCli('antigravity-cli')
+        if (agyCli.installed) {
+          try {
+            text = textValue(await runAntigravityCli({ system, prompt }), 18000)
+          } catch (error) {
+            console.error('Antigravity CLI text fallback:', error.message)
+          }
+        }
+      }
     }
-    try {
-      const result = await generateText({
-        model: process.env.WORKBENCH_AI_GATEWAY_MODEL?.trim() || 'openai/gpt-5-mini',
-        maxOutputTokens, maxRetries: 0, system, prompt, abortSignal: AbortSignal.timeout(60000),
-      })
-      text = textValue(result.text, 18000)
-    } catch (error) { modelFailure(error.statusCode, true) }
+    if (!text) {
+      const gemini = await resolveGeminiFallback(actorId)
+      if (gemini) {
+        text = await completeWithGemini({ ...gemini, system, prompt, maxOutputTokens })
+      } else {
+        if (!cloud && !process.env.AI_GATEWAY_API_KEY && !process.env.VERCEL_OIDC_TOKEN) {
+          fail('未检测到本机 Codex / Gemini CLI，请在终端登录 CLI 后重试', 503)
+        }
+        try {
+          const result = await generateText({
+            model: process.env.WORKBENCH_AI_GATEWAY_MODEL?.trim() || 'openai/gpt-5-mini',
+            maxOutputTokens, maxRetries: 0, system, prompt, abortSignal: AbortSignal.timeout(60000),
+          })
+          text = textValue(result.text, 18000)
+        } catch (error) { modelFailure(error.statusCode, true) }
+      }
+    }
   }
   if (!text) fail('AI 这次没有返回正文，请调整要求后重试', 502)
   return text
+}
+
+function stripEmoji(text) {
+  return String(text || '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+export async function generateVideoPackaging({ script, actorId = '' }) {
+  const cleanScript = textValue(script, 14000)
+  if (cleanScript.length < 10) fail('脚本内容太短，请先同步飞书脚本或输入至少 10 字内容')
+  const system = [
+    '你是“设计师黄白”的视频标题与小红书文案助手。风格专业、高效、克制、重工具和具体结果，绝不写浮夸营销套话，也不编造脚本里没出现过的事实或数据。',
+    '请严格只返回一个 JSON 对象，不要附加 markdown 代码块或额外解释，字段如下：',
+    '- titles：长度为 6 的数组，每一项为 {"angle":"角度名","text":"标题内容"}，严格对应以下 6 个不同角度，每条 16-26 个汉字、1-2 句短句，必须为纯文字，严禁包含任何 emoji 表情、图标或特殊图形符号：',
+    '  1) 极速看懂型（时间承诺如 30s看懂/40秒搞定/1分钟看懂 + 具体成果）',
+    '  2) 拆解步数型（Howto / 3步看懂 / 3招拆解 + 核心玩法）',
+    '  3) 对比盘点型（【A vs B】或【核心卖点】+ 数字盘点/对比）',
+    '  4) 轻悬念反差型（克制反差如 对不起！/ 别被同事发现 / 一个让我惊讶的...）',
+    '  5) 结果冲击型（0基础手搓 / 大师级XX / 一键实现XX自由）',
+    '  6) 第一人称实测型（实测X天 / 我把自己的... / 用完XX后我...）',
+    '- copies：长度为 2 的数组，每一项为 {"label":"版本名","text":"小红书发布文案"}，每版 150-240 字，末尾带 3-5 个精准话题标签（#标签）：',
+    '  1) 干货拆解版：一句话亮出主题和核心价值 → 分点列出 2-4 个要点 → 轻量收尾引导收藏',
+    '  2) 轻口播分享版：第一人称真实体验切入 → 克制幽默分享最惊艳的 1-2 个亮点 → 评论区互动/领取资料引导',
+  ].join('\n')
+  const raw = await completeWorkbenchText({
+    system,
+    prompt: '以下是本期视频脚本，请提炼并生成 6 个纯文字视频标题（不要任何 emoji）和 2 个小红书视频文案版本：\n\n' + cleanScript,
+    maxOutputTokens: 2600,
+    actorId,
+  })
+  const parsed = JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0] || '{}')
+  const titles = (Array.isArray(parsed.titles) ? parsed.titles : [])
+    .map((item, idx) => typeof item === 'string'
+      ? { angle: `版本 ${idx + 1}`, text: stripEmoji(textValue(item, 120)) }
+      : { angle: textValue(item?.angle, 30) || `版本 ${idx + 1}`, text: stripEmoji(textValue(item?.text, 120)) })
+    .filter(item => item.text)
+    .slice(0, 6)
+  const copies = (Array.isArray(parsed.copies) ? parsed.copies : [])
+    .map((item, idx) => typeof item === 'string'
+      ? { label: idx === 0 ? '干货拆解版' : '轻口播分享版', text: textValue(item, 3000) }
+      : { label: textValue(item?.label, 30) || (idx === 0 ? '干货拆解版' : '轻口播分享版'), text: textValue(item?.text, 3000) })
+    .filter(item => item.text)
+    .slice(0, 2)
+  if (!titles.length || !copies.length) fail('AI 未能按格式返回标题和文案，请重试', 502)
+  return { titles, copies }
 }
 
 const writingTasks = {

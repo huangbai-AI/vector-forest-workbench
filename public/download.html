@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f4f5f7" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <title>下载向量森林客户端 · 安卓 / iOS / macOS</title>
+  <style>
+    :root {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+      color: #171717;
+      background: #f4f5f7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      padding: calc(28px + env(safe-area-inset-top, 0px)) 16px calc(32px + env(safe-area-inset-bottom, 0px));
+      display: grid;
+      place-items: center;
+    }
+    .wrap {
+      width: min(460px, 100%);
+      display: grid;
+      gap: 14px;
+    }
+    .hero {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 20px;
+      padding: 26px 22px 22px;
+      text-align: center;
+      display: grid;
+      justify-items: center;
+      gap: 10px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+    }
+    .app-icon {
+      width: 68px;
+      height: 68px;
+      border-radius: 17px;
+      overflow: hidden;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+    }
+    .app-icon img { width: 100%; height: 100%; display: block; }
+    h1 { margin: 4px 0 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { margin: 0; font-size: 13px; color: #6b7280; line-height: 1.55; }
+    .wechat-tip {
+      display: none;
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      font-size: 12.5px;
+      line-height: 1.5;
+      text-align: left;
+    }
+    .wechat-tip.show { display: block; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 16px;
+      padding: 16px 18px;
+      display: grid;
+      gap: 10px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.02);
+    }
+    .card.recommended {
+      border-color: #171717;
+      box-shadow: 0 0 0 1px #171717;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-head strong { font-size: 15.5px; font-weight: 660; }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #f3f4f6;
+      color: #4b5563;
+    }
+    .card.recommended .badge {
+      background: #171717;
+      color: #ffffff;
+    }
+    .desc { margin: 0; font-size: 12.5px; color: #6b7280; line-height: 1.55; }
+    .steps {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12px;
+      color: #4b5563;
+      line-height: 1.6;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 11px;
+      background: #f3f4f6;
+      color: #171717;
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 620;
+      border: 1px solid #e5e7eb;
+      transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .btn:active { transform: scale(0.97); }
+    .card.recommended .btn, .btn.primary {
+      background: #171717;
+      border-color: #171717;
+      color: #ffffff;
+    }
+    .foot {
+      text-align: center;
+      font-size: 12.5px;
+      color: #6b7280;
+      padding-top: 4px;
+    }
+    .foot a { color: #171717; font-weight: 560; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="hero">
+      <div class="app-icon"><img src="/apple-touch-icon.png" alt="向量森林" /></div>
+      <h1>向量森林 · 项目工作台</h1>
+      <p class="sub">团队独立客户端下载 · 手机端与电脑端实时同步数据，同一账号可多设备同时在线。</p>
+      <div id="wechat-tip" class="wechat-tip">检测到当前在微信内置浏览器中打开：请点击右上角 <strong>「··· → 在默认浏览器中打开」</strong> 以直接下载安装独立 App。</div>
+    </section>
+
+    <section id="card-android" class="card">
+      <div class="card-head">
+        <strong>安卓手机客户端</strong>
+        <span class="badge" data-badge>Android APK</span>
+      </div>
+      <p class="desc">原生独立安装包（支持华为鸿蒙 4、小米澎湃、OPPO、vivo、三星等安卓 7—15+ 机型），支持相册上传视频与报销凭证、持久保持登录。</p>
+      <a class="btn" href="/downloads/workbench-android.apk">下载安卓独立安装包 (.apk)</a>
+    </section>
+
+    <section id="card-ios" class="card">
+      <div class="card-head">
+        <strong>苹果 iPhone / iPad 客户端</strong>
+        <span class="badge" data-badge>iOS 描述文件</span>
+      </div>
+      <p class="desc">独立全屏桌面应用安装包（无浏览器地址栏，完整适配灵动岛与全面屏手势）：</p>
+      <ol class="steps">
+        <li>使用 <strong>Safari 浏览器</strong>点击下方按钮，弹窗点「允许」</li>
+        <li>打开系统<strong>「设置 → 已下载描述文件 → 安装」</strong>即可生成桌面 App</li>
+      </ol>
+      <a class="btn" href="/downloads/workbench-ios.mobileconfig">下载苹果独立安装包 (.mobileconfig)</a>
+    </section>
+
+    <section id="card-mac" class="card">
+      <div class="card-head">
+        <strong>macOS 桌面客户端</strong>
+        <span class="badge" data-badge>Apple / Intel 通用</span>
+      </div>
+      <p class="desc">支持 macOS 12 及以上系统，内置本机 ChatGPT / 反重力 / LibTV CLI 零费用桥接。</p>
+      <a class="btn" href="/downloads/workbench-macos.dmg">下载 Mac 桌面安装包 (.dmg)</a>
+    </section>
+
+    <div class="foot">
+      <a href="/">直接进入网页版工作台 →</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var ua = navigator.userAgent || '';
+      if (/MicroMessenger/i.test(ua)) {
+        document.getElementById('wechat-tip').classList.add('show');
+      }
+      var targetId = /Android/i.test(ua)
+        ? 'card-android'
+        : /iPhone|iPad|iPod/i.test(ua)
+          ? 'card-ios'
+          : /Macintosh|Mac OS X/i.test(ua)
+            ? 'card-mac'
+            : '';
+      if (targetId) {
+        var el = document.getElementById(targetId);
+        if (el) {
+          el.classList.add('recommended');
+          var badge = el.querySelector('[data-badge]');
+          if (badge) badge.textContent = '推荐当前设备安装';
+          el.parentNode.insertBefore(el, el.parentNode.children[1]);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

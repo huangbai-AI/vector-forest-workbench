@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4173 --strictPort",
     "build": "vite build",
-    "start": "node server.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "start": "node -e 'import(\"node:child_process\").then(async ({execFileSync,spawn})=>{const env={...process.env,NODE_USE_ENV_PROXY:\"1\"};if(!env.HTTPS_PROXY&&!env.https_proxy&&process.platform===\"darwin\"){try{const out=execFileSync(\"scutil\",[\"--proxy\"],{encoding:\"utf8\"});const on=/HTTPSEnable\\s*:\\s*1/.test(out),h=out.match(/HTTPSProxy\\s*:\\s*(\\S+)/)?.[1],p=out.match(/HTTPSPort\\s*:\\s*(\\d+)/)?.[1];if(on&&h&&p)env.HTTPS_PROXY=env.HTTP_PROXY=`http://${h}:${p}`}catch{}}const child=spawn(process.execPath,[\"server.mjs\"],{stdio:\"inherit\",env});child.on(\"exit\",c=>process.exit(c??0))})'"
   },
   "type": "module",
   "dependencies": {

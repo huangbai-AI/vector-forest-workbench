@@ -24,6 +24,8 @@
   .review-workflow { padding:9px; }
   .review-workflow-title,.review-workflow-actions { gap:6px; }
   .review-workflow-reason-field { flex-basis:100%; }
+  .review-workflow-deadline { flex-wrap:wrap; width:100%; }
+  .review-workflow-deadline label { flex:1 1 130px; }
 }
 .review-sop-checks { display: grid; gap: 7px; border: 1px solid var(--border); border-radius: 6px; padding: 9px 10px 10px; }
 .review-sop-checks legend { padding: 0 5px; font-size: 12px; font-weight: 650; }

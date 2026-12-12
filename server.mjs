@@ -1,24 +1,44 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { generateCover, sendCoverFace, sendCoverImage } from './cover.mjs'
+import {
+  adaptHorizontalCovers, cleanupExpiredCoverHistory, finalizeCover,
+  generateCover, listCoverHistory, normalizeDocKey, sendCoverFace, sendCoverImage,
+} from './cover.mjs'
 import { cloud, fail, readJson, storagePrefix, writeJson } from './storage.mjs'
-import { acceptLocalVideo, beginVideo, commitVideo, readComments, sendVideo, updateComments } from './review.mjs'
+import {
+  acceptLocalVideo, beginVideo, cleanupExpiredReviewVideos, commitVideo, deleteVideo,
+  prepareLocalPlayback, readComments, sendVideo, syncVideoCompletion, updateComments,
+} from './review.mjs'
 import { updateReview } from './review-workflow.mjs'
 import { deliverReviewEvents } from './feishu-review.mjs'
-import { assistProjectStep, readProjectDocument } from './content-sources.mjs'
+import { assistProjectStep, generateVideoPackaging, readProjectDocument } from './content-sources.mjs'
 import { findStudioProject, saveStudioCover, saveStudioStep, studioSources } from './studio.mjs'
 import { categories, projectStates, stageStates, kinds, release, halfNumber } from './src/model.js'
 import { linkedStepKey } from './src/studio-model.js'
+import { addTopic, addTopicComment, enrichTopic, readTopics, setTopicDeleted, toggleTopicFavorite, updateTopic } from './topics.mjs'
+import { proxyTopicMedia, sendTopicThumb } from './topic-parser.mjs'
+import { currentAccount, signInAccount, signOutAccount } from './accounts.mjs'
+import { readActivity, recordActivity, visitTarget } from './activity.mjs'
+import {
+  addAttendance, addExpense, deleteAttendance, deleteExpense,
+  readTeamOps, sendOpsFile, updateAttendanceStatus, updateExpenseStatus,
+} from './team-ops.mjs'
+import {
+  acceptSkillPackage, deleteSkill, readSkills, saveSkill, sendSkillPackage,
+} from './skills.mjs'
+import {
+  chatWithAgent, clearAgentRuns, deleteAgentConfig, executeWorkbenchTool,
+  getAgentState, recordLocalAgentRun, resolveScopedToken, saveAgentConfig, setDefaultAgent,
+  testAgentConnection, workbenchToolSpecs,
+} from './agents.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 let writes = Promise.resolve()
 
 const blobPath = storagePrefix + 'workbench.json'
-const cookieName = 'workbench_session'
-const sessionSeconds = 60 * 60 * 24 * 7
 const emptyData = () => ({ revision: 0, members: [], projects: [], stages: [] })
 const loadData = (forWrite = false) => readJson(blobPath,emptyData,forWrite)
 const persist = (data, etag) => writeJson(blobPath,data,etag)
@@ -28,17 +48,6 @@ function equal(value, expected) {
   const left = Buffer.from(value)
   const right = Buffer.from(expected)
   return left.length === right.length && timingSafeEqual(left, right)
-}
-
-function sign(expires) {
-  return createHmac('sha256', process.env.WORKBENCH_PASSWORD).update(cookieName + ':' + expires).digest('hex')
-}
-
-function authorize(request) {
-  if (!cloud) return
-  const token = (request.headers.cookie || '').split(';').map(item => item.trim()).find(item => item.startsWith(cookieName + '='))
-  const [expires, signature] = (token?.slice(cookieName.length+1) || '').split('.')
-  if (!/^\d+$/.test(expires) || Number(expires) <= Date.now()/1000 || !equal(signature,sign(expires))) fail('请输入团队访问口令',401)
 }
 
 async function bodyJson(request, maximum = 65536) {
@@ -174,11 +183,54 @@ function json(response, status, value) {
 export async function api(request, response) {
   try {
     const url = new URL(request.url,'http://localhost')
+    if (request.method === 'GET' && url.pathname === '/api/app-release') {
+      return json(response, 200, {
+        version: process.env.WORKBENCH_APP_VERSION?.trim() || '0.3.0',
+        downloadUrl: process.env.WORKBENCH_APP_DOWNLOAD_URL?.trim() || '',
+        notes: process.env.WORKBENCH_APP_NOTES?.trim() || '优化审片、选题与封面生成体验',
+      })
+    }
     if (url.pathname !== '/api/workbench') return json(response, 404, { error: '找不到该地址' })
     const query = url.searchParams
-    if (cloud && !process.env.WORKBENCH_PASSWORD) fail('工作台尚未完成配置', 503)
-    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('coverImage') || query.has('coverFace')))) {
-      authorize(request)
+    if (['POST', 'PUT'].includes(request.method) && request.headers.origin && new URL(request.headers.origin).host !== request.headers.host) fail('请求来源无效', 403)
+    let actor
+    let activityAction = ''
+    let activityTarget = ''
+    async function success(value, status = 200) {
+      await recordActivity(actor, activityAction, activityTarget)
+      return json(response, status, value)
+    }
+    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('skillDownload')))) {
+      if (query.has('account')) return json(response, 200, { user: await currentAccount(request, false) })
+      if (query.has('agent_tools')) {
+        const scoped = resolveScopedToken(request)
+        if (!scoped) await currentAccount(request)
+        return json(response, 200, { tools: workbenchToolSpecs })
+      }
+      actor = await currentAccount(request)
+      if (query.has('agents')) return json(response, 200, await getAgentState(actor))
+      if (query.has('activity')) return json(response, 200, await readActivity(query, actor))
+      if (query.has('skills')) return json(response, 200, await readSkills())
+      if (query.has('skillDownload')) return await sendSkillPackage(response, query.get('skillDownload'), request.method)
+      if (query.has('ops')) return json(response, 200, await readTeamOps())
+      if (query.has('opsFile')) return await sendOpsFile(response, query.get('opsFile'), request.method)
+      if (query.has('topics')) return json(response, 200, await readTopics())
+      if (query.has('topicMedia')) {
+        const topics = await readTopics()
+        const item = topics.items.find(row => row.id === query.get('id'))
+        if (!item?.videoUrl) fail('该视频暂未获取到直链，请刷新后重试', 404)
+        return await proxyTopicMedia(item.videoUrl, request, response)
+      }
+      if (query.has('topicThumb')) {
+        const topics = await readTopics()
+        const item = topics.items.find(row => row.id === query.get('id'))
+        if (!item) fail('找不到这条选题', 404)
+        return await sendTopicThumb(item, response)
+      }
+      if (query.has('coverHistory')) {
+        const docKey = query.get('docKey') || normalizeDocKey(query.get('docUrl') || '', query.get('projectId') || '')
+        return json(response, 200, { docKey, items: await listCoverHistory(docKey) })
+      }
       if (query.has('coverFace')) return await sendCoverFace(response, request.method)
       if (query.has('coverImage')) return await sendCoverImage(response,query.get('coverImage'),request.method)
       if (query.has('analytics')) {
@@ -188,24 +240,35 @@ export async function api(request, response) {
       const { data } = await loadData()
       if (query.has('media')) return await sendVideo(data,request,response,query)
       if (query.has('comments')) return json(response,200,await readComments(data,query.get('stage'),query.get('video')))
-      return json(response, 200, data)
+      return json(response, 200, { ...data, currentAccount: actor })
+    }
+    if (request.method === 'PUT' && query.has('skillPackage')) {
+      actor = await currentAccount(request)
+      activityAction = 'skills.package'
+      activityTarget = query.get('name') || ''
+      return await success(await acceptSkillPackage(request, query.get('name') || ''), 201)
     }
     if (!cloud && request.method === 'PUT' && query.has('upload')) {
-      await acceptLocalVideo((await loadData()).data,request,query)
-      return json(response,201,{ ok:true })
+      actor = await currentAccount(request)
+      activityAction = 'video.upload'
+      const { data } = await loadData()
+      const stage = data.stages.find(item => item.id === query.get('stage'))
+      activityTarget = [data.projects.find(item => item.id === stage?.projectId)?.name, stage?.kind].filter(Boolean).join(' / ')
+      await acceptLocalVideo(data,request,query)
+      return await success({ ok:true }, 201)
     }
     if (request.method !== 'POST') return json(response, 405, { error: '请求方式不支持' })
     if (query.has('cover')) {
-      authorize(request)
-      return json(response,200,await generateCover(await bodyJson(request,3*1024*1024)))
+      actor = await currentAccount(request)
+      activityAction = 'cover.generate'
+      return await success(await generateCover(await bodyJson(request,3*1024*1024), actor.id, actor))
+    }
+    if (query.has('opsExpense')) {
+      actor = await currentAccount(request)
+      activityAction = 'ops.expense.add'
+      return await success(await addExpense(await bodyJson(request, 15 * 1024 * 1024), actor))
     }
     const body = await bodyJson(request, 256 * 1024)
-    if (cloud && body?.action === 'session.signIn') {
-      if (!equal(body.password, process.env.WORKBENCH_PASSWORD)) fail('访问口令有误',401)
-      const expires = Math.floor(Date.now()/1000) + sessionSeconds
-      response.setHeader('Set-Cookie', cookieName+'='+expires+'.'+sign(String(expires))+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age='+sessionSeconds)
-      return json(response, 200, { ok: true })
-    }
     if (cloud && body?.action === 'workspace.initialize') {
       if (!equal(request.headers['x-workbench-import-key'],process.env.WORKBENCH_IMPORT_KEY)) fail('导入凭据无效',401)
       if (!body.data || !Array.isArray(body.data.projects) || !Array.isArray(body.data.stages) || !Array.isArray(body.data.members)) fail('导入数据格式无效')
@@ -213,27 +276,142 @@ export async function api(request, response) {
       await persist({ revision: 0, projects: body.data.projects, stages: body.data.stages, members: body.data.members })
       return json(response, 201, { projects:body.data.projects.length, stages:body.data.stages.length, members:body.data.members.length })
     }
-    authorize(request)
     if (!body || typeof body.input !== 'object' || !body.input) fail('缺少需保存的数据')
-    if (body.action === 'content.read' || body.action === 'content.assist') {
+    if (body.action === 'account.register' || body.action === 'account.signIn') {
+      actor = await signInAccount(body.input, response, body.action === 'account.register')
+      const registration = writes.then(async () => {
+        const { data, etag } = await loadData(true)
+        if (!data.members.some(member => member.id === actor.id)) {
+          data.members.push({ ...actor, accountId: actor.id })
+          data.revision++
+          await persist(data, etag)
+        }
+      })
+      writes = registration.catch(() => {})
+      await registration
+      activityAction = body.action
+      return await success({ user: actor })
+    }
+    const mutateData = async change => {
+      const op = writes.then(async () => {
+        const { data, etag } = await loadData(true)
+        const updated = changeData(data, { ...change, revision: data.revision })
+        await persist(updated, etag)
+        return updated
+      })
+      writes = op.catch(() => {})
+      return op
+    }
+    if (body.action === 'agent.tool') {
+      const scoped = resolveScopedToken(request)
+      actor = scoped?.actor || await currentAccount(request)
+      activityAction = 'agent.tool'
+      activityTarget = typeof body.input.name === 'string' ? body.input.name : ''
+      return await success(await executeWorkbenchTool(body.input.name, body.input.args || {}, { actor, loadData, mutateData }))
+    }
+    actor = await currentAccount(request)
+    activityAction = body.action
+    activityTarget = [body.input.name, body.input.projectId, body.input.stageId, body.id, body.input.url, body.input.key].find(value => typeof value === 'string') || ''
+    if (body.action === 'agent.save') return await success(await saveAgentConfig(actor, body.input))
+    if (body.action === 'agent.delete') return await success(await deleteAgentConfig(actor, body.input.id))
+    if (body.action === 'agent.setDefault') return await success(await setDefaultAgent(actor, body.input.id))
+    if (body.action === 'agent.clear') return await success(await clearAgentRuns(actor))
+    if (body.action === 'agent.test') return await success(await testAgentConnection(actor, body.input.id))
+    if (body.action === 'agent.chat') {
+      const origin = process.env.WORKBENCH_ORIGIN?.trim() || `${request.headers['x-forwarded-proto'] || 'http'}://${request.headers.host || '127.0.0.1:4173'}`
+      return await success(await chatWithAgent({ actor, input: body.input, origin, loadData, mutateData }))
+    }
+    if (body.action === 'agent.recordRun') return await success(await recordLocalAgentRun(actor, body.input))
+    if (body.action === 'account.signOut') {
+      await signOutAccount(request, response)
+      return await success({ ok: true })
+    }
+    if (body.action === 'activity.visit') {
+      activityTarget = visitTarget(body.input.route)
+      return await success({ ok: true })
+    }
+    if (body.action === 'ops.expense.status') return await success(await updateExpenseStatus(body.input, actor))
+    if (body.action === 'ops.expense.delete') return await success(await deleteExpense(body.input))
+    if (body.action === 'ops.attendance.add') return await success(await addAttendance(body.input, actor))
+    if (body.action === 'ops.attendance.status') return await success(await updateAttendanceStatus(body.input, actor))
+    if (body.action === 'ops.attendance.delete') return await success(await deleteAttendance(body.input))
+    if (body.action === 'skills.save') {
+      activityAction = body.input.id ? 'skills.update' : 'skills.save'
+      activityTarget = body.input.name || body.input.githubUrl || body.input.id || ''
+      return await success(await saveSkill(body.input, actor))
+    }
+    if (body.action === 'skills.delete') {
+      activityAction = 'skills.delete'
+      activityTarget = body.input.name || body.input.id || ''
+      return await success(await deleteSkill(body.input))
+    }
+    if (body.action === 'topics.add') return await success(await addTopic(body.input, actor))
+    if (body.action === 'topics.enrich') return await success(await enrichTopic(body.input))
+    if (body.action === 'topics.update') return await success(await updateTopic(body.input, actor))
+    if (body.action === 'topics.favorite') return await success(await toggleTopicFavorite(body.input, actor))
+    if (body.action === 'topics.comment') return await success(await addTopicComment(body.input, actor))
+    if (body.action === 'topics.delete') return await success(await setTopicDeleted(body.input, actor))
+    if (body.action === 'content.read' || body.action === 'content.assist' || body.action === 'content.package') {
       const { input } = body
+      if (body.action === 'content.package') {
+        return await success(await generateVideoPackaging({ script: input.script, actorId: actor.id }))
+      }
       const project = input.projectId || body.action === 'content.assist' ? findStudioProject((await loadData()).data, input.projectId) : null
-      if (body.action === 'content.read') return json(response, 200, await readProjectDocument(input.url || project?.link))
-      return json(response, 200, await assistProjectStep({ key: input.key, projectName: project.name,
+      if (body.action === 'content.read') return await success(await readProjectDocument(input.url || project?.link))
+      return await success(await assistProjectStep({ key: input.key, projectName: project.name,
         sources: studioSources(project, input.key, input.text), instruction: input.instruction }))
     }
-    if (body.action === 'video.begin') return json(response,200,await beginVideo((await loadData()).data,body.input))
-    if (body.action === 'comments.update') return json(response,200,await updateComments((await loadData()).data,body.input))
+    if (body.action === 'cover.finalize') {
+      const items = await finalizeCover(body.input)
+      return await success({ items })
+    }
+    if (body.action === 'cover.adaptHorizontal') {
+      const adapted = await adaptHorizontalCovers(body.input, actor.id)
+      return await success(adapted)
+    }
+    if (body.action === 'video.begin') {
+      const result = await beginVideo((await loadData()).data, body.input)
+      activityTarget = body.input.name
+      return await success(result)
+    }
+    if (body.action === 'comments.update') {
+      activityAction = body.input.operation === 'status' ? (body.input.resolved ? 'comments.resolved' : 'comments.open') : 'comments.' + body.input.operation
+      const { data } = await loadData()
+      const stage = data.stages.find(item => item.id === body.input.stageId)
+      activityTarget = [data.projects.find(item => item.id === stage?.projectId)?.name, stage?.kind].filter(Boolean).join(' / ')
+      const comments = await updateComments(data, body.input, actor)
+      const allResolved = comments.items.length > 0 && comments.items.every(item => item.resolved)
+      const syncOp = writes.then(async () => {
+        const latest = await loadData(true)
+        const latestStage = latest.data.stages.find(item => item.id === body.input.stageId)
+        if (syncVideoCompletion(latestStage, body.input.videoId, allResolved)) {
+          latest.data.revision++
+          await persist(latest.data, latest.etag)
+        }
+      })
+      writes = syncOp.catch(() => {})
+      await syncOp
+      return await success(comments)
+    }
     const operation = writes.then(async () => {
       const { data, etag } = await loadData(true)
-      if (['review.submit', 'review.decide', 'review.sync'].includes(body.action)) {
+      const stage = data.stages.find(item => item.id === (body.input.stageId || body.id))
+      const project = data.projects.find(item => item.id === (body.input.projectId || stage?.projectId || body.id))
+      activityTarget = [project?.name, stage?.kind].filter(Boolean).join(' / ') || activityTarget
+      if (['review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
         const { input, action } = body
-        if (action === 'review.decide') {
-          if (!process.env.WORKBENCH_REVIEW_CODE) fail('审核口令尚未配置', 503)
-          if (!equal(input.reviewCode, process.env.WORKBENCH_REVIEW_CODE)) fail('审核口令有误', 403)
-        }
+        input.submitter = actor.name
         const review = updateReview(data, action, input, validDate)
         if (review.changed) {
+          const video = stage.videos.find(item => item.id === input.videoId)
+          if (video.review) {
+            video.review.updatedBy = actor
+            if (action === 'review.submit') video.review.submittedBy = actor
+            if (action === 'review.decide') {
+              video.review.decidedBy = actor
+              if (input.decision === 'approved') syncVideoCompletion(stage, input.videoId, true)
+            }
+          }
           data.revision++
           await persist(data, etag)
         }
@@ -241,9 +419,36 @@ export async function api(request, response) {
       }
       if (body.action === 'video.commit') {
         if (await commitVideo(data,body.input)) {
+          const committed = stage.videos.find(item => item.id === body.input.videoId)
+          committed.uploadedBy = actor
           data.revision++
           await persist(data,etag)
+          if (!cloud) {
+            const targetStageId = stage.id
+            const targetVideo = { ...committed }
+            void prepareLocalPlayback(targetStageId, targetVideo).then(result => {
+              const mark = writes.then(async () => {
+                const loaded = await loadData(true)
+                const st = loaded.data.stages.find(s => s.id === targetStageId)
+                const vid = st?.videos?.find(v => v.id === targetVideo.id)
+                if (!vid) return
+                vid.playbackState = result.playbackState
+                if (result.codec) vid.codec = result.codec
+                loaded.data.revision++
+                await persist(loaded.data, loaded.etag)
+              })
+              writes = mark.catch(() => {})
+              return mark
+            }).catch(() => {})
+          }
         }
+        return data
+      }
+      if (body.action === 'video.delete') {
+        const removed = await deleteVideo(data, body.input, actor)
+        activityTarget = [project?.name, stage?.kind, removed.name].filter(Boolean).join(' / ')
+        data.revision++
+        await persist(data, etag)
         return data
       }
       const updated = changeData(data, body)
@@ -255,22 +460,57 @@ export async function api(request, response) {
     if (['review.submit', 'review.decide', 'review.sync'].includes(body.action)) {
       const delivery = writes.then(() => deliverReviewEvents({ loadData, persist, input: body.input }))
       writes = delivery.catch(() => {})
+      let result
       try {
-        return json(response, 200, await delivery)
+        result = await delivery
       } catch (error) {
         console.error('飞书同步结果待确认', error.status || error.name)
-        return json(response, 200, (await loadData()).data)
+        result = (await loadData()).data
       }
+      return await success(result)
     }
-    return json(response, 200, updated)
+    return await success(updated)
   } catch (error) {
     if (!error.status) console.error(error.name, error.message)
     if (response.headersSent) { response.destroy(); return }
-    return json(response, error.status || 500, { error: error.status ? error.message : '暂时无法保存，请稍后重试' })
+    return json(response, error.status || 500, { error: error.status ? error.message : '暂时无法保存，请稍后重试', ...(error.code && { code: error.code }) })
   }
 }
 
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
+const mime = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.dmg': 'application/x-apple-diskimage',
+  '.apk': 'application/vnd.android.package-archive',
+  '.mobileconfig': 'application/x-apple-aspen-config',
+}
+
+export async function runMediaCleanup(now = Date.now()) {
+  const reviewOp = writes.then(async () => {
+    const { data, etag } = await loadData(true)
+    const { cleanedCount } = await cleanupExpiredReviewVideos(data, now)
+    if (cleanedCount > 0) {
+      data.revision++
+      await persist(data, etag)
+    }
+    return cleanedCount
+  })
+  writes = reviewOp.catch(() => {})
+  const [reviewCleaned, coverRes] = await Promise.all([
+    reviewOp.catch(() => 0),
+    cleanupExpiredCoverHistory(now).catch(() => ({ cleanedCount: 0 })),
+  ])
+  return { reviewCleaned, coverCleaned: coverRes.cleanedCount || 0 }
+}
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const dist = join(root, 'dist')
@@ -280,12 +520,35 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
       const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
       const file = resolve(dist, '.' + (path === '/' ? '/index.html' : path))
       if (!file.startsWith(dist + sep)) fail('找不到该地址', 404)
-      const body = await readFile(file)
-      response.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' })
-      response.end(body)
+      let body
+      let target = file
+      try {
+        body = await readFile(file)
+      } catch {
+        if (!extname(path)) {
+          target = join(dist, 'index.html')
+          body = await readFile(target)
+        } else {
+          throw new Error('ENOENT')
+        }
+      }
+      const ext = extname(target)
+      const headers = {
+        'Content-Type': mime[ext] || 'application/octet-stream',
+        'Content-Length': body.length,
+        'X-Content-Type-Options': 'nosniff',
+      }
+      if (ext === '.apk') headers['Content-Disposition'] = 'attachment; filename="vector-forest-workbench.apk"'
+      if (ext === '.dmg') headers['Content-Disposition'] = 'attachment; filename="vector-forest-workbench.dmg"'
+      response.writeHead(200, headers)
+      response.end(request.method === 'HEAD' ? undefined : body)
     } catch {
-      response.writeHead(404)
+      response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
       response.end('页面未找到')
     }
-  }).listen(Number(process.env.PORT || 4173), '127.0.0.1', () => console.log('项目工作台已启动'))
+  }).listen(Number(process.env.PORT || 4173), process.env.HOST || '127.0.0.1', () => {
+    console.log('项目工作台已启动')
+    void runMediaCleanup()
+    setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
+  })
 }
