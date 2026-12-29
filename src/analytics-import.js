@@ -1,4 +1,4 @@
-import { dayFromNumber, todayDate } from './model.js'
+import { dayFromNumber, dayNumber, todayDate } from './model.js'
 import { workUrl } from './studio-links.js'
 
 export const KNOWN_PLATFORMS = ['xhs', 'douyin', 'bilibili', 'channels']
@@ -29,10 +29,10 @@ export function normalizePlatform(value) {
 
 export function detectPlatformFromText(text = '') {
   const sample = String(text || '')
-  if (/小红书|笔记标题|笔记ID|小眼睛|赞藏|creator\.xiaohongshu|xiaohongshu\.com|xhs/i.test(sample)) return 'xhs'
-  if (/视频号|channels\.weixin|微信视频号|公众号转发/i.test(sample)) return 'channels'
-  if (/bilibili|哔哩哔哩|b站|b\s*站|稿件|投币|弹幕|bvid|b23\.tv/i.test(sample)) return 'bilibili'
-  if (/抖音|douyin|iesdouyin|完播率.*5s|抖音号/i.test(sample)) return 'douyin'
+  if (/小红书|笔记标题|笔记ID|小眼睛|赞藏|creator\.xiaohongshu|xiaohongshu\.com|xhs|(?:^|[-_])red(?:[-_]|$)/i.test(sample)) return 'xhs'
+  if (/视频号|channels\.weixin|微信视频号|公众号转发|(?:^|[-_])(?:channels|sph)(?:[-_]|$)/i.test(sample)) return 'channels'
+  if (/bilibili|哔哩哔哩|b站|b\s*站|稿件|投币|弹幕|bvid|b23\.tv|(?:^|[-_])bili(?:[-_]|$)/i.test(sample)) return 'bilibili'
+  if (/抖音|douyin|iesdouyin|完播率.*5s|抖音号|(?:^|[-_])dy(?:[-_]|$)/i.test(sample)) return 'douyin'
   return ''
 }
 
@@ -211,6 +211,72 @@ function normalizeDetails(raw) {
   return Object.keys(out).length ? out : undefined
 }
 
+const MILESTONE_BUCKETS = [
+  ['d1', 0, 1],
+  ['d3', 2, 4],
+  ['d7', 6, 8],
+  ['d14', 12, 16],
+  ['d30', 27, 35],
+]
+
+export function milestoneBucketForAge(ageDays) {
+  if (!Number.isFinite(ageDays) || ageDays < 0) return ''
+  for (const [bucket, minAge, maxAge] of MILESTONE_BUCKETS) {
+    if (ageDays >= minAge && ageDays <= maxAge) return bucket
+  }
+  return ''
+}
+
+function normalizeMilestones(rawMilestones) {
+  if (!rawMilestones || typeof rawMilestones !== 'object') return undefined
+  const out = {}
+  for (const [bucket] of MILESTONE_BUCKETS) {
+    const entry = rawMilestones[bucket]
+    if (!entry || typeof entry !== 'object') continue
+    const day = normalizeDate(entry.day)
+    const ageDays = normalizeNumber(entry.ageDays, { integer: true })
+    const cleanEntry = {
+      ...(day ? { day } : {}),
+      ...(Number.isFinite(ageDays) && ageDays >= 0 ? { ageDays } : {}),
+    }
+    let hasMetric = false
+    for (const field of ['views', 'impressions', 'likes', 'comments', 'saves', 'shares', 'gained']) {
+      const val = normalizeNumber(entry[field], { integer: true })
+      if (Number.isFinite(val)) {
+        cleanEntry[field] = val
+        hasMetric = true
+      }
+    }
+    if (hasMetric) out[bucket] = cleanEntry
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+function attachCurrentMilestone(item, snapshotDate) {
+  const pub = normalizeDate(item.published)
+  const snapDay = normalizeDate(snapshotDate)
+  if (!pub || !snapDay || snapDay < pub) return item
+  const ageDays = Math.round(dayNumber(snapDay) - dayNumber(pub))
+  const bucket = milestoneBucketForAge(ageDays)
+  if (!bucket) return item
+  const entry = { day: snapDay, ageDays }
+  let hasMetric = false
+  for (const field of ['views', 'impressions', 'likes', 'comments', 'saves', 'shares', 'gained']) {
+    if (Number.isFinite(item[field])) {
+      entry[field] = item[field]
+      hasMetric = true
+    }
+  }
+  if (!hasMetric) return item
+  return {
+    ...item,
+    milestones: {
+      ...(item.milestones || {}),
+      [bucket]: { ...(item.milestones?.[bucket] || {}), ...entry },
+    },
+  }
+}
+
 function mergeContentRecord(prev, next) {
   const merged = { ...prev }
   for (const key of ['id', 'title', 'published', 'time', 'type', 'url', 'shareUrl', 'resolvedUrl', 'projectId', 'ownerId', 'ownerName']) {
@@ -221,6 +287,13 @@ function mergeContentRecord(prev, next) {
   if (!merged.title) merged.title = '未命名作品'
   for (const [field] of CONTENT_NUMERIC_FIELDS) {
     if (Number.isFinite(next[field])) merged[field] = next[field]
+  }
+  if (prev.milestones || next.milestones) {
+    const combinedMilestones = { ...(prev.milestones || {}) }
+    for (const [bucket, entry] of Object.entries(next.milestones || {})) {
+      combinedMilestones[bucket] = { ...(combinedMilestones[bucket] || {}), ...entry }
+    }
+    if (Object.keys(combinedMilestones).length) merged.milestones = combinedMilestones
   }
   return merged
 }
@@ -358,6 +431,8 @@ export function normalizeSnapshot(raw) {
       const val = normalizeNumber(item[field], opts)
       if (Number.isFinite(val)) normalizedItem[field] = val
     }
+    const existingMilestones = normalizeMilestones(item.milestones)
+    if (existingMilestones) normalizedItem.milestones = existingMilestones
     const key = `${accountId}\0${id}`
     const prev = contentMap.get(key)
     contentMap.set(key, prev ? mergeContentRecord(prev, normalizedItem) : normalizedItem)
@@ -366,21 +441,37 @@ export function normalizeSnapshot(raw) {
   const accounts = [...accountMap.values()]
   const daily = [...dailyMap.values()].sort((a, b) => a.day.localeCompare(b.day))
   const summaries = [...summaryMap.values()]
-  const contents = [...contentMap.values()]
-
-  if (!accounts.length && !contents.length && !daily.length) return empty
 
   const normDate = normalizeDate(raw.date)
   const normEnd = normalizeDate(raw.end)
   const end = normEnd || maxDay || normDate || todayDate()
   const date = normDate || end
+  const contents = [...contentMap.values()].map(item => kind === 'backend' ? attachCurrentMilestone(item, date) : item)
+
+  if (!accounts.length && !contents.length && !daily.length) return empty
 
   return { kind, date, end, accounts, daily, summaries, contents }
 }
 
 export function mergeSnapshots(existingRaw, incomingRaw) {
   const base = normalizeSnapshot(existingRaw)
-  const next = normalizeSnapshot(incomingRaw)
+  let seededIncoming = incomingRaw
+  if (base.kind !== 'empty' && incomingRaw && typeof incomingRaw === 'object') {
+    const incomingAccounts = Array.isArray(incomingRaw.accounts) ? incomingRaw.accounts : []
+    const declaredIds = new Set(incomingAccounts.map(a => a?.id).filter(Boolean))
+    const referencedIds = new Set([
+      ...(Array.isArray(incomingRaw.contents) ? incomingRaw.contents.map(c => c?.accountId) : []),
+      ...(Array.isArray(incomingRaw.daily) ? incomingRaw.daily.map(d => d?.accountId) : []),
+      ...(Array.isArray(incomingRaw.summaries) ? incomingRaw.summaries.map(s => s?.accountId) : []),
+    ].filter(Boolean))
+    const inherited = base.accounts
+      .filter(a => referencedIds.has(a.id) && !declaredIds.has(a.id))
+      .map(a => ({ id: a.id, platform: a.platform, name: a.name }))
+    if (inherited.length) {
+      seededIncoming = { ...incomingRaw, accounts: [...inherited, ...incomingAccounts] }
+    }
+  }
+  const next = normalizeSnapshot(seededIncoming)
   if (next.kind === 'empty') return base
   if (base.kind === 'empty' || base.kind === 'sample') return { ...next, kind: 'backend' }
 

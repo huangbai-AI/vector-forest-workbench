@@ -24,6 +24,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { mergeSnapshots, normalizeSnapshot, parseAnalyticsBuffer } from '../src/analytics-import.js'
+import { collectCreatorAnalyticsViaEgoLite } from './analytics-egolite-collector.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -35,6 +36,8 @@ export function parseSyncArgs(argv = process.argv.slice(2)) {
     noJitter: false,
     dryRun: false,
     douyinCli: false,
+    egolite: false,
+    egolitePlatforms: ['xhs', 'douyin', 'bilibili', 'channels'],
     douyinCount: 20,
     douyinAccountName: process.env.WORKBENCH_DOUYIN_NAME?.trim() || '',
     exportDir: '',
@@ -45,6 +48,8 @@ export function parseSyncArgs(argv = process.argv.slice(2)) {
     if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--no-jitter') options.noJitter = true
     else if (arg === '--douyin-cli') options.douyinCli = true
+    else if (arg === '--egolite') options.egolite = true
+    else if (arg === '--platforms' && argv[i + 1]) options.egolitePlatforms = argv[++i].split(',').map(s => s.trim()).filter(Boolean)
     else if (arg === '--jitter-minutes' && argv[i + 1]) options.jitterMinutes = Math.max(0, Number(argv[++i]) || 0)
     else if (arg === '--douyin-count' && argv[i + 1]) options.douyinCount = Math.min(30, Math.max(1, Number(argv[++i]) || 20))
     else if (arg === '--export-dir' && argv[i + 1]) options.exportDir = resolve(argv[++i])
@@ -140,6 +145,16 @@ async function main() {
     else {
       merged = mergeSnapshots(merged, dy.snapshot)
       notes.push(`抖音官方 CLI：读取 ${dy.snapshot.contents.length} 条作品`)
+    }
+  }
+
+  if (opts.egolite) {
+    const egoRes = await collectCreatorAnalyticsViaEgoLite({ platforms: opts.egolitePlatforms })
+    if (egoRes.snapshot.kind === 'backend') {
+      merged = mergeSnapshots(merged, egoRes.snapshot)
+    }
+    for (const item of egoRes.report) {
+      notes.push(`Ego Lite · ${item.message}`)
     }
   }
 

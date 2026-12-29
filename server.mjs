@@ -32,6 +32,7 @@ import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
 import { parseAnalyticsBuffer } from './src/analytics-import.js'
+import { collectCreatorAnalyticsViaEgoLite, resolveEgoBrowserBin } from './scripts/analytics-egolite-collector.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
@@ -105,6 +106,7 @@ import {
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 let writes = Promise.resolve()
+let localAnalyticsSyncRunning = false
 
 const blobPath = storagePrefix + 'workbench.json'
 const emptyData = () => ({ revision: 0, members: [], projects: [], stages: [] })
@@ -857,6 +859,10 @@ export async function api(request, response) {
         assertAnyModuleAccess(actor, ['analytics', 'studio'])
         return json(response,200,await readSnapshot())
       }
+      if (query.has('analyticsLocalCap')) {
+        assertModuleAccess(actor, 'analytics')
+        return json(response, 200, { available: !cloud && Boolean(resolveEgoBrowserBin()) })
+      }
       if (query.has('reviewStorage')) {
         assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
         return json(response, 200, await getReviewStorageStats())
@@ -1054,6 +1060,32 @@ export async function api(request, response) {
         return await success(saved)
       }
       return json(response, 200, saved)
+    }
+    if (query.has('analyticsLocalSync')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'analytics')
+      if (cloud || !resolveEgoBrowserBin()) {
+        fail('当前环境不支持直接唤起本机 Ego Lite，请在本机运行同步脚本或拖入后台导出表格', 400)
+      }
+      if (localAnalyticsSyncRunning) {
+        fail('本机正在低频读取创作者后台数据，请等待当前读取完成后再试', 409)
+      }
+      const payload = await bodyJson(request, 64 * 1024)
+      const selectedPlatforms = Array.isArray(payload?.platforms) ? payload.platforms : ['xhs', 'douyin', 'bilibili', 'channels']
+      localAnalyticsSyncRunning = true
+      try {
+        const collected = await collectCreatorAnalyticsViaEgoLite({ platforms: selectedPlatforms })
+        if (collected.snapshot.kind === 'backend') {
+          const saved = await saveSnapshot(collected.snapshot, { mode: 'merge' })
+          activityAction = '本机同步创作者后台数据'
+          activityTarget = `${saved.stats.accounts} 个账号 · ${saved.stats.contents} 条作品`
+          return await success({ ...saved, report: collected.report })
+        }
+        const current = await readSnapshot()
+        return json(response, 200, { snapshot: current, report: collected.report, stats: null })
+      } finally {
+        localAnalyticsSyncRunning = false
+      }
     }
     const body = await bodyJson(request, hasAutomationHeader(request) ? 12 * 1024 * 1024 : 256 * 1024)
     if (cloud && body?.action === 'workspace.initialize') {

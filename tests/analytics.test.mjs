@@ -15,13 +15,19 @@ Object.assign(process.env, {
 test.after(() => rm(dir, { recursive: true, force: true }))
 
 const {
-  accountValues, chartTicks, contentEngagement, contentEngagementMeta,
-  dailyPoints, deduplicateContents, formatRangeLabel, groupContentsByProject,
+  accountSparkline, accountValues, chartTicks, computeWorkBenchmark,
+  contentEngagement, contentEngagementMeta, dailyPoints, deduplicateContents,
+  formatRangeLabel, generateAnalyticsInsights, groupContentsByProject,
   makeRange, metricSummary, snapshotLagDays,
 } = await import('../src/analytics-data.js')
 const {
   mergeSnapshots, normalizeDate, normalizeNumber, normalizeSnapshot, parseAnalyticsBuffer,
 } = await import('../src/analytics-import.js')
+const {
+  assembleEgoLiteSnapshot, parseBilibiliCreatorPayload,
+  parseChannelsFollowerShadowText, parseDouyinFiberVideos,
+  parseXhsFansPayload, parseXhsRenderedCards,
+} = await import('../scripts/analytics-egolite-collector.mjs')
 const { workKey, workUrl } = await import('../src/studio-links.js')
 const { readSnapshot, saveSnapshot } = await import('../studio-progress.mjs')
 const { api } = await import('../server.mjs')
@@ -400,4 +406,171 @@ test('服务端接口：支持密钥鉴权推送与登录成员表格导入，�
   const saved = await readSnapshot()
   assert.equal(saved.contents.length, 2)
   await saveSnapshot(saved, { mode: 'merge' })
+})
+
+test('本机 Ego Lite 四平台只读提取器：支持小红书30天/B站90天/视频号7天历史粉丝回填、抖音React内存对象精确提取与未登录安全跳过', () => {
+  const assembled = assembleEgoLiteSnapshot({
+    platforms: {
+      xhs: {
+        loggedIn: true,
+        accountName: '黄白小红书',
+        fansPayload: {
+          data: {
+            thirty: {
+              fans_count: 132500,
+              fans_list: [
+                { date: '2026-12-27', count: 132000 },
+                { date: '2026-12-28', count: 132500 },
+              ],
+              rise_fans_list: [{ date: '2026-12-28', count: 560 }],
+              leave_fans_list: [{ date: '2026-12-28', count: 60 }],
+            },
+          },
+        },
+        cards: [
+          { id: '6a87ed30000000002c0002e4', title: '已发布笔记', time: '2026-12-28 12:30', stats: ['2.4万', '88', '1,520', '1,130', '210'] },
+          { id: 'draft999', title: '定时草稿不应计入', unpublished: true, stats: ['0', '0', '0', '0', '0'] },
+        ],
+      },
+      douyin: {
+        loggedIn: true,
+        accountName: '黄白抖音',
+        followers: 121045,
+        videos: [
+          {
+            aweme_id: '7391827364510001111',
+            item_title: 'React内存直取精确播放',
+            publish_time: 1766889600,
+            statistics: { play_count: 48321, digg_count: 2109, comment_count: 134, collect_count: 1480, share_count: 302 },
+          },
+        ],
+      },
+      bilibili: {
+        loggedIn: true,
+        uid: '888123',
+        accountName: '黄白B站',
+        statData: { total_fans: 66800, incr_fans: 140 },
+        fanGraphData: {
+          tendency: [
+            { date_key: Math.floor(Date.parse('2026-12-27T00:00:00+08:00') / 1000), total_inc: 95 },
+            { date_key: Math.floor(Date.parse('2026-12-28T00:00:00+08:00') / 1000), total_inc: 210 },
+          ],
+        },
+        archivesData: {
+          arc_audits: [
+            {
+              Archive: { bvid: 'BV1xx411c7mD', title: 'B站长视频复盘', pubdate: 1766889600, state: 0 },
+              stat: { view: 39210, like: 2400, reply: 190, favorite: 1850, share: 420, coin: 980, danmaku: 310 },
+            },
+          ],
+        },
+      },
+      channels: {
+        loggedIn: false,
+      },
+    },
+  })
+
+  assert.equal(assembled.snapshot.kind, 'backend')
+  assert.equal(assembled.snapshot.accounts.length, 3)
+  assert.equal(assembled.snapshot.contents.length, 3)
+
+  const xhsDay = assembled.snapshot.daily.find(d => d.accountId === 'xhs-main' && d.day === '2026-12-28')
+  assert.equal(xhsDay.values.netFollowers, 500)
+  assert.equal(xhsDay.values.newFollowers, 560)
+  assert.equal(xhsDay.values.lostFollowers, 60)
+
+  const dyWork = assembled.snapshot.contents.find(c => c.id === '7391827364510001111')
+  assert.equal(dyWork.views, 48321)
+  assert.equal(dyWork.saves, 1480)
+
+  const biliWork = assembled.snapshot.contents.find(c => c.id === 'BV1xx411c7mD')
+  assert.equal(biliWork.coins, 980)
+  assert.equal(biliWork.danmaku, 310)
+
+  const chReport = assembled.report.find(r => r.platform === 'channels')
+  assert.equal(chReport.status, 'not_logged_in')
+
+  // Verify Video Channels shadowRoot text parser separately
+  const chShadow = '数据概览 | 关注者总数 | 39,420 | 明细 | 2026/12/27 | 85 | 95 | 10 | 39,300 | 2026/12/28 | 120 | 132 | 12 | 39,420'
+  const chParsed = parseChannelsFollowerShadowText(chShadow, 'channels-main', '黄白视频号')
+  assert.equal(chParsed.account.followers, 39420)
+  assert.equal(chParsed.daily.length, 2)
+  assert.equal(chParsed.daily[1].values.netFollowers, 120)
+  assert.equal(parseXhsRenderedCards([{ id: '1', title: 't', stats: ['10', '1', '2', '3', '4'] }]).length, 1)
+  assert.equal(parseDouyinFiberVideos([{ aweme_id: '2', desc: 'd', statistics: { play_count: 9 } }])[0].views, 9)
+  assert.ok(parseBilibiliCreatorPayload({ statData: { total_fans: 10 } }))
+  assert.ok(parseXhsFansPayload({ data: { thirty: { fans_count: 100, fans_list: [] } } }))
+})
+
+test('作品里程碑沉淀、同天数（T+1/T+3/T+7）复盘对比、发片日归因标记与人话运营洞察', () => {
+  // Day 1 snapshot for prior work (published 12-10, sampled on 12-11: d1 views = 11,000)
+  let snap = normalizeSnapshot({
+    kind: 'backend',
+    date: '2026-12-11',
+    accounts: [
+      { id: 'xhs-1', platform: 'xhs', name: '小红书主号', followers: 100000 },
+      { id: 'dy-1', platform: 'douyin', name: '抖音主号', followers: 90000 },
+    ],
+    contents: [
+      { id: 'old-1', accountId: 'xhs-1', title: '上一期老视频', published: '2026-12-10', views: 11000, likes: 600, saves: 500 },
+    ],
+  })
+  assert.equal(snap.contents[0].milestones?.d1?.views, 11000)
+
+  // Day 7 snapshot (12-17): old-1 grows to 45,000 (records d7), and still keeps d1 = 11,000!
+  snap = mergeSnapshots(snap, {
+    kind: 'backend',
+    date: '2026-12-17',
+    contents: [
+      { id: 'old-1', accountId: 'xhs-1', title: '上一期老视频', published: '2026-12-10', views: 45000, likes: 2400, saves: 1900 },
+    ],
+  })
+  assert.equal(snap.contents[0].milestones.d1.views, 11000)
+  assert.equal(snap.contents[0].milestones.d7.views, 45000)
+
+  // Day 19 snapshot (12-21): old-1 is now at 95,000 total; new-1 was just published on 12-20 (1 day old, views = 22,000)!
+  snap = mergeSnapshots(snap, {
+    kind: 'backend',
+    date: '2026-12-21',
+    daily: [
+      { accountId: 'xhs-1', day: '2026-12-17', values: { views: 8000, netFollowers: 100 } },
+      { accountId: 'xhs-1', day: '2026-12-18', values: { views: 7500, netFollowers: 90 } },
+      { accountId: 'xhs-1', day: '2026-12-19', values: { views: 8200, netFollowers: 110 } },
+      { accountId: 'xhs-1', day: '2026-12-20', values: { views: 29000, netFollowers: 520 } },
+      { accountId: 'xhs-1', day: '2026-12-21', values: { views: 16000, netFollowers: 200 } },
+      { accountId: 'dy-1', day: '2026-12-20', values: { views: 12000, netFollowers: 80 } },
+    ],
+    contents: [
+      { id: 'old-1', accountId: 'xhs-1', title: '上一期老视频', published: '2026-12-10', views: 95000, likes: 4800, saves: 4100 },
+      { id: 'new-1', accountId: 'xhs-1', title: '刚发一天的新爆款｜附完整教程', published: '2026-12-20', views: 22000, likes: 1500, saves: 1200, comments: 120, shares: 300 },
+      { id: 'dy-w1', accountId: 'dy-1', title: '抖音同期视频', published: '2026-12-20', views: 30000, likes: 600, saves: 150, comments: 40, shares: 50 },
+    ],
+  })
+
+  const newWork = snap.contents.find(c => c.id === 'new-1')
+  // Same-age comparison compares new-1 Day 1 (22,000) vs old-1 Day 1 (11,000) -> 2.0x instead of unfairly comparing 22k vs 95k!
+  const bench = computeWorkBenchmark(newWork, snap.contents, snap.end)
+  assert.equal(bench.kind, 'same-age')
+  assert.equal(bench.bucket, 'd1')
+  assert.equal(bench.ratio, 2)
+
+  // Trend points carry `publishedWorks` on 2026-12-20 for release-day chart markers
+  const range7 = makeRange(7, snap.end)
+  const fanPoints = dailyPoints(snap, snap.accounts, range7, 'netFollowers')
+  const dec20 = fanPoints.find(p => p.day === '2026-12-20')
+  assert.equal(dec20.publishedWorks.length, 2)
+  assert.equal(dec20.publishedWorks[0].shortTitle, '刚发一天的新爆款')
+
+  // Sparkline & Human-readable insights
+  const spark = accountSparkline(snap, 'xhs-1', snap.end, 30)
+  assert.equal(spark.length, 5)
+
+  const rangeAll = makeRange('all', snap.end)
+  const insights = generateAnalyticsInsights(snap, snap.accounts, snap.contents, range7)
+  assert.ok(insights.some(i => i.id === 'fan-leader' && i.text.includes('小红书')))
+  assert.ok(insights.some(i => i.id === 'release-lift' && i.text.includes('倍')))
+  assert.ok(insights.some(i => i.id === 'interaction-gap'))
+  assert.ok(insights.some(i => i.id === 'save-habit'))
+  assert.ok(generateAnalyticsInsights(snap, snap.accounts, snap.contents, rangeAll).length >= 3)
 })
