@@ -89,7 +89,7 @@
   max-width: 260px;
   min-width: 130px;
   gap: 7px;
-  height: 35px;
+  height: var(--vf-control);
   padding-inline: 10px;
   border-radius: 8px;
   border: 1px solid var(--input);
@@ -987,7 +987,6 @@
   }
   .skills-search {
     max-width: none;
-    height: 38px;
   }
   .skill-row {
     grid-template-columns: minmax(0, 1fr) 38px;
