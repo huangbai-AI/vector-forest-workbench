@@ -48,8 +48,13 @@ function normalizeStoredRoles(rawRoles, users = []) {
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 24) : fallbackName
     const description = typeof item.description === 'string' ? item.description.trim().slice(0, 120) : ''
     const visibleModules = normalizeVisibleModules(item.visibleModules, isAdminRole)
+    // 旧身份首次沿用选题的可见范围。管理员保存过新版配置后，两项可单独控制。
+    if (!item.modulesVersion && visibleModules.includes('topics') && !visibleModules.includes('hotboard')) {
+      visibleModules.splice(visibleModules.indexOf('topics') + 1, 0, 'hotboard')
+    }
     map.set(id, {
       id,
+      modulesVersion: 2,
       name,
       description,
       builtin: isAdminRole || id === DEFAULT_MEMBER_ROLE_ID,
@@ -585,6 +590,7 @@ export async function saveRoleConfig(actor, input = {}) {
       }
       storedRoles.push(savedRole)
     }
+    savedRole.modulesVersion = 2
     data.roles = storedRoles
     return {
       ok: true,
