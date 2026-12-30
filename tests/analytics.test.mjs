@@ -1,10 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { zipSync, strToU8 } from 'fflate'
+
+const execFileAsync = promisify(execFile)
 
 const dir = await mkdtemp(join(tmpdir(), 'workbench-analytics-'))
 Object.assign(process.env, {
@@ -573,4 +578,91 @@ test('作品里程碑沉淀、同天数（T+1/T+3/T+7）复盘对比、发片日
   assert.ok(insights.some(i => i.id === 'interaction-gap'))
   assert.ok(insights.some(i => i.id === 'save-habit'))
   assert.ok(generateAnalyticsInsights(snap, snap.accounts, snap.contents, rangeAll).length >= 3)
+})
+
+test('回归测试：滞后快照增量导表不伪造当天采集日、截止日新片保持新发爬坡而非第3天、兼容异构JSON字段别名与同步脚本中文相对路径直跑', async () => {
+  const baseJson = {
+    kind: 'live',
+    date: '2026-12-27',
+    end: '2026-12-27',
+    accounts: [
+      { id: 'bili-main', platform: 'bilibili', name: 'B站主号', followers: 39100 },
+      { id: 'xhs-main', platform: 'xhs', name: '小红书主号', followers: 48200 },
+    ],
+    summaries: [
+      {
+        accountId: 'xhs-main',
+        from: '2026-12-21',
+        to: '2026-12-27',
+        values: { views: 158000 },
+        details: { avgWatchSeconds: 42.5, completionRate: 48.2, ctr: 12.1 },
+      },
+    ],
+    contents: [
+      {
+        id: 'BV1Prev',
+        accountId: 'bili-main',
+        title: '上期基准视频',
+        publishedAt: '2026-12-24',
+        views: 48500,
+        completionRate: 52.6,
+        ctr: 11.9,
+        netFollowers: 410,
+        milestones: {
+          d1: { date: '2026-12-25', views: 24500, netFollowers: 205 },
+          d3: { date: '2026-12-27', views: 48500, netFollowers: 410 },
+        },
+      },
+      {
+        id: 'BV1NewToday',
+        accountId: 'bili-main',
+        title: '刚发布的新片：AI工作流快速上手',
+        publishedAt: '2026-12-27',
+        views: 8900,
+        completionRate: 49,
+        ctr: 10.2,
+        netFollowers: 76,
+      },
+    ],
+  }
+
+  const csvIncremental = Buffer.from(
+    '笔记ID,笔记标题,发布时间,观看量,点赞量,收藏量\n694aaa01,小红书增量笔记,2026-12-23,58900,3200,2600\n',
+    'utf8'
+  )
+  const parsedCsv = await parseAnalyticsBuffer(csvIncremental, { fileName: 'xiaohongshu-inc.csv' })
+  const merged = mergeSnapshots(baseJson, parsedCsv)
+
+  // Cutoff date stays 2026-12-27 without fabricating todayDate()
+  assert.equal(merged.end, '2026-12-27')
+  assert.equal(merged.date, '2026-12-27')
+  assert.equal(merged.summaries[0].details.averageWatch, 42.5)
+  assert.equal(merged.summaries[0].details.completion, 48.2)
+  assert.equal(merged.summaries[0].details.coverCtr, 12.1)
+
+  const brandNew = merged.contents.find(c => c.id === 'BV1NewToday')
+  assert.equal(brandNew.published, '2026-12-27')
+  assert.equal(brandNew.completion, 49)
+  assert.equal(brandNew.coverCtr, 10.2)
+  assert.equal(brandNew.gained, 76)
+  // 0-day release-day video must NOT get stamped as d3 or d1, and benchmark must be `climbing` ("新发爬坡")
+  assert.equal(brandNew.milestones, undefined)
+  const bench = computeWorkBenchmark(brandNew, merged.contents, merged.end)
+  assert.equal(bench?.kind, 'climbing')
+  assert.equal(bench?.ageDays, 0)
+
+  // Direct CLI run of `node scripts/analytics-daily-sync.mjs` via relative path inside Chinese directory
+  const exportDir = await mkdtemp(join(tmpdir(), 'vf-sync-cli-'))
+  try {
+    await writeFile(join(exportDir, 'xiaohongshu-inc.csv'), csvIncremental)
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['scripts/analytics-daily-sync.mjs', '--dry-run', '--no-jitter', '--export-dir', exportDir],
+      { cwd: fileURLToPath(new URL('..', import.meta.url)), timeout: 15000 }
+    )
+    assert.match(stdout, /\[本地预览 --dry-run\] 准备就绪/)
+    assert.match(stdout, /1 条作品/)
+  } finally {
+    await rm(exportDir, { recursive: true, force: true })
+  }
 })

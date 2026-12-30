@@ -287,7 +287,7 @@ function Trend({ points, metric, change }) {
     <div className="panel-head">
       <div>
         <h2>数据趋势</h2>
-        <p>按日汇总已有记录的表现{hasReleaseMarks ? '，橙点标出有作品发布的日期' : ''}</p>
+        <p>按日汇总所选范围的表现</p>
       </div>
       <div className="analytics-head-actions">
         {hasReleaseMarks && <span className="analytics-release-legend"><i/>发布作品日</span>}
@@ -301,7 +301,7 @@ function Trend({ points, metric, change }) {
         <div className="analytics-tooltip" aria-live="polite">
           {active
             ? `${formatDay(active.day, true)} · ${exactNumber(active.value)} ${unit}${active.partial ? `（含 ${active.reportedCount}/${active.totalAccounts} 个账号）` : ''}${activeWorksText}`
-            : `${title} · 移动光标或按左右方向键查看逐日明细与发片归因`}
+            : '指向折线或按左右方向键查看单日明细'}
         </div>
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + '每日趋势'} tabIndex="0"
           onPointerMove={pointer} onPointerDown={pointer} onPointerLeave={() => setFocused(null)}
@@ -379,7 +379,9 @@ function PlatformTotals({ snapshot, allAccounts, range, platform, metric, onPlat
         </button>
       })}
     </div>
-    <div className="analytics-panel-foot">{sample ? '以上为示例平台表现。点击任一平台可筛选。' : platform ? '已筛选当前平台，点击其他平台可直接切换，再次点击取消筛选。' : '点击任一平台可单独筛选该平台数据。'}</div>
+    {(sample || platform) && (
+      <div className="analytics-panel-foot">{sample ? '当前为示例数据，点击平台可筛选。' : '当前仅看所选平台，再次点击可恢复全部。'}</div>
+    )}
   </Card>
 }
 
@@ -388,7 +390,7 @@ function SourceCard({ snapshot, sample, reload, refreshing, onOpenImport, localS
     <div className="panel-head">
       <div>
         <h2>平台数据来源</h2>
-        <p>{sample ? '当前上方正在展示示例数据；以下为后台真实快照接入状态' : '支持本机低频只读采集（顺手回填历史粉丝趋势）或拖入后台官方导出表格合并'}</p>
+        <p>{sample ? '上方正在展示示例数据；以下为后台真实快照接入状态' : '各平台快照接入状态与创作者后台快捷入口'}</p>
       </div>
       <div className="analytics-head-actions">
         <Button size="sm" variant="outline" onClick={onOpenImport}>
@@ -509,7 +511,7 @@ function ImportDrawer({ open, onClose, onImported, localSyncCapable }) {
     <div className="panel-head">
       <div>
         <h2><FileSpreadsheet size={17}/> 数据同步与表格导入</h2>
-        <p>支持从本机已登录 Ego Lite 低频只读采集（自动回填 B 站 90 天 / 小红书 30 天 / 视频号 7 天粉丝历史），或拖入后台官方导出表格补齐曝光与完播率</p>
+        <p>默认按「账号 + 作品编号」增量合并，保留历史作品与已有曝光、完播率指标</p>
       </div>
       <Button size="sm" variant="ghost" onClick={onClose} aria-label="收起导入面板"><X size={16}/></Button>
     </div>
@@ -518,7 +520,7 @@ function ImportDrawer({ open, onClose, onImported, localSyncCapable }) {
       <div className="analytics-local-sync-box">
         <div className="analytics-local-sync-info">
           <strong><Compass size={15}/> 本机 Ego Lite 创作者后台低频只读采集</strong>
-          <small>直达创作者后台管理列表，不碰小红书消费者主站，每个页面保留 5～10 秒慢速间隔并在完成后自动关闭临时标签页。建议每天仅运行 1 次。</small>
+          <small>低频只读已登录的创作者后台（不访问消费者主站），建议每天最多同步 1 次。</small>
         </div>
         <div className="analytics-local-sync-actions">
           <div className="analytics-plat-checks">
@@ -593,6 +595,7 @@ const SOURCE_LABELS = {
   manual: '手动关联',
   link: '发布链接匹配',
   snapshot: '快照指定',
+  archived: '历史备份留存',
 }
 
 function WorkMilestones({ item }) {
@@ -660,6 +663,11 @@ function WorkAssociation({ item, projects, owners, save, sample }) {
       <option value="">{owner ? '— 解除项目关联 —' : '选择要关联的项目…'}</option>
       {sortedProjects.map(row => <option key={row.id} value={row.id}>{row.name}{row.month ? ' · ' + row.month : ''}</option>)}
     </select> : <span className="analytics-muted">工作台暂无项目</span>}
+    {owner && (
+      <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => change('')}>
+        解除关联
+      </Button>
+    )}
     {owner && source && <span className="analytics-assoc-tag">{SOURCE_LABELS[source] || '已关联'}</span>}
     {owner && !project && <span className="analytics-warn-tag">原关联项目已不存在，可换绑或解除</span>}
     {project && <a href={'#studio/' + owner + '/retrospective'}>查看项目复盘 ↗</a>}
@@ -667,10 +675,26 @@ function WorkAssociation({ item, projects, owners, save, sample }) {
   </div>
 }
 
-function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, selectedProjectId, onSelectProject }) {
+function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, selectedProjectId, onSelectProject, save }) {
+  const [unbindingKey, setUnbindingKey] = useState('')
   const visible = selectedProjectId && selectedProjectId !== '__linked__' && selectedProjectId !== '__unlinked__'
     ? groups.filter(g => g.projectId === selectedProjectId)
     : groups
+
+  async function detachFromMatrix(projectId, item) {
+    if (!save || !projectId || !item?.accountId || !item?.id) return
+    const key = workKey(item)
+    setUnbindingKey(key)
+    try {
+      await save('workflow.work', projectId, {
+        accountId: item.accountId,
+        contentId: item.id,
+        detach: true,
+      })
+    } finally {
+      setUnbindingKey('')
+    }
+  }
 
   if (!visible.length) {
     const targetProject = projects.find(p => p.id === selectedProjectId)
@@ -718,14 +742,30 @@ function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, sel
           const gained = addSeparate(entries.map(e => e.item.gained))
           const primary = entries[0].item
           const link = itemExternalUrl(primary)
-          const bench = computeWorkBenchmark(primary, allContents, snapshotEnd)
+          const bench = primary.archivedFromSnapshot ? null : computeWorkBenchmark(primary, allContents, snapshotEnd)
           return <div key={plat.id} className="analytics-matrix-cell">
             <div className="analytics-matrix-head">
               <PlatformName id={plat.id}/>
-              {link && <a href={link} target="_blank" rel="noopener noreferrer">原帖 <ArrowUpRight size={12}/></a>}
+              <div className="analytics-matrix-actions">
+                {primary.archivedFromSnapshot && save && entries.length === 1 && (
+                  <button
+                    type="button"
+                    className="text-button analytics-unbind-inline"
+                    disabled={unbindingKey === workKey(primary)}
+                    onClick={() => detachFromMatrix(group.projectId, primary)}>
+                    {unbindingKey === workKey(primary) ? '解除中…' : '解除关联'}
+                  </button>
+                )}
+                {link && <a href={link} target="_blank" rel="noopener noreferrer">原帖 <ArrowUpRight size={12}/></a>}
+              </div>
             </div>
             <strong className="analytics-matrix-title" title={primary.title}>{primary.title}{entries.length > 1 ? ` 等 ${entries.length} 条` : ''}</strong>
-            {bench && <div><BenchmarkBadge benchmark={bench}/></div>}
+            {(primary.archivedFromSnapshot || bench) && (
+              <div className="analytics-work-title-row">
+                {primary.archivedFromSnapshot && <span className="analytics-bench-badge is-archived" title="该作品已从当前快照移除，保留项目历史备份">历史备份</span>}
+                {bench && <BenchmarkBadge benchmark={bench}/>}
+              </div>
+            )}
             <dl className="analytics-matrix-stats">
               <div><dt>观看</dt><dd>{metricNumber(views)}</dd></div>
               <div><dt>互动</dt><dd>{metricNumber(eng)}</dd></div>
@@ -817,9 +857,59 @@ function Contents({
   const compactTitle = direction > 0 ? '表现靠后的作品' : '表现靠前的作品'
   const visibleRows = compact ? list.slice(0, 5) : list.slice(0, limit)
   const colSpanCount = contentColumns.length + 3
+  const isProjectsView = !compact && viewMode === 'projects'
+  const showSingleProjectMatrix = !compact && !sample && !isProjectsView && Boolean(projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter))
+
+  const contentsHeader = (
+    <div className="panel-head analytics-contents-head">
+      <div>
+        <h2>
+          {compact ? compactTitle : '内容表现'}{' '}
+          <span className="count-tag">
+            {compact && list.length > 5
+              ? `前 5 / 共 ${list.length}`
+              : isProjectsView && !sample
+                ? `${projectGroups.length} 个项目 · ${list.length} 条`
+                : list.length}
+          </span>
+        </h2>
+        <p>{compact ? '按当前排序展示前 5 条作品' : '按首发日期筛选，选「全部时间」可查全部历史作品'}</p>
+      </div>
+      {compact ? (
+        <Button variant="outline" size="sm" onClick={open}>查看全部内容数据 <ChevronRight size={14}/></Button>
+      ) : (
+        <div className="analytics-content-tools">
+          {(!sample && (projects.length > 0 || viewMode === 'projects')) && (
+            <div className="tabs analytics-view-switch" aria-label="内容展示维度">
+              <button type="button" className={viewMode === 'works' ? 'active' : ''} aria-pressed={viewMode === 'works'} onClick={() => onViewMode('works')}>单条作品</button>
+              <button type="button" className={viewMode === 'projects' ? 'active' : ''} aria-pressed={viewMode === 'projects'} onClick={() => onViewMode('projects')}><Layers size={13}/>按项目四平台对比</button>
+            </div>
+          )}
+          <select className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
+            <option value="">全部体裁</option>
+            <option value="视频">视频</option>
+            <option value="图文">图文</option>
+          </select>
+          {!sample && projects.length > 0 && (
+            <select className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
+              <option value="">全部项目归属</option>
+              <option value="__linked__">已关联项目的作品</option>
+              <option value="__unlinked__">未关联项目的作品</option>
+              {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.month ? ' · ' + p.month : ''}</option>)}
+            </select>
+          )}
+          <label className="analytics-content-search">
+            <Search size={15}/>
+            <input aria-label="搜索作品标题" value={query} onChange={event => onQuery(event.target.value)} placeholder="搜索标题、账号或项目"/>
+            {query && <button type="button" className="analytics-clear-btn" aria-label="清空搜索" onClick={() => onQuery('')}><X size={13}/></button>}
+          </label>
+        </div>
+      )}
+    </div>
+  )
 
   return <>
-    {!compact && !sample && (viewMode === 'projects' || (projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter))) && (
+    {showSingleProjectMatrix && (
       <ProjectPlatformMatrix
         groups={projectGroups}
         projects={projects}
@@ -827,56 +917,40 @@ function Contents({
         snapshotEnd={snapshotEnd}
         selectedProjectId={projectFilter}
         onSelectProject={onProjectFilter}
+        save={association?.save}
       />
     )}
 
-    {(!(!compact && viewMode === 'projects' && !sample)) && <Card className="panel analytics-panel">
-      <div className="panel-head analytics-contents-head">
-        <div>
-          <h2>
-            {compact ? compactTitle : '内容表现'}{' '}
-            <span className="count-tag">{compact && list.length > 5 ? `前 5 / 共 ${list.length}` : list.length}</span>
-          </h2>
-          <p>{compact ? '按所选指标排列作品累计表现，优先标注同天数对比倍数' : '按首发日期筛选（选「全部时间」可查所有历史老作品），支持同天数表现对比与项目一键换绑'}</p>
-        </div>
-        {compact ? (
-          <Button variant="outline" size="sm" onClick={open}>查看全部内容数据 <ChevronRight size={14}/></Button>
-        ) : (
-          <div className="analytics-content-tools">
-            {!sample && projects.length > 0 && (
-              <div className="tabs analytics-view-switch" aria-label="内容展示维度">
-                <button type="button" className={viewMode === 'works' ? 'active' : ''} aria-pressed={viewMode === 'works'} onClick={() => onViewMode('works')}>单条作品</button>
-                <button type="button" className={viewMode === 'projects' ? 'active' : ''} aria-pressed={viewMode === 'projects'} onClick={() => onViewMode('projects')}><Layers size={13}/>按项目四平台对比</button>
-              </div>
-            )}
-            <select className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
-              <option value="">全部体裁</option>
-              <option value="视频">视频</option>
-              <option value="图文">图文</option>
-            </select>
-            {!sample && projects.length > 0 && (
-              <select className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
-                <option value="">全部项目归属</option>
-                <option value="__linked__">已关联项目的作品</option>
-                <option value="__unlinked__">未关联项目的作品</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.month ? ' · ' + p.month : ''}</option>)}
-              </select>
-            )}
-            <label className="analytics-content-search">
-              <Search size={15}/>
-              <input aria-label="搜索作品标题" value={query} onChange={event => onQuery(event.target.value)} placeholder="搜索标题、账号或项目"/>
-              {query && <button type="button" className="analytics-clear-btn" aria-label="清空搜索" onClick={() => onQuery('')}><X size={13}/></button>}
-            </label>
-          </div>
-        )}
-      </div>
+    {isProjectsView ? <>
+      <Card className="panel analytics-panel analytics-contents-toolbar-card">
+        {contentsHeader}
+      </Card>
+      {!sample ? (
+        <ProjectPlatformMatrix
+          groups={projectGroups}
+          projects={projects}
+          allContents={allContents}
+          snapshotEnd={snapshotEnd}
+          selectedProjectId={projectFilter}
+          onSelectProject={onProjectFilter}
+          save={association?.save}
+        />
+      ) : (
+        <Card className="panel analytics-panel">
+          <Empty action={<Button size="sm" variant="outline" onClick={() => onViewMode('works')}>返回单条作品列表</Button>}>
+            当前处于示例数据预览，切回真实快照或导入后台表格后即可按项目对比四平台表现。
+          </Empty>
+        </Card>
+      )}
+    </> : <Card className="panel analytics-panel">
+      {contentsHeader}
 
       {list.length ? <>
         <div className="table-scroll">
           <table className="analytics-content-table">
             <thead>
               <tr>
-                <th>作品 / 账号</th>
+                <th className="analytics-sticky-col">作品 / 账号</th>
                 <th aria-sort={sort === 'published' ? (direction === -1 ? 'descending' : 'ascending') : 'none'}>
                   <button type="button" onClick={() => sortBy('published')}>
                     首发日期 {sort === 'published' ? (direction < 0 ? <ArrowDown size={12}/> : <ArrowUp size={12}/>) : <ArrowDownUp size={12}/>}
@@ -895,12 +969,16 @@ function Contents({
             <tbody>
               {visibleRows.map(item => {
                 const key = workKey(item)
-                const account = accountMap[item.accountId]
+                const account = accountMap[item.accountId] || (item.archivedFromSnapshot ? {
+                  id: item.accountId,
+                  platform: item.archivedPlatform,
+                  name: item.archivedAccountName,
+                } : null)
                 const ownerEntry = owners?.get(key)
                 const linkedProject = ownerEntry ? projectMap[ownerEntry.owner] : null
                 const extUrl = itemExternalUrl(item)
                 const engMeta = contentEngagementMeta(item)
-                const bench = benchmarkMap.get(key)
+                const bench = item.archivedFromSnapshot ? null : benchmarkMap.get(key)
                 const isOpen = expanded === key
 
                 return <React.Fragment key={key}>
@@ -908,6 +986,11 @@ function Contents({
                     <td className="analytics-sticky-col">
                       <div className="analytics-work-title-row">
                         <strong>{item.title || '未命名作品'}</strong>
+                        {item.archivedFromSnapshot && (
+                          <span className="analytics-bench-badge is-archived" title="该作品已从当前快照移除，此处展示项目留存的历史备份，可在详情中解除关联或换绑">
+                            历史备份
+                          </span>
+                        )}
                         <BenchmarkBadge benchmark={bench}/>
                         {extUrl && <a className="analytics-origin-link" href={extUrl} target="_blank" rel="noopener noreferrer" title="在新窗口打开原平台作品">原帖 <ArrowUpRight size={12}/></a>}
                       </div>
@@ -980,14 +1063,6 @@ function Contents({
         <Empty>{query || typeFilter || projectFilter ? '没有符合筛选条件的作品，可尝试切换「全部时间」或清空筛选' : '当前范围没有作品记录，可切换至「全部时间」查看更早发布的老作品'}</Empty>
       )}
     </Card>}
-
-    {!compact && viewMode === 'projects' && sample && (
-      <Card className="panel analytics-panel">
-        <Empty action={<Button size="sm" variant="outline" onClick={() => onViewMode('works')}>返回单条作品列表</Button>}>
-          当前处于示例数据预览，切回真实快照或导入后台表格后即可按项目对比四平台表现。
-        </Empty>
-      </Card>
-    )}
   </>
 }
 
@@ -1025,7 +1100,7 @@ function Accounts({ snapshot, accounts, range, inspectedId, onInspect }) {
       <table className="analytics-account-table">
         <thead>
           <tr>
-            <th>账号</th>
+            <th className="analytics-sticky-col">账号</th>
             <th>平台</th>
             <th>近 30 日走势</th>
             <th aria-sort={sort === 'followers' ? (direction === -1 ? 'descending' : 'ascending') : 'none'}>
@@ -1134,8 +1209,15 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const [expandedWork, setExpandedWork] = useState(null)
 
   const [hashProjectId, setHashProjectId] = useState(readHashAnalyticsProject)
+  const [isAnalyticsHash, setIsAnalyticsHash] = useState(() =>
+    typeof window === 'undefined' || !window.location.hash || window.location.hash.startsWith('#analytics')
+  )
   useEffect(() => {
-    const onHash = () => setHashProjectId(readHashAnalyticsProject())
+    const onHash = () => {
+      const hash = window.location.hash || ''
+      setIsAnalyticsHash(!hash || hash.startsWith('#analytics'))
+      setHashProjectId(readHashAnalyticsProject())
+    }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
@@ -1149,7 +1231,10 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
     return () => { active = false }
   }, [])
 
-  const externalProjectId = propProjectId !== undefined ? propProjectId : hashProjectId
+  const externalProjectId = !isAnalyticsHash
+    ? null
+    : (hashProjectId || (propProjectId !== undefined ? propProjectId : '') || '')
+  const prevExternalProjectRef = useRef('')
   const refreshAbortRef = useRef(null)
 
   const snapshot = useMemo(() => safeSnapshot(rawSnapshot), [rawSnapshot])
@@ -1163,7 +1248,17 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   }, [hasBackendData, mode, manualSample, setMode])
 
   useEffect(() => {
-    if (!externalProjectId) return
+    if (externalProjectId === null) return
+    if (!externalProjectId) {
+      if (prevExternalProjectRef.current) {
+        prevExternalProjectRef.current = ''
+        setProjectFilter('')
+      } else if (projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter) && !projects.some(p => p.id === projectFilter)) {
+        setProjectFilter('')
+      }
+      return
+    }
+    prevExternalProjectRef.current = externalProjectId
     setProjectFilter(externalProjectId)
     setTab('contents')
     setPeriod('all')
@@ -1171,7 +1266,7 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       setManualSample(false)
       setMode('backend')
     }
-  }, [externalProjectId, hasBackendData, setMode])
+  }, [externalProjectId, hasBackendData, projects, projectFilter, setMode])
 
   async function refresh(silent = false) {
     refreshAbortRef.current?.abort()
@@ -1225,10 +1320,20 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const allDeduplicatedContents = useMemo(() => deduplicateContents(data.contents), [data.contents])
   const normalizedData = useMemo(() => ({ ...data, contents: allDeduplicatedContents }), [data, allDeduplicatedContents])
 
-  const ownersMap = useMemo(() => {
-    if (normalizedData.kind !== 'backend') return new Map()
-    return new Map(projectWorks({ projects, stages }, normalizedData).map(row => [workKey(row.item), { owner: row.owner, source: row.source }]))
-  }, [projects, stages, normalizedData])
+  const projectWorkRows = useMemo(
+    () => (normalizedData.kind === 'backend' ? projectWorks({ projects, stages }, normalizedData) : []),
+    [projects, stages, normalizedData]
+  )
+
+  const ownersMap = useMemo(
+    () => new Map(projectWorkRows.map(row => [workKey(row.item), { owner: row.owner, source: row.source }])),
+    [projectWorkRows]
+  )
+
+  const archivedBoundItems = useMemo(
+    () => projectWorkRows.filter(row => row.source === 'archived').map(row => row.item),
+    [projectWorkRows]
+  )
 
   const association = useMemo(
     () => ({ projects, save, owners: ownersMap }),
@@ -1254,10 +1359,19 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   )
 
   const selectedAccountIds = useMemo(() => new Set(accounts.map(item => item.id)), [accounts])
-  const contents = useMemo(
-    () => allDeduplicatedContents.filter(item => selectedAccountIds.has(item.accountId) && dateWithin(item.published, range)),
-    [allDeduplicatedContents, selectedAccountIds, range]
-  )
+  const contents = useMemo(() => {
+    const liveList = allDeduplicatedContents.filter(item => selectedAccountIds.has(item.accountId) && dateWithin(item.published, range))
+    if (sample || !archivedBoundItems.length) return liveList
+    const matchedArchived = archivedBoundItems.filter(item => {
+      if (account && item.accountId !== account) return false
+      if (platform) {
+        const livePlat = normalizedData.accounts.find(a => a.id === item.accountId)?.platform
+        if ((livePlat || item.archivedPlatform) !== platform) return false
+      }
+      return item.published ? dateWithin(item.published, range) : range.all
+    })
+    return matchedArchived.length ? [...liveList, ...matchedArchived] : liveList
+  }, [allDeduplicatedContents, selectedAccountIds, range, sample, archivedBoundItems, account, platform, normalizedData.accounts])
 
   const amount = useMemo(() => metricSummary(normalizedData, accounts, range), [normalizedData, accounts, range])
   const trendPoints = useMemo(() => dailyPoints(normalizedData, accounts, range, metric), [normalizedData, accounts, range, metric])
@@ -1296,12 +1410,11 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   function changeProjectFilter(nextId) {
     setProjectFilter(nextId)
     if (!nextId || ['__linked__', '__unlinked__'].includes(nextId)) {
-      if (externalProjectId) {
-        if (onProjectChange) onProjectChange('')
-        else if (typeof window !== 'undefined' && window.location.hash.startsWith('#analytics/')) {
-          history.replaceState(null, '', '#analytics')
-          setHashProjectId('')
-        }
+      prevExternalProjectRef.current = ''
+      if (externalProjectId && onProjectChange) onProjectChange('')
+      if (typeof window !== 'undefined' && window.location.hash.startsWith('#analytics/')) {
+        window.location.hash = '#analytics'
+        setHashProjectId('')
       }
     } else if (onProjectChange && nextId !== externalProjectId) {
       onProjectChange(nextId)
@@ -1395,9 +1508,11 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
         <option value="">全部账号</option>
         {platformAccounts.map(item => <option key={item.id} value={item.id}>{item.name} · {platformMap[item.platform]?.name}</option>)}
       </select>
-      {!sample && snapshot?.date && (
+      {!sample && (snapshot?.end || snapshot?.date) && (
         <small className={'analytics-date-source' + (lagDays > 2 ? ' is-stale' : '')}>
-          采集于 {snapshot.date}{lagDays > 2 ? `（已滞后 ${lagDays} 天，建议导入最新数据）` : ''}
+          {lagDays > 2
+            ? `数据截止 ${snapshot.end || snapshot.date}（已滞后 ${lagDays} 天，建议同步最新数据）`
+            : `数据截止 ${snapshot.end || snapshot.date}`}
         </small>
       )}
     </div>
@@ -1473,7 +1588,7 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       <SourceCard snapshot={snapshot} sample={sample} reload={() => refresh(false)} refreshing={loading} onOpenImport={() => setImportOpen(true)} localSyncCapable={localSyncCapable}/>
     </>}
 
-    {tab === 'contents' && (sample || hasBackendData) && (
+    {tab === 'contents' && !missingProjectAlert && (sample || hasBackendData) && (
       <Contents
         association={association}
         rows={contents}

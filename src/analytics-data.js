@@ -394,19 +394,21 @@ export function computeWorkBenchmark(item, allContents, snapshotEnd = '') {
     }
   }
 
-  // 2. Fallback: compare against same-account peer average (do not penalize brand-new <2d works below average)
-  if (peers.length >= 2) {
+  // 2. Fallback: compare against same-account peer average (do not penalize brand-new <=2d works below average)
+  if (peers.length >= 1) {
     const avgViews = peers.reduce((sum, p) => sum + p.views, 0) / peers.length
     if (avgViews > 0) {
       const ratio = Number((item.views / avgViews).toFixed(2))
       if (ageDays !== null && ageDays <= 2 && ratio < 1) {
         return { kind: 'climbing', ageDays, currentViews: item.views, baselineViews: Math.round(avgViews) }
       }
-      return {
-        kind: 'peer-avg',
-        ratio,
-        currentViews: item.views,
-        baselineViews: Math.round(avgViews),
+      if (peers.length >= 2) {
+        return {
+          kind: 'peer-avg',
+          ratio,
+          currentViews: item.views,
+          baselineViews: Math.round(avgViews),
+        }
       }
     }
   }
@@ -590,8 +592,12 @@ export function groupContentsByProject(contents, accounts, projects, ownerMap) {
     const projectId = typeof ownerEntry === 'string' ? ownerEntry : ownerEntry?.owner
     if (!projectId || !projectMap[projectId]) continue
     const proj = projectMap[projectId]
-    const account = accountMap[item.accountId]
-    const platformId = account?.platform || ''
+    const account = accountMap[item.accountId] || (item.archivedFromSnapshot ? {
+      id: item.accountId,
+      platform: item.archivedPlatform || '',
+      name: item.archivedAccountName || item.accountId,
+    } : undefined)
+    const platformId = account?.platform || item.archivedPlatform || ''
     if (!groups.has(projectId)) {
       groups.set(projectId, {
         projectId,

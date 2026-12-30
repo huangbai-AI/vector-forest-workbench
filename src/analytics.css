@@ -683,6 +683,16 @@
   border-color: rgba(245, 158, 11, 0.28);
 }
 
+.analytics-bench-badge.is-archived {
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.28);
+}
+
+.analytics-contents-toolbar-card > .panel-head {
+  padding-bottom: 13px;
+}
+
 .analytics-origin-link,
 .analytics-ext-link {
   display: inline-flex;
@@ -864,6 +874,21 @@
   font-size: 12px;
 }
 
+.analytics-matrix-head a,
+.analytics-matrix-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.analytics-unbind-inline {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
 .analytics-matrix-title {
   font-size: 12px;
   font-weight: 600;
@@ -936,6 +961,33 @@
   .analytics-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@container analytics (max-width: 720px) {
+  .analytics-content-table th.analytics-sticky-col,
+  .analytics-content-table td.analytics-sticky-col,
+  .analytics-account-table th.analytics-sticky-col,
+  .analytics-account-table td.analytics-sticky-col {
+    position: sticky;
+    left: 0;
+    box-shadow: 1px 0 0 var(--border);
+  }
+  .analytics-content-table th.analytics-sticky-col,
+  .analytics-account-table th.analytics-sticky-col {
+    z-index: 3;
+    background: var(--sidebar);
+  }
+  .analytics-content-table td.analytics-sticky-col,
+  .analytics-account-table td.analytics-sticky-col {
+    z-index: 2;
+    background: var(--card, var(--background));
+  }
+  .analytics-content-table tr:hover td.analytics-sticky-col,
+  .analytics-content-table tr.is-expanded td.analytics-sticky-col,
+  .analytics-account-table tr:hover td.analytics-sticky-col,
+  .analytics-account-table tr.is-selected-row td.analytics-sticky-col {
+    background: var(--sidebar);
+  }
+}
+
 @container analytics (max-width: 560px) {
   .analytics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-kpi { min-height: 88px; padding: 10px; }
@@ -946,15 +998,14 @@
   .analytics .panel-head { flex-wrap: wrap; }
   .analytics-dates { order: 5; }
   .analytics-date-source { order: 6; margin-left: 0; }
+  .analytics-content-search { width: 100%; flex: 1 1 100%; }
+  .analytics-content-search input { width: 100%; flex: 1; }
+  .analytics-content-table th.analytics-sticky-col,
   .analytics-content-table td.analytics-sticky-col,
+  .analytics-account-table th.analytics-sticky-col,
   .analytics-account-table td.analytics-sticky-col {
-    position: sticky;
-    left: 0;
-    z-index: 1;
-    background: var(--card, var(--background));
     min-width: 165px;
     max-width: 210px;
-    box-shadow: 1px 0 0 var(--border);
   }
 }
 
@@ -968,10 +1019,30 @@
   .analytics-charts { grid-template-columns: 1fr; }
   .analytics-platform-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-sources { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .analytics-content-table th.analytics-sticky-col,
+  .analytics-content-table td.analytics-sticky-col,
+  .analytics-account-table th.analytics-sticky-col,
+  .analytics-account-table td.analytics-sticky-col {
+    position: sticky;
+    left: 0;
+    box-shadow: 1px 0 0 var(--border);
+  }
+  .analytics-content-table th.analytics-sticky-col,
+  .analytics-account-table th.analytics-sticky-col {
+    z-index: 3;
+    background: var(--sidebar);
+  }
+  .analytics-content-table td.analytics-sticky-col,
+  .analytics-account-table td.analytics-sticky-col {
+    z-index: 2;
+    background: var(--card, var(--background));
+  }
 }
 
 @media (max-width: 480px) {
   .analytics-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-platform-matrix { grid-template-columns: 1fr; }
   .analytics-sources { grid-template-columns: 1fr; }
+  .analytics-content-search { width: 100%; flex: 1 1 100%; }
+  .analytics-content-search input { width: 100%; flex: 1; }
 }

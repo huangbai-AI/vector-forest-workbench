@@ -20,9 +20,12 @@
  */
 
 import { execFile } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { todayDate } from '../src/model.js'
 import { mergeSnapshots, normalizeSnapshot, parseAnalyticsBuffer } from '../src/analytics-import.js'
 import { collectCreatorAnalyticsViaEgoLite } from './analytics-egolite-collector.mjs'
 
@@ -78,11 +81,13 @@ async function readDouyinOpenCli({ count = 20, accountName = '' } = {}) {
   }
 
   const { stdout } = await execFileAsync(bin, ['video', 'list', '--count', String(count), '--output', 'json'], { timeout: 25000 })
-  const snapshot = await parseAnalyticsBuffer(Buffer.from(stdout, 'utf8'), {
+  const parsed = await parseAnalyticsBuffer(Buffer.from(stdout, 'utf8'), {
     fileName: 'douyin-open-cli.json',
     defaultPlatform: 'douyin',
     defaultAccountName: accountName,
   })
+  const today = todayDate()
+  const snapshot = parsed.kind === 'backend' ? normalizeSnapshot({ ...parsed, date: today, end: today }) : parsed
   return { skipped: false, snapshot }
 }
 
@@ -187,7 +192,17 @@ async function main() {
   console.log(`[推送完成] 服务端现存：${pushed.stats.accounts} 个账号、${pushed.stats.contents} 条作品、${pushed.stats.daily} 条逐日记录`)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isDirectCliRun = (() => {
+  if (!process.argv[1]) return false
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+      || import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+  }
+})()
+
+if (isDirectCliRun) {
   main().catch(err => {
     console.error('[同步中止]', err.message)
     process.exitCode = 1

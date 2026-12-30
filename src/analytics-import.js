@@ -201,18 +201,35 @@ const DETAIL_NUMERIC_FIELDS = [
   ['lostFollowers', { integer: true }],
 ]
 
+const DETAIL_ALIASES = {
+  coverCtr: ['coverCtr', 'ctr'],
+  averageWatch: ['averageWatch', 'avgWatchSeconds', 'avgWatch'],
+  completion: ['completion', 'completionRate'],
+  profileVisitors: ['profileVisitors', 'visitors'],
+  newFollowers: ['newFollowers', 'gainedFollowers'],
+  lostFollowers: ['lostFollowers', 'unfollowed'],
+}
+
 function normalizeDetails(raw) {
   if (!raw || typeof raw !== 'object') return undefined
   const out = {}
   for (const [key, opts] of DETAIL_NUMERIC_FIELDS) {
-    const val = normalizeNumber(raw[key], opts)
+    const candidates = DETAIL_ALIASES[key] || [key]
+    let rawVal
+    for (const alias of candidates) {
+      if (raw[alias] !== undefined && raw[alias] !== null && raw[alias] !== '') {
+        rawVal = raw[alias]
+        break
+      }
+    }
+    const val = normalizeNumber(rawVal, opts)
     if (Number.isFinite(val)) out[key] = val
   }
   return Object.keys(out).length ? out : undefined
 }
 
 const MILESTONE_BUCKETS = [
-  ['d1', 0, 1],
+  ['d1', 1, 1],
   ['d3', 2, 4],
   ['d7', 6, 8],
   ['d14', 12, 16],
@@ -233,7 +250,7 @@ function normalizeMilestones(rawMilestones) {
   for (const [bucket] of MILESTONE_BUCKETS) {
     const entry = rawMilestones[bucket]
     if (!entry || typeof entry !== 'object') continue
-    const day = normalizeDate(entry.day)
+    const day = normalizeDate(entry.day ?? entry.date)
     const ageDays = normalizeNumber(entry.ageDays, { integer: true })
     const cleanEntry = {
       ...(day ? { day } : {}),
@@ -241,7 +258,8 @@ function normalizeMilestones(rawMilestones) {
     }
     let hasMetric = false
     for (const field of ['views', 'impressions', 'likes', 'comments', 'saves', 'shares', 'gained']) {
-      const val = normalizeNumber(entry[field], { integer: true })
+      const rawFieldVal = field === 'gained' ? (entry.gained ?? entry.netFollowers ?? entry.newFollowers) : entry[field]
+      const val = normalizeNumber(rawFieldVal, { integer: true })
       if (Number.isFinite(val)) {
         cleanEntry[field] = val
         hasMetric = true
@@ -406,8 +424,9 @@ export function normalizeSnapshot(raw) {
     const url = safeUrl(item.url || item.link)
     const shareUrl = safeUrl(item.shareUrl)
     const resolvedUrl = safeUrl(item.resolvedUrl)
-    const published = normalizeDate(item.published || item.publishDate || item.createdAt)
-    const time = String(item.time || '').trim() || extractTime(String(item.published || item.publishDate || item.createdAt || ''))
+    const rawPubSource = item.published ?? item.publishedAt ?? item.publishDate ?? item.publishTime ?? item.createdAt ?? item.createTime
+    const published = normalizeDate(rawPubSource)
+    const time = String(item.time || '').trim() || extractTime(String(rawPubSource || ''))
     if (published && published > maxDay) maxDay = published
     const title = String(item.title || item.name || '').trim() || '未命名作品'
     const rawId = String(item.id ?? '').trim() || extractPlatformContentId(url || resolvedUrl || shareUrl)
@@ -427,8 +446,15 @@ export function normalizeSnapshot(raw) {
       ...(item.ownerId ? { ownerId: String(item.ownerId).trim() } : {}),
       ...(item.ownerName ? { ownerName: String(item.ownerName).trim() } : {}),
     }
+    const contentFieldSource = {
+      ...item,
+      gained: item.gained ?? item.netFollowers ?? item.newFollowers,
+      completion: item.completion ?? item.completionRate,
+      coverCtr: item.coverCtr ?? item.ctr,
+      averageWatch: item.averageWatch ?? item.avgWatchSeconds ?? item.avgWatch,
+    }
     for (const [field, opts] of CONTENT_NUMERIC_FIELDS) {
-      const val = normalizeNumber(item[field], opts)
+      const val = normalizeNumber(contentFieldSource[field], opts)
       if (Number.isFinite(val)) normalizedItem[field] = val
     }
     const existingMilestones = normalizeMilestones(item.milestones)
@@ -444,9 +470,10 @@ export function normalizeSnapshot(raw) {
 
   const normDate = normalizeDate(raw.date)
   const normEnd = normalizeDate(raw.end)
-  const end = normEnd || maxDay || normDate || todayDate()
+  const inferredMax = [maxDay, normDate].filter(Boolean).sort().at(-1) || ''
+  const end = normEnd || inferredMax || todayDate()
   const date = normDate || end
-  const contents = [...contentMap.values()].map(item => kind === 'backend' ? attachCurrentMilestone(item, date) : item)
+  const contents = [...contentMap.values()].map(item => kind === 'backend' ? attachCurrentMilestone(item, end) : item)
 
   if (!accounts.length && !contents.length && !daily.length) return empty
 
@@ -1047,7 +1074,6 @@ function parseRowsToPartialSnapshot(rows, { fileName = '', sheetName = '', defau
   return {
     snapshot: normalizeSnapshot({
       kind: 'backend',
-      date: todayDate(),
       accounts: [...accounts.values()],
       daily,
       contents,
@@ -1093,7 +1119,8 @@ function parseDouyinCliJson(parsed, { defaultAccountName = '' } = {}) {
   }
   return normalizeSnapshot({
     kind: 'backend',
-    date: todayDate(),
+    ...(parsed?.date ? { date: parsed.date } : {}),
+    ...(parsed?.end ? { end: parsed.end } : {}),
     accounts: [{ id: accountId, platform: 'douyin', name: accountName, ...(Number.isFinite(followers) ? { followers } : {}) }],
     contents,
   })
@@ -1161,7 +1188,6 @@ export async function parseAnalyticsBuffer(bytes, { fileName = '', defaultPlatfo
       const platform = normalizePlatform(defaultPlatform) || detectPlatformFromText(fileName)
       const wrapped = normalizeSnapshot({
         kind: 'backend',
-        date: todayDate(),
         contents: parsed.map(item => ({ ...item, platform: item?.platform || platform, accountName: item?.accountName || defaultAccountName })),
       })
       if (wrapped.kind === 'empty') throw new Error('JSON 数组中未找到有效作品或平台信息，请先选择所属平台')

@@ -109,10 +109,11 @@ function buildWorkSnapshotEntry(item, account, data, snapshotDate) {
 export function studioMetrics(data, project, snapshot) {
   const liveMatches = projectWorks(data, snapshot).filter(row => row.owner === project.id)
   const seenKeys = new Set()
-  const rows = liveMatches.map(({ item, account }) => {
+  const rows = liveMatches.map(({ item, account, source }) => {
     seenKeys.add(workKey(item))
     const entry = buildWorkSnapshotEntry(item, account, data, snapshot?.date)
     delete entry.snapshotDate
+    if (source === 'archived' || item.archivedFromSnapshot) entry.historical = true
     return entry
   })
 
@@ -158,16 +159,41 @@ export function linkWork(data, project, snapshot, input) {
     : []
   const item = matches.at(-1)
 
-  // Allow detaching stale work associations even if the work was removed from the latest snapshot
-  if ((!item || !item.id || !item.accountId) && input?.detach && rawKey) {
-    const workflow = project.workflow
-    if (workflow?.workKeys?.includes(rawKey) || workflow?.workSnapshots?.[rawKey]) {
-      workflow.workKeys = (workflow.workKeys || []).filter(k => k !== rawKey)
-      if (workflow.workSnapshots) delete workflow.workSnapshots[rawKey]
-      const detached = new Set(workflow.detachedWorkKeys || [])
-      detached.add(rawKey)
-      workflow.detachedWorkKeys = [...detached]
-      return
+  // Allow detaching or rebinding stale work associations even if the work was removed from the latest snapshot
+  if ((!item || !item.id || !item.accountId) && rawKey) {
+    if (input?.detach) {
+      const workflow = project.workflow
+      if (workflow?.workKeys?.includes(rawKey) || workflow?.workSnapshots?.[rawKey]) {
+        workflow.workKeys = (workflow.workKeys || []).filter(k => k !== rawKey)
+        if (workflow.workSnapshots) delete workflow.workSnapshots[rawKey]
+        const detached = new Set(workflow.detachedWorkKeys || [])
+        detached.add(rawKey)
+        workflow.detachedWorkKeys = [...detached]
+        return
+      }
+    } else {
+      const prevOwner = (data.projects || []).find(p => p.workflow?.workKeys?.includes(rawKey) || p.workflow?.workSnapshots?.[rawKey])
+      if (prevOwner && (prevOwner.id === project.id || input?.rebind)) {
+        const savedBackup = prevOwner.workflow?.workSnapshots?.[rawKey]
+        if (prevOwner.id !== project.id) {
+          prevOwner.workflow.workKeys = (prevOwner.workflow.workKeys || []).filter(k => k !== rawKey)
+          if (prevOwner.workflow.workSnapshots) delete prevOwner.workflow.workSnapshots[rawKey]
+          const prevDetached = new Set(prevOwner.workflow.detachedWorkKeys || [])
+          prevDetached.add(rawKey)
+          prevOwner.workflow.detachedWorkKeys = [...prevDetached]
+        }
+        const workflow = project.workflow ??= { steps: {} }
+        workflow.workKeys = [...new Set([...(workflow.workKeys || []), rawKey])]
+        if (workflow.detachedWorkKeys?.length) {
+          workflow.detachedWorkKeys = workflow.detachedWorkKeys.filter(k => k !== rawKey)
+          if (!workflow.detachedWorkKeys.length) delete workflow.detachedWorkKeys
+        }
+        if (savedBackup) {
+          workflow.workSnapshots ??= {}
+          workflow.workSnapshots[rawKey] = { ...savedBackup }
+        }
+        return
+      }
     }
   }
 

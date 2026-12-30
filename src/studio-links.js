@@ -147,5 +147,49 @@ export function projectWorks(data, snapshot) {
     }
     if (owner) unique.set(key, { item, account, owner, source })
   }
+
+  // Hydrate bound historical works from project workSnapshots when removed from the latest snapshot
+  for (const project of projects) {
+    const backups = project?.workflow?.workSnapshots || {}
+    for (const key of project?.workflow?.workKeys || []) {
+      if (unique.has(key)) continue
+      let parsedAccountId = ''
+      let parsedContentId = ''
+      try {
+        const parsed = JSON.parse(key)
+        if (Array.isArray(parsed)) [parsedAccountId, parsedContentId] = parsed
+      } catch {}
+      const saved = backups[key]
+      const accountId = String(saved?.accountId || parsedAccountId || '').trim()
+      const id = String(saved?.id || parsedContentId || '').trim()
+      if (!accountId || !id) continue
+      const liveAccount = (snapshot.accounts || []).find(a => a.id === accountId)
+      const account = liveAccount || {
+        id: accountId,
+        platform: saved?.platform || '',
+        name: saved?.account || accountId,
+      }
+      const archivedItem = {
+        id,
+        accountId,
+        title: saved?.title || `历史关联作品（${id}）`,
+        published: saved?.published || '',
+        ...(saved?.url ? { url: saved.url } : {}),
+        views: saved?.views ?? null,
+        impressions: saved?.impressions ?? null,
+        likes: saved?.likes ?? null,
+        comments: saved?.comments ?? null,
+        saves: saved?.saves ?? null,
+        shares: saved?.shares ?? null,
+        gained: saved?.gained ?? null,
+        archivedFromSnapshot: true,
+        archivedPlatform: account.platform,
+        archivedAccountName: account.name,
+        ...(saved?.snapshotDate ? { archivedSnapshotDate: saved.snapshotDate } : {}),
+      }
+      unique.set(key, { item: archivedItem, account, owner: project.id, source: 'archived' })
+    }
+  }
+
   return [...unique.values()]
 }
