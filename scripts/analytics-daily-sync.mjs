@@ -48,7 +48,8 @@ export function parseSyncArgs(argv = process.argv.slice(2)) {
   }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--dry-run') options.dryRun = true
+    if (arg === '--help' || arg === '-h') options.help = true
+    else if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--no-jitter') options.noJitter = true
     else if (arg === '--douyin-cli') options.douyinCli = true
     else if (arg === '--egolite') options.egolite = true
@@ -135,6 +136,20 @@ export async function pushSnapshotToWorkbench(snapshot, { origin, key }) {
 
 async function main() {
   const opts = parseSyncArgs()
+  if (opts.help) {
+    console.log([
+      '用法: node scripts/analytics-daily-sync.mjs [选项]',
+      '  --dry-run              仅本地预览解析与合并结果，不推送服务端、不等待随机延迟',
+      '  --no-jitter            跳过 0~15 分钟随机防风控等待',
+      '  --export-dir <目录>    扫描并合并本地后台导出的 .xlsx / .csv / .json 文件',
+      '  --public-json <文件>   合并远程公开快照 JSON 文件',
+      '  --douyin-cli           读取本机已授权的抖音官方 CLI 作品数据',
+      '  --egolite              调用本机已登录 Ego Lite 低频只读同步创作者后台',
+      '  --platforms <列表>     指定 Ego Lite 同步平台（默认 xhs,douyin,bilibili,channels）',
+      '  --origin <地址>        工作台服务端地址（默认 http://127.0.0.1:4180）',
+    ].join('\n'))
+    return
+  }
   if (!opts.noJitter && !opts.dryRun && opts.jitterMinutes > 0) {
     const waitMs = Math.round(Math.random() * opts.jitterMinutes * 60 * 1000)
     console.log(`[防风控随机延迟] 等待 ${Math.round(waitMs / 1000)} 秒后开始执行…`)

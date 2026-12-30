@@ -287,7 +287,6 @@ function Trend({ points, metric, change }) {
     <div className="panel-head">
       <div>
         <h2>数据趋势</h2>
-        <p>按日汇总所选范围的表现</p>
       </div>
       <div className="analytics-head-actions">
         {hasReleaseMarks && <span className="analytics-release-legend"><i/>发布作品日</span>}
@@ -565,7 +564,7 @@ function ImportDrawer({ open, onClose, onImported, localSyncCapable }) {
     <div className="analytics-import-drop">
       <FileDrop
         label={busy ? '正在解析并合并数据…' : '点击选择或拖入 .xlsx / .csv / .tsv / .json 文件（可多选）'}
-        hint="支持四平台创作者后台导出的作品明细表、每日账号数据表、douyin-open-cli JSON 及标准快照"
+        hint="支持四平台后台导出的作品表、每日账号数据表及标准快照文件"
         accept=".xlsx,.csv,.tsv,.json"
         multiple
         disabled={anyBusy}
@@ -738,7 +737,9 @@ function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, sel
             </div>
           }
           const views = addSeparate(entries.map(e => e.item.views))
-          const eng = addSeparate(entries.map(e => contentEngagement(e.item)))
+          const engMetas = entries.map(e => contentEngagementMeta(e.item))
+          const eng = addSeparate(engMetas.map(m => m.value))
+          const engPartial = engMetas.some(m => m.partial && Number.isFinite(m.value))
           const gained = addSeparate(entries.map(e => e.item.gained))
           const primary = entries[0].item
           const link = itemExternalUrl(primary)
@@ -768,7 +769,7 @@ function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, sel
             )}
             <dl className="analytics-matrix-stats">
               <div><dt>观看</dt><dd>{metricNumber(views)}</dd></div>
-              <div><dt>互动</dt><dd>{metricNumber(eng)}</dd></div>
+              <div><dt>互动</dt><dd>{metricLabel(eng, engPartial)}</dd></div>
               <div><dt>涨粉</dt><dd>{metricNumber(gained)}</dd></div>
               <div>
                 <dt>{Number.isFinite(primary.completion) ? '完播率' : '点击率'}</dt>
@@ -1028,12 +1029,14 @@ function Contents({
                     <tr>
                       <td className="analytics-content-details" colSpan={colSpanCount}>
                         <dl>
-                          {detailFields.map(([label, fieldKey, suffix]) => (
-                            <div key={fieldKey}>
-                              <dt>{label}</dt>
-                              <dd>{Number.isFinite(item[fieldKey]) ? exactNumber(item[fieldKey]) + (suffix || '') : '—'}</dd>
-                            </div>
-                          ))}
+                          {detailFields
+                            .filter(([, fieldKey]) => (fieldKey !== 'coins' && fieldKey !== 'danmaku') || account?.platform === 'bilibili' || Number.isFinite(item[fieldKey]))
+                            .map(([label, fieldKey, suffix]) => (
+                              <div key={fieldKey}>
+                                <dt>{label}</dt>
+                                <dd>{Number.isFinite(item[fieldKey]) ? exactNumber(item[fieldKey]) + (suffix || '') : '—'}</dd>
+                              </div>
+                            ))}
                           {extUrl && (
                             <div>
                               <dt>原平台链接</dt>

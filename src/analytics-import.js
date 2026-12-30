@@ -480,16 +480,26 @@ export function normalizeSnapshot(raw) {
   const daily = [...dailyMap.values()].sort((a, b) => a.day.localeCompare(b.day))
   const summaries = [...summaryMap.values()]
 
-  const normDate = normalizeDate(raw.date)
-  const normEnd = normalizeDate(raw.end)
-  const inferredMax = [maxDay, normDate].filter(Boolean).sort().at(-1) || ''
-  const end = normEnd || inferredMax || todayDate()
-  const date = normDate || end
-  const contents = [...contentMap.values()].map(item => kind === 'backend' ? attachCurrentMilestone(item, end) : item)
+  const explicitDate = raw.dateInferred ? '' : normalizeDate(raw.date)
+  const explicitEnd = raw.dateInferred ? '' : normalizeDate(raw.end)
+  const inferredMax = [maxDay, explicitDate].filter(Boolean).sort().at(-1) || ''
+  const hasRealDate = Boolean(explicitEnd || inferredMax)
+  const end = explicitEnd || inferredMax || todayDate()
+  const date = explicitDate || end
+  const contents = [...contentMap.values()].map(item => (kind === 'backend' && hasRealDate) ? attachCurrentMilestone(item, end) : item)
 
   if (!accounts.length && !contents.length && !daily.length) return empty
 
-  return { kind, date, end, accounts, daily, summaries, contents }
+  return {
+    kind,
+    date,
+    end,
+    ...(hasRealDate ? {} : { dateInferred: true }),
+    accounts,
+    daily,
+    summaries,
+    contents,
+  }
 }
 
 export function mergeSnapshots(existingRaw, incomingRaw) {
@@ -643,7 +653,8 @@ export function mergeSnapshots(existingRaw, incomingRaw) {
     }
   }
 
-  const incomingHasDatedEvidence = Boolean(
+  const baseHasRealDate = base.kind === 'backend' && !base.dateInferred
+  const nextHasRealDate = !incomingRaw?.dateInferred && !next.dateInferred && Boolean(
     normalizeDate(incomingRaw?.date) ||
     normalizeDate(incomingRaw?.end) ||
     next.daily.length > 0 ||
@@ -651,17 +662,29 @@ export function mergeSnapshots(existingRaw, incomingRaw) {
     next.contents.some(c => Boolean(c.published))
   )
 
-  const end = incomingHasDatedEvidence
-    ? ([base.end, next.end].filter(Boolean).sort().at(-1) || todayDate())
-    : (base.end || next.end || todayDate())
-  const date = incomingHasDatedEvidence
-    ? ([base.date, next.date].filter(Boolean).sort().at(-1) || end)
-    : (base.date || end)
+  let end
+  let date
+  let dateInferred = false
+  if (baseHasRealDate && nextHasRealDate) {
+    end = [base.end, next.end].filter(Boolean).sort().at(-1) || todayDate()
+    date = [base.date, next.date].filter(Boolean).sort().at(-1) || end
+  } else if (baseHasRealDate) {
+    end = base.end
+    date = base.date || base.end
+  } else if (nextHasRealDate) {
+    end = next.end
+    date = next.date || next.end
+  } else {
+    end = base.end || next.end || todayDate()
+    date = base.date || next.date || end
+    dateInferred = true
+  }
 
   return normalizeSnapshot({
     kind: 'backend',
     date,
     end,
+    ...(dateInferred ? { dateInferred: true } : {}),
     accounts: [...accountMap.values()],
     daily: [...dailyMap.values()],
     summaries: [...summaryMap.values()],

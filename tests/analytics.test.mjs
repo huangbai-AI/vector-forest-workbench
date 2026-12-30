@@ -667,7 +667,36 @@ test('回归测试：滞后快照增量导表不伪造当天采集日、截止�
   assert.equal(nestedSnap.contents.length, 1)
   assert.equal(nestedSnap.contents[0].id, 'nested-1')
 
-  // Direct CLI run of `node scripts/analytics-daily-sync.mjs` via relative path inside Chinese directory
+  // Undated CSV / XLSX parsed via parseAnalyticsBuffer must set `dateInferred: true` and NEVER overwrite stale cutoff `end: 2026-12-27` or stamp fake d3/d7 milestones (QA-ANA-05 Round 3)
+  const undatedCsv = Buffer.from(
+    '平台,账号,笔记ID,笔记标题,观看量,点赞量\n小红书,小红书主号,694aaa01,无日期局部指标补导,72000,4100\n哔哩哔哩,B站主号,BV1NewToday,刚发布的新片：AI工作流快速上手,12500,880\n',
+    'utf8'
+  )
+  const parsedUndated = await parseAnalyticsBuffer(undatedCsv, { fileName: 'nodate-partial-update.csv' })
+  assert.equal(parsedUndated.dateInferred, true)
+  // Simulate JSON round-trip over HTTP body (`POST /api/workbench?analyticsImport=1` -> `saveSnapshot`)
+  const roundTripped = JSON.parse(JSON.stringify(parsedUndated))
+  const afterUndatedCsvMerge = mergeSnapshots(merged, normalizeSnapshot({ ...roundTripped, kind: 'backend' }))
+  assert.equal(afterUndatedCsvMerge.end, '2026-12-27')
+  assert.equal(afterUndatedCsvMerge.date, '2026-12-27')
+  assert.equal(afterUndatedCsvMerge.dateInferred, undefined)
+  const updatedNewWork = afterUndatedCsvMerge.contents.find(c => c.id === 'BV1NewToday')
+  assert.equal(updatedNewWork.views, 12500)
+  assert.equal(updatedNewWork.milestones, undefined)
+  assert.equal(computeWorkBenchmark(updatedNewWork, afterUndatedCsvMerge.contents, afterUndatedCsvMerge.end)?.kind, 'climbing')
+
+  // Undated XLSX multi-sheet merge also preserves dateInferred: true and never overwrites stale cutoff end
+  const undatedXlsx = buildMockXlsx([
+    { name: '作品明细', rows: [['笔记ID', '笔记标题', '观看量'], ['694aaa01', '无日期XLSX补导', 78000]] },
+  ])
+  const parsedUndatedXlsx = await parseAnalyticsBuffer(undatedXlsx, { fileName: '小红书无日期补导.xlsx' })
+  assert.equal(parsedUndatedXlsx.dateInferred, true)
+  const afterUndatedXlsxMerge = mergeSnapshots(afterUndatedCsvMerge, JSON.parse(JSON.stringify(parsedUndatedXlsx)))
+  assert.equal(afterUndatedXlsxMerge.end, '2026-12-27')
+  assert.equal(afterUndatedXlsxMerge.date, '2026-12-27')
+  assert.equal(afterUndatedXlsxMerge.contents.find(c => c.id === '694aaa01')?.views, 78000)
+
+  // Direct CLI run of `node scripts/analytics-daily-sync.mjs` via relative path inside Chinese directory (plus --help fast exit)
   const exportDir = await mkdtemp(join(tmpdir(), 'vf-sync-cli-'))
   try {
     await writeFile(join(exportDir, 'xiaohongshu-inc.csv'), csvIncremental)
