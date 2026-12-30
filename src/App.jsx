@@ -1192,7 +1192,7 @@ function App() {
       className={'mobile-app-sheet' + (mobileNavOpen ? ' is-open' : '')}
       aria-label="全部功能面板"
       aria-hidden={!mobileNavOpen}
-      role="dialog" aria-modal="true" id="mobile-functions"
+      role={mobileNavOpen ? 'dialog' : undefined} aria-modal={mobileNavOpen || undefined} id="mobile-functions"
       inert={!mobileNavOpen}
     >
       <div
