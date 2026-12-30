@@ -6,6 +6,7 @@
   overflow: hidden;
 }
 .hot-import > p { font-size: 13px; margin-top: -6px; }
+.vf-modal.hot-import:has(.hot-import-preview) { width: min(1160px, calc(100vw - 24px)); }
 .hot-import-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -22,6 +23,7 @@
 .hot-import-help details p { margin-top: 6px; }
 .hot-import textarea.vf-input { font-variant-numeric: tabular-nums; max-height: 28dvh; }
 .hot-import-preview > p { font-size: 13px; font-weight: 550; color: var(--vf-success); margin-bottom: 8px; }
+.hot-import-preview > p > span { display: inline-block; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
 .hot-import-table {
   overflow: auto;
   border-radius: var(--vf-radius, 7px);

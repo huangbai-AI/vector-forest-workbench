@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Download, Upload } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Field, Modal, Textarea } from './components/ui/controls.jsx'
@@ -10,11 +10,22 @@ const download = 'data:text/csv;charset=utf-8,' + encodeURIComponent(HOT_BOARD_T
 const counts = { startFollowers: '期初粉丝', followers: '统计日粉丝', ...METRICS, rank: '原榜名次' }
 
 function Preview({ rows }) {
+  const scroller = useRef(null)
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    const pane = scroller.current
+    const resize = new ResizeObserver(() => setWide(pane.scrollWidth > pane.clientWidth))
+    resize.observe(pane)
+    resize.observe(pane.querySelector('table'))
+    return () => resize.disconnect()
+  }, [])
   const columns = Object.keys(counts).filter(key => rows.some(row => row[key] !== null))
   const works = new Set(rows.map(row => row.platform + ':' + row.postId))
   return <section className="hot-import-preview">
-    <p role="status">{rows.length} 条记录，涉及 {works.size} 条作品{rows.length > 5 && '，预览前 5 条'}</p>
-    <div className="hot-import-table" tabIndex={0} role="region" aria-label="导入预览">
+    <p role="status">{rows.length} 条记录，涉及 {works.size} 条作品{rows.length > 5 && '，预览前 5 条'}
+      {wide && <span>左右滑动查看全部列</span>}
+    </p>
+    <div ref={scroller} className="hot-import-table" tabIndex={0} role="region" aria-label="导入预览">
       <table>
         <thead><tr>
           <th>作品与作者</th><th>统计日期</th>

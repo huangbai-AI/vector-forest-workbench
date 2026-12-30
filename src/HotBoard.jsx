@@ -123,11 +123,14 @@ function Scope({ board, view, tab, showRules }) {
   const day = board.asOf && board.asOf >= board.week ? shortDay(board.asOf) : ''
   let caption
   if (tab === 'authors') caption = '各领域 AI 新作作者 · 粉丝记录完整 ' + view.complete + ' / ' + view.total
-  if (tab === 'topics') caption = '按参与创作的不同账号数排序'
+  if (tab === 'topics') caption = '每个话题下，同一账号只计一次'
   if (tab === 'works') {
     const metric = view.metric
     const noViews = view.platform === 'bilibili' && metric === 'likes' && !view.available.includes('views')
-    caption = '本期 AI 新作' + (metric ? ' · ' + (noViews ? '暂无播放量，' : '') + '按' + METRICS[metric] + '数排序' : ' · 暂无可排名的互动数据')
+    caption = '本期 AI 新作'
+    if (!metric) caption += ' · 暂无可排名的互动数据'
+    else if (view.available.length === 1) caption += ' · ' + (noViews ? '暂无播放量，' : '') + '按' + METRICS[metric] + '数排序'
+    else if (noViews) caption += ' · 暂无播放量'
   }
   return <div className="hb-scope">
     <div>
