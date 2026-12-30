@@ -355,8 +355,11 @@ function App() {
   )
   const visibleModuleSet = useMemo(() => new Set(visibleModuleList), [visibleModuleList])
   const visiblePages = useMemo(
-    () => pages.filter(([key]) => visibleModuleSet.has(key)),
-    [visibleModuleSet],
+    () => pages.filter(([key]) => visibleModuleSet.has(key)).map(item =>
+      item[0] === 'monitor' && !isUserSuperAdmin(user)
+        ? [...item.slice(0, 3), '设备与云服务、平台账号、任务配置与队列运行记录。']
+        : item),
+    [visibleModuleSet, user],
   )
   const visibleSections = useMemo(
     () => WORKBENCH_SECTIONS
@@ -503,17 +506,21 @@ function App() {
 
   useEffect(() => {
     const onKeyDown = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape' && mobileNavOpen) {
         closeMobileSheet()
         return
       }
-      if (mobileNavOpen) return
-      if (showAssistant && (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (mobileNavOpen || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"]')) return
+      const closingAssistant = event.shiftKey && event.target.closest?.('.agent-composer')
+      if (!closingAssistant && event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (showAssistant && event.shiftKey) {
         event.preventDefault()
         if (user) setAgentOpen(value => !value)
         return
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (!event.shiftKey) {
         event.preventDefault()
         if (['overview', 'timeline'].includes(page) && search.current) {
           search.current.focus()
@@ -1236,7 +1243,7 @@ function App() {
       <div className="mobile-sheet-foot">
         <button type="button" className="mobile-sheet-action" onClick={() => { closeMobileSheet(); openAccount() }}>
           <span className="mobile-account-avatar">{user ? user.name.slice(-2) : <UserRound size={15}/>}</span>
-          <span>{user ? `${user.name} · 账号与记录` : '登录账号'}</span>
+          <span>{user ? '账号与记录' : '登录账号'}</span>
         </button>
         {user && canUseNotifications && (
           <button type="button" className="mobile-sheet-action" onClick={() => { closeMobileSheet(); setNotifyOpen(true) }}>
