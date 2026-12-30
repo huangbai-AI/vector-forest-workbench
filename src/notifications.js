@@ -1,4 +1,5 @@
 import { periodName, shortDate } from './model.js'
+import { isFinalReviewer, reviewAuthorId } from './review-roles.js'
 
 const STORAGE_PREFIX = 'workbench-notifications-v1:'
 const MAX_STORED_KEYS = 500
@@ -26,16 +27,15 @@ export function formatReworkDeadline(rework) {
 
 export function isSelfTriggered(item, user) {
   if (!item || !user) return false
+  // 黄白自己的视频也需要单独完成终审。
+  if (item.type === 'final') return false
   if (item.actorId && user.id) return item.actorId === user.id
   if (!item.actorId && item.actorName && user.name) return item.actorName === user.name
   return false
 }
 
-/**
- * 从工作台 projects / stages / members 汇总全团队审片与协作通知（G1 全员平级可见）。
- * 覆盖：新视频提审（submitted）、退回修改（changes_requested，含原因与改稿截止时间）、审核通过（approved）。
- */
-export function deriveNotifications(data) {
+// 自审不通知。全员审片与终审分别计入未读，进入终审后撤下全员待办。
+export function deriveNotifications(data, currentUser) {
   if (!data || !Array.isArray(data.stages)) return []
   const projectMap = new Map((data.projects || []).map(project => [project.id, project]))
   const memberMap = new Map((data.members || []).map(member => [member.id, member]))
@@ -64,18 +64,25 @@ export function deriveNotifications(data) {
       }
 
       if (review.status === 'submitted') {
-        const actorName = review.submittedBy?.name || review.submitter || ''
+        const final = review.phase === 'final'
+        if (final && (!isFinalReviewer(currentUser) ||
+          (review.finalReviewerId && review.finalReviewerId !== currentUser.id))) continue
+        const actor = (final && review.finalSubmittedBy) || review.submittedBy
+        const actorId = actor?.id || reviewAuthorId(video, stage, project)
+        const actorName = actor?.name || review.submitter || memberMap.get(actorId)?.name || ''
+        const type = final ? 'final' : 'submitted'
+        const submittedAt = (final && review.finalSubmittedAt) || review.submittedAt
         items.push({
           ...base,
-          key: `submitted:${stage.id}:${video.id}:${review.submittedAt || ''}`,
-          type: 'submitted',
+          key: `${type}:${stage.id}:${video.id}:${submittedAt || ''}`,
+          type,
           tone: 'info',
-          title: '新视频待审',
-          statusLabel: '待审核',
-          actionVerb: '提交了待审视频',
-          actorId: review.submittedBy?.id || '',
+          title: final ? '视频待终审' : '邀请全员审片',
+          statusLabel: final ? '待终审' : '全员审片',
+          actionVerb: final ? '提交了终审' : '邀请大家审片',
+          actorId,
           actorName,
-          timestamp: review.submittedAt || video.createdAt || '',
+          timestamp: submittedAt || video.createdAt || '',
           reason: '',
           rework: null,
           reworkState: '',
@@ -88,6 +95,9 @@ export function deriveNotifications(data) {
       } else if (review.status === 'changes_requested') {
         const rework = review.rework || null
         const reworkOpen = rework?.state !== 'resubmitted'
+        const pendingLabel = currentUser?.id && rework?.ownerId
+          ? (currentUser.id === rework.ownerId ? '待我修改' : '团队待改')
+          : '待修改'
         const reworkOwnerName = rework?.ownerId ? (memberMap.get(rework.ownerId)?.name || '') : ''
         const deadlineLabel = formatReworkDeadline(rework)
         const actorName = review.decidedBy?.name || ''
@@ -98,7 +108,7 @@ export function deriveNotifications(data) {
           type: 'changes_requested',
           tone: 'warning',
           title: '视频退回修改',
-          statusLabel: reworkOpen ? '待修改' : '已重提新版本',
+          statusLabel: reworkOpen ? pendingLabel : '已重提新版本',
           actionVerb: '退回修改',
           actorId: review.decidedBy?.id || '',
           actorName,

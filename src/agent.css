@@ -829,26 +829,6 @@
   }
 }
 
-@media (max-width: 860px) {
-  .workspace.has-agent-dock {
-    display: block;
-  }
-}
-
-@media (max-width: 560px) {
-  .agent-dock {
-    width: 100vw;
-    border-left: 0;
-    padding-top: env(safe-area-inset-top, 0px);
-  }
-  .agent-resizer {
-    display: none;
-  }
-  .agent-composer {
-    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-  }
-}
-
 .agent-bubble .agent-topic-link {
   color: var(--foreground);
   font-weight: 560;

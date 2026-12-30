@@ -73,6 +73,10 @@ test('选题双库规则、手动转选题必填描述、平级协作与一条�
     const data = await getTopics()
     assert.equal(data.items[0].recommendations[0].text, input.recommendation)
     const saved = JSON.parse(kvReadRaw('topics.json', directory).payload)
+    assert.equal(saved.items[0].recommendations[0].username, 'huangbai@example.com')
+    const shared = await fetch(endpoint + '?topics=1', { headers: { cookie: otherCookie } }).then(r => r.json())
+    assert.equal(shared.items[0].recommendations[0].username, undefined)
+    delete saved.items[0].recommendations[0].username
     assert.deepEqual(saved, { revision: data.revision, items: data.items })
   })
 

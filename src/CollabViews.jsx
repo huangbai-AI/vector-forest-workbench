@@ -117,7 +117,7 @@ export function OverviewTypeChart({ projects, onFilter, selection }) {
     <div className="panel-head">
       <div>
         <h2>项目类型分布</h2>
-        <p>{totalTags > projects.length ? `共 ${projects.length} 个项目（多标签累计 ${totalTags} 项次）` : '按项目类型统计'}</p>
+        {totalTags > projects.length && <p>共 {projects.length} 个项目（多标签累计 {totalTags} 项次）</p>}
       </div>
       <span className="panel-icon"><LayoutGrid size={17}/></span>
     </div>
@@ -149,7 +149,7 @@ export function OverviewOwnerChart({ projects, members, onFilter, selection }) {
     }).length,
   })).filter(member => member.count).sort((a, b) => b.count - a.count)
   return <Card className="panel chart-panel">
-    <div className="panel-head"><div><h2>负责人分布</h2><p>按项目负责人统计</p></div><span className="panel-icon"><Users size={17}/></span></div>
+    <div className="panel-head"><div><h2>负责人分布</h2></div><span className="panel-icon"><Users size={17}/></span></div>
     {owners.length ? <div className="owner-chart">{owners.map(member => <button key={member.id} className={'owner-row' + (selection === (member.id || 'unassigned') ? ' highlight' : '')} onClick={() => { const id = member.id || 'unassigned'; onFilter(selection === id ? '' : id) }}>
       <CollabAvatar member={member}/><span className="bar-track"><i style={{ width: member.count / owners[0].count * 100 + '%' }}/></span><strong>{member.count}</strong>
     </button>)}</div> : <div className="empty">当前暂无项目</div>}

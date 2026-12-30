@@ -5,7 +5,7 @@ export const DEFAULT_MEMBER_ROLE_ID = 'member'
 
 export const WORKBENCH_SECTIONS = [
   { id: 'collab', label: '协作', modules: ['overview', 'studio', 'timeline'] },
-  { id: 'tools', label: '内容工具', modules: ['review', 'topics', 'cover', 'skills'] },
+  { id: 'tools', label: '内容工具', modules: ['review', 'topics', 'hotboard', 'cover', 'skills'] },
   { id: 'review_analytics', label: '复盘', modules: ['analytics'] },
   { id: 'admin_ops', label: '行政', modules: ['expenses', 'attendance'] },
   { id: 'feedback_group', label: '反馈', modules: ['feedback'] },
@@ -18,11 +18,12 @@ export const WORKBENCH_MODULES = [
   { id: 'timeline', label: '排期甘特图', section: '协作', description: '一条时间条看总排期，菱形标出已安排的阶段。' },
   { id: 'review', label: '审片中台', section: '内容工具', description: '在线逐帧批注视频版本、核对修改清单与审核状态。' },
   { id: 'topics', label: '选题中台', section: '内容工具', description: '查看团队收集的选题灵感与对标参考视频。' },
+  { id: 'hotboard', label: '热点榜单', section: '内容工具', description: '按周查看 AI 相关创作、作者涨粉与热门话题。' },
   { id: 'cover', label: '封面与文案', section: '内容工具', description: '用脚本生成封面和文案，或上传底图快速排版。' },
   { id: 'skills', label: 'Skill 库', section: '内容工具', description: '查找、上传和更新团队共享 Skill。' },
   { id: 'analytics', label: '数据看板', section: '复盘', description: '查看各平台的整体表现、账号增长和作品数据。' },
-  { id: 'expenses', label: '报销', section: '行政', description: '提交有发票或无发票报销，随时查看报销进度。' },
-  { id: 'attendance', label: '请假加班', section: '行政', description: '填报加班工时与休假申请，汇总团队考勤记录。' },
+  { id: 'expenses', label: '报销', section: '行政', description: '提交有发票或无发票报销。' },
+  { id: 'attendance', label: '请假加班', section: '行政', description: '填报加班工时与休假申请。' },
   { id: 'feedback', label: '问题反馈', section: '反馈', description: '提交工作台问题、体验优化与功能建议，随时跟进处理进度。' },
   { id: 'monitor', label: '运维监控', section: '运维', description: '设备与云服务、平台账号、任务配置、队列运行记录与身份配置。' },
 ]
@@ -91,6 +92,11 @@ export function isUserSuperAdmin(user) {
   if (!user) return false
   if (typeof user.isSuperAdmin === 'boolean') return user.isSuperAdmin
   return user.role === SUPER_ADMIN_ROLE_ID || user.role === 'super_admin' || user.roleId === SUPER_ADMIN_ROLE_ID
+}
+
+// 运营是管理员创建的自定义身份，编号由系统随机分配，身份名称唯一。
+export function canManageTeamOps(user) {
+  return isUserSuperAdmin(user) || user?.roleName === '运营'
 }
 
 export function getUserVisibleModules(user) {

@@ -204,7 +204,7 @@ export function NotificationCenter({
               {unreadCount > 0 && <span className="notify-unread-summary">{unreadCount} 条未读</span>}
             </div>
             <Dialog.Description className="sr-only">
-              汇总团队内的视频提审、退回修改与审核通过记录，点击可跳转到对应审片版本或项目协作页。
+              查看全员审片、终审、退回修改和审核通过记录，点击可跳转到对应审片版本或项目协作页。
             </Dialog.Description>
             <div className="notify-drawer-head-actions">
               <Button

@@ -17,9 +17,10 @@ import {
   acceptLocalVideo, beginVideo, cleanupExpiredReviewVideos, commitVideo, deleteVideo,
   enqueueLocalPlayback, enqueueVideoTranscript, exportCommentsCsv, getReviewStorageStats,
   isVideoEligibleForApprovalCleanup, matchReviewUploadTarget, readComments, readVideoTranscript,
-  recoverPendingPlaybacks, removeVideoFiles, saveVideoTranscript, sendVideo,
-  stageLocalVideoFileForCommit, syncApprovedStageCleanups, syncVideoCompletion, updateComments,
+  recoverPendingPlaybacks, removeVideoFiles, saveVideoTranscript, sendCommentFile, sendVideo,
+  stageLocalVideoFileForCommit, syncApprovedStageCleanups, syncVideoCompletion, updateComments, uploadCommentFiles,
 } from './review.mjs'
+import { parseCommentUpload } from './review-attachments.mjs'
 import { updateReview } from './review-workflow.mjs'
 import { deliverReviewEvents } from './feishu-review.mjs'
 import {
@@ -33,6 +34,7 @@ import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjec
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
 import { parseAnalyticsBuffer } from './src/analytics-import.js'
 import { collectCreatorAnalyticsViaEgoLite, resolveEgoBrowserBin } from './scripts/analytics-egolite-collector.mjs'
+import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
@@ -67,8 +69,8 @@ import {
 import { proxyTopicMedia, sendCachedTopicThumbById, sendCachedTopicVideo, sendTopicThumb } from './topic-parser.mjs'
 import {
   assertAnyModuleAccess, assertModuleAccess, assertSuperAdmin, assignMemberRole,
-  createInviteCode, currentAccount, deleteRoleConfig, getAccountPolicy, getActiveAccountById, getRoleConfig,
-  hasModuleAccess, isTeamAccount, listTeamAccess, revokeInviteCode, saveRoleConfig,
+  createInviteCode, currentAccount, finalReviewerId, deleteRoleConfig, getAccountPolicy, getActiveAccountById, getRoleConfig,
+  hasModuleAccess, isSuperAdmin, isTeamAccount, listTeamAccess, revokeInviteCode, saveRoleConfig,
   setMemberAccess, signInAccount, signOutAccount, tokenHashFromRequest, updateAccountProfile,
 } from './accounts.mjs'
 import { deleteDeal, findDealById, linkDealToProject, readDeals, saveDeal, syncDealFromProject, unlinkProjectFromDeals } from './deals.mjs'
@@ -77,6 +79,7 @@ import {
   proposeAgentComment, proposeScopedComment, readScopedReview,
   revokeReviewTaskToken, verifyReviewTaskToken,
 } from './orca-review.mjs'
+import { canManageTeamOps } from './src/modules.js'
 import { readActivity, recordActivity, visitTarget } from './activity.mjs'
 import {
   addAttendance, addExpense, deleteAttendance, deleteExpense,
@@ -151,11 +154,11 @@ function persistPlaybackResult(targetStageId, targetVideoId, result) {
 }
 
 // Serialize comments with video deletion and retention for the UI.
-function saveReviewComments(input, actor) {
+function saveReviewComments(input, actor, attachments, onCommitted) {
   return persistWrite(async () => {
     const { data, etag } = await loadData(true)
     const stage = data.stages.find(item => item.id === input.stageId)
-    const comments = await updateComments(data, input, actor)
+    const comments = await updateComments(data, input, actor, attachments, onCommitted)
     const video = stage.videos.find(item => item.id === input.videoId)
     const hasComments = comments.items.length > 0
     const openCommentCount = comments.items.filter(item => !item.resolved).length
@@ -286,8 +289,12 @@ function canDeleteProject(project, actor) {
   return project.createdById ? project.createdById === actor.id : isTeamAccount(actor)
 }
 
-function workspaceView({ deletedProjects, projects, ...active }, actor) {
-  return { ...active, projects: projects.map(project => ({ ...project, canDelete: canDeleteProject(project, actor) })) }
+function workspaceView({ deletedProjects, projects, members, ...active }, actor) {
+  return {
+    ...active,
+    members: isSuperAdmin(actor) ? members : members.map(({ id, name, disabled }) => ({ id, name, ...(disabled && { disabled: true }) })),
+    projects: projects.map(project => ({ ...project, canDelete: canDeleteProject(project, actor) })),
+  }
 }
 
 function changeData(data, { action, id, input, revision }, actor, source) {
@@ -479,8 +486,30 @@ function sendRawOrGzipJson(response, status, rawStr, prebuiltGzip = null) {
   response.end(isHead ? undefined : rawStr)
 }
 
-function json(response, status, value) {
-  sendRawOrGzipJson(response, status, JSON.stringify(value))
+function assertOpsManager(actor) {
+  if (!canManageTeamOps(actor)) fail('仅运营和超级管理员可管理行政记录', 403)
+}
+
+function opsResponse(actor, data) {
+  if (!canManageTeamOps(actor)) return { ok: true }
+  return {
+    expenses: hasModuleAccess(actor, 'expenses') ? data.expenses : [],
+    attendance: hasModuleAccess(actor, 'attendance') ? data.attendance : [],
+  }
+}
+
+// 批注、提审、选题等历史记录也会嵌入账号。仅在响应时隐藏他人的账号信息，保留原始署名和存档。
+function accountPrivacyFilter(actor) {
+  if (isSuperAdmin(actor)) return undefined
+  return function (key, value) {
+    if (key === 'ownerUsername' || key === 'actorUsername' || key === 'username') {
+      if (value !== actor?.username && typeof value === 'string' && value.includes('@')) return undefined
+    }
+    if (value && typeof value === 'object' && value.id && value.id !== actor?.id && value.name && Array.isArray(value.visibleModules)) {
+      return { id: value.id, name: value.name }
+    }
+    return value
+  }
 }
 
 async function authenticateTopicsAgentRequest(request) {
@@ -508,6 +537,10 @@ async function authenticateTopicsAgentRequest(request) {
 }
 
 export async function api(request, response) {
+  let actor
+  function json(response, status, value) {
+    sendRawOrGzipJson(response, status, JSON.stringify(value, accountPrivacyFilter(actor)))
+  }
   try {
     response._req = request
     const url = new URL(request.url,'http://localhost')
@@ -562,17 +595,16 @@ export async function api(request, response) {
     if (url.pathname !== '/api/workbench') return json(response, 404, { error: '找不到该地址' })
     const query = url.searchParams
     if (['POST', 'PUT'].includes(request.method) && request.headers.origin && new URL(request.headers.origin).host !== request.headers.host) fail('请求来源无效', 403)
-    let actor
     let activityAction = ''
     let activityTarget = ''
     async function success(value, status = 200) {
       await recordActivity(actor, activityAction, activityTarget)
       return json(response, status, value)
     }
-    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('commentsCsv') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('feedbackFile') || query.has('skillDownload') || query.has('studioFile')))) {
+    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('commentFile') || query.has('commentsCsv') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('feedbackFile') || query.has('skillDownload') || query.has('studioFile')))) {
       if (query.has('account')) {
-        const user = await currentAccount(request, false)
-        return json(response, 200, query.has('policy') ? { user, policy: getAccountPolicy() } : { user })
+        actor = await currentAccount(request, false)
+        return json(response, 200, query.has('policy') ? { user: actor, policy: getAccountPolicy() } : { user: actor })
       }
       if (query.has('agent_tools')) {
         const scoped = resolveScopedToken(request)
@@ -656,11 +688,8 @@ export async function api(request, response) {
       }
       if (query.has('ops')) {
         assertAnyModuleAccess(actor, ['expenses', 'attendance'])
-        const opsData = await readTeamOps()
-        return json(response, 200, {
-          expenses: hasModuleAccess(actor, 'expenses') ? opsData.expenses : [],
-          attendance: hasModuleAccess(actor, 'attendance') ? opsData.attendance : [],
-        })
+        assertOpsManager(actor)
+        return json(response, 200, opsResponse(actor, await readTeamOps()))
       }
       if (query.has('opsMonitor')) {
         assertModuleAccess(actor, 'monitor')
@@ -726,7 +755,8 @@ export async function api(request, response) {
       }
       if (query.has('opsFile')) {
         assertModuleAccess(actor, 'expenses')
-        return await sendOpsFile(response, query.get('opsFile'), request.method)
+        assertOpsManager(actor)
+        return await sendOpsFile(response, query.get('opsFile'), request.method, query.get('download') === '1')
       }
       if (query.has('feedback')) {
         assertModuleAccess(actor, 'feedback')
@@ -735,6 +765,10 @@ export async function api(request, response) {
       if (query.has('feedbackFile')) {
         assertModuleAccess(actor, 'feedback')
         return await sendFeedbackFile(response, query.get('feedbackFile'), request.method)
+      }
+      if (query.has('hotboard')) {
+        assertModuleAccess(actor, 'hotboard')
+        return json(response, 200, await hotBoard.read(query.get('week'), hasModuleAccess(actor, 'topics')))
       }
       if (query.has('trafficTags')) {
         assertAnyModuleAccess(actor, ['topics', 'monitor'])
@@ -783,12 +817,13 @@ export async function api(request, response) {
             readWeeklyTopicSummaries(),
           ])
           const hasParsing = Boolean(topics.items?.some(item => item?.parseStatus === 'parsing'))
+          // 此处跨账号共用缓存，不得保留任何成员专属字段。
           const rawStr = JSON.stringify({
             ...topics,
             weeklyHotConfig,
             weeklySummaries: summariesData.summaries,
             summariesRevision: summariesData.revision,
-          })
+          }, accountPrivacyFilter(null))
           const gzipBuf = rawStr.length >= 1024 ? gzipSync(Buffer.from(rawStr, 'utf8'), { level: 5 }) : null
           if (!hasParsing && readEtag) {
             if (!topicsPayloadCache.has(dataDir) && topicsPayloadCache.size >= MAX_TOPICS_CACHE_DIRS) {
@@ -909,6 +944,10 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'studio')
         return json(response, 200, await readPlans(findStudioProject(data, query.get('projectPlans'))))
       }
+      if (query.has('commentFile')) {
+        assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
+        return await sendCommentFile(data, request, response, query)
+      }
       if (query.has('media')) {
         assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
         return await sendVideo(data,request,response,query)
@@ -1001,6 +1040,18 @@ export async function api(request, response) {
       return await success({ ok:true }, 201)
     }
     if (request.method !== 'POST') return json(response, 405, { error: '请求方式不支持' })
+    if (query.has('commentUpload')) {
+      actor = await currentAccount(request)
+      assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
+      const { input, files } = await parseCommentUpload(request)
+      const { data } = await loadData()
+      const stage = data.stages.find(item => item.id === input.stageId)
+      activityAction = 'comments.add'
+      activityTarget = [data.projects.find(item => item.id === stage?.projectId)?.name, stage?.kind].filter(Boolean).join(' / ')
+      const comments = await uploadCommentFiles(data, input, files, actor,
+        (attachments, committed) => saveReviewComments(input, actor, attachments, committed))
+      return await success(comments)
+    }
     if (query.has('cover')) {
       actor = await currentAccount(request)
       assertAnyModuleAccess(actor, ['cover', 'studio'])
@@ -1024,7 +1075,7 @@ export async function api(request, response) {
       actor = await currentAccount(request)
       assertModuleAccess(actor, 'expenses')
       activityAction = 'ops.expense.add'
-      return await success(await addExpense(await bodyJson(request, 15 * 1024 * 1024), actor))
+      return await success(opsResponse(actor, await addExpense(await bodyJson(request, 15 * 1024 * 1024), actor)))
     }
     if (query.has('feedbackSubmit')) {
       actor = await currentAccount(request)
@@ -1033,6 +1084,16 @@ export async function api(request, response) {
       activityAction = 'feedback.add'
       const result = await addFeedback(input, actor)
       activityTarget = result.item?.title || ''
+      return await success(result)
+    }
+    if (query.has('hotboardImport')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'hotboard')
+      assertSuperAdmin(actor, '仅超级管理员可导入榜单')
+      const payload = await bodyJson(request, 2 * 1024 * 1024)
+      const result = await hotBoard.importSheet(payload?.text)
+      activityAction = '导入热点榜单'
+      activityTarget = result.count + ' 条记录'
       return await success(result)
     }
     if (query.has('analyticsImport') || query.has('analyticsPush')) {
@@ -1212,6 +1273,8 @@ export async function api(request, response) {
       }
       if (body.action === 'topics.importWeeklyHot') {
         const result = await importWeeklyHot(payload)
+        // 保留采集批次里尚未过参考库条件的记录，热榜写入失败不影响原任务的回执。
+        await hotBoard.capture(payload.items).catch(error => console.warn('热榜同步关键词结果失败', error.message))
         activityTarget = `新增 ${result.added} 条 · 去重 ${result.duplicates} 条`
         return await success(result)
       }
@@ -1360,8 +1423,9 @@ export async function api(request, response) {
       return await success(await createInviteCode(actor, body.input))
     }
     if (body.action === 'account.revokeInvite') {
-      activityTarget = body.input.code || body.input.inviteId || ''
-      return await success(await revokeInviteCode(actor, body.input))
+      const revoked = await revokeInviteCode(actor, body.input)
+      activityTarget = revoked.inviteId
+      return await success(revoked)
     }
     if (body.action === 'account.updateProfile') {
       const updated = await updateAccountProfile(actor, body.input)
@@ -1398,8 +1462,8 @@ export async function api(request, response) {
       return await success(assigned)
     }
     if (body.action === 'account.setAccess') {
-      activityTarget = body.input.email || body.input.accountId || ''
       const updated = await setMemberAccess(actor, body.input)
+      activityTarget = updated.member.name
       if (typeof body.input.disabled === 'boolean' && updated.member?.id) {
         const syncAccess = writes.then(async () => {
           const { data, etag } = await loadData(true)
@@ -1780,23 +1844,27 @@ export async function api(request, response) {
     }
     if (body.action === 'ops.expense.status') {
       assertModuleAccess(actor, 'expenses')
-      return await success(await updateExpenseStatus(body.input, actor))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await updateExpenseStatus(body.input, actor)))
     }
     if (body.action === 'ops.expense.delete') {
       assertModuleAccess(actor, 'expenses')
-      return await success(await deleteExpense(body.input))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await deleteExpense(body.input)))
     }
     if (body.action === 'ops.attendance.add') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await addAttendance(body.input, actor))
+      return await success(opsResponse(actor, await addAttendance(body.input, actor)))
     }
     if (body.action === 'ops.attendance.status') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await updateAttendanceStatus(body.input, actor))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await updateAttendanceStatus(body.input, actor)))
     }
     if (body.action === 'ops.attendance.delete') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await deleteAttendance(body.input))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await deleteAttendance(body.input)))
     }
     if (body.action === 'feedback.reply') {
       assertModuleAccess(actor, 'feedback')
@@ -2206,7 +2274,7 @@ export async function api(request, response) {
       const comments = await saveReviewComments(body.input, actor)
       return await success(comments)
     }
-    if (['review.submit', 'review.decide', 'review.sync', 'review.withdraw', 'video.commit', 'video.delete'].includes(body.action)) {
+    if (['review.self', 'review.final', 'review.submit', 'review.decide', 'review.sync', 'review.withdraw', 'video.commit', 'video.delete'].includes(body.action)) {
       assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
     } else if (['project.save', 'project.delete'].includes(body.action)) {
       assertAnyModuleAccess(actor, ['overview', 'studio', 'timeline', 'tasks', 'deals', 'topics'])
@@ -2227,10 +2295,18 @@ export async function api(request, response) {
       const project = data.projects.find(item => item.id === (body.input.projectId || stage?.projectId || body.id))
       if (body.action === 'project.delete' && project) deletedProjectSnapshot = structuredClone(project)
       activityTarget = [project?.name, stage?.kind].filter(Boolean).join(' / ') || activityTarget
-      if (['review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
+      if (['review.self', 'review.final', 'review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
         const { input, action } = body
         input.submitter = actor.name
-        const review = updateReview(data, action, input, validDate, new Date(), actor)
+        // 与批注保存共用写入队列，以批注原文核对旧版本可能缺失的计数。
+        let reviewerId = ''
+        if (action === 'review.final') {
+          const notes = await readComments(data, input.stageId, input.videoId)
+          const target = stage?.videos?.find(item => item.id === input.videoId)
+          if (target) target.openCommentCount = notes.items.filter(item => !item.resolved).length
+          reviewerId = await finalReviewerId()
+        }
+        const review = updateReview(data, action, input, validDate, new Date(), actor, reviewerId)
         if (review.changed) {
           const video = stage.videos.find(item => item.id === input.videoId)
           if (video.review) {
@@ -2327,7 +2403,7 @@ export async function api(request, response) {
       void runPlan(findStudioProject(updated, task.projectId), task, actor.id, false)
         .catch(error => console.error('Project plan', error.name, error.status))
     }
-    if (['review.submit', 'review.decide', 'review.sync'].includes(body.action)) {
+    if (['review.submit', 'review.final', 'review.decide', 'review.sync'].includes(body.action)) {
       const fallbackOrigin = requestOrigin()
       const runDelivery = () => deliverReviewEvents({
         loadData, persist, persistWrite, input: body.input, fallbackOrigin,
@@ -2592,6 +2668,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     void runMediaCleanup()
     void scheduleBackup()
     void trafficTags.schedule()
+    hotBoard.schedule()
     void loadData().then(({ data }) => recoverPendingPlaybacks(data, persistPlaybackResult)).catch(() => {})
     setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
 

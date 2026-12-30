@@ -5,7 +5,7 @@ const DB_NAME = 'vf-workbench-page-cache-v1'
 const STORE_NAME = 'snapshots'
 const HYDRATE_TOTAL_TIMEOUT_MS = 250
 const THUMB_URL_TTL_MS = 20 * 60 * 60 * 1000
-export const PERSISTED_PAGE_KEYS = ['topics', 'deals', 'skills', 'ops', 'analytics', 'opsMonitor']
+export const PERSISTED_PAGE_KEYS = ['topics', 'deals', 'skills', 'analytics', 'opsMonitor']
 
 let dbPromise = null
 let dbHostRef = null
@@ -132,6 +132,8 @@ export async function hydratePageStore(userId, store) {
     const db = await openCacheDb()
     if (!db || timedOut || getUserEpoch(userId) !== epochAtStart) return false
 
+    // 行政记录只在当前会话使用，清掉旧版留在本机的快照。
+    try { db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).delete(userId + ':ops') } catch {}
     const now = Date.now()
     await Promise.all(PERSISTED_PAGE_KEYS.map(async key => {
       const rec = await readCachedRecord(db, `${userId}:${key}`)

@@ -1,4 +1,5 @@
 .ops-layout { display:grid; grid-template-columns:minmax(350px,0.85fr) minmax(0,1.15fr); gap:20px; align-items:start; }
+.ops-layout > .ops-form-panel:only-child { grid-column: 1 / -1; width: 100%; max-width: 660px; justify-self: center; }
 .ops-form-panel, .ops-list-panel { padding-bottom:18px; }
 .ops-form { padding:0 20px; display:grid; gap:14px; }
 .ops-mode-tabs { width:fit-content; }
@@ -35,6 +36,11 @@
 .ops-file-meta strong { font-size:12.5px; color:var(--foreground); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ops-file-meta small { font-size:11px; color:var(--muted-foreground); }
 
+.ops-export { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:0 20px 16px; padding:12px; border-radius:8px; background:var(--sidebar); font-size:13px; }
+.ops-export p { margin-top:4px; color:var(--muted-foreground); font-size:12px; }
+.ops-download { display:grid; justify-items:start; gap:4px; }
+.ops-download [role=alert] { max-width:15em; font-size:12px; color:var(--vf-danger); overflow-wrap:anywhere; }
+.ops-item-foot .ops-download button { min-height:30px; }
 .ops-filters { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:0 20px 16px; }
 .ops-filters select { height:36px; padding:0 32px 0 11px; border-radius:7px; border:1px solid var(--border); background-color:var(--background); font-size:12.5px; }
 .ops-list { display:grid; grid-template-columns:minmax(0,1fr); gap:0; padding:0 20px; }
@@ -86,10 +92,14 @@
 }
 @media(max-width:560px) {
   .ops-form, .ops-list { padding-inline:14px; }
+  .ops-export { margin-inline:14px; }
+  .ops-item-foot .ops-download button { min-height:36px; }
   .ops-filters { padding:0 14px 12px; }
   .ops-layout .panel-head { padding:16px 14px; }
   .ops-layout .tabs button { padding-inline:8px; }
   .ops-item-actions button { min-height:36px; }
   .ops-row-2 { grid-template-columns:minmax(0,1fr); }
   .ops-modal { padding:12px; }
+  .ops-modal-head { flex-wrap:wrap; }
+  .ops-modal-actions { max-width:100%; flex-wrap:wrap; }
 }

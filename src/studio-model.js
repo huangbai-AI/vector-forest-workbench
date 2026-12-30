@@ -30,7 +30,7 @@ export const workflowGroups = [
   { key: 'production', label: '制作', items: [
     { key: 'materials', label: '素材与录制', deps: ['outline'], sources: ['script'], ai: true, skippable: true, help: '按段准备素材，记录录屏、拍摄和备用镜头的位置。' },
     { key: 'aroll', sync: '审片中台', label: roughKind, deps: ['script'], video: true, skippable: true, help: '选出最佳口播并保留剪辑余量。无口播项目可标为「本期跳过」。' },
-    { key: 'fine', sync: '审片中台', label: '精剪与审片', deps: ['aroll'], sources: ['materials'], video: true, help: '分段剪辑。初稿与返修均在此阶段多版本流转，每轮先自检再审核。' },
+    { key: 'fine', sync: '审片中台', label: '精剪与审片', deps: ['aroll'], sources: ['materials'], video: true, help: '作者完成两轮自审后提交全员审，处理好批注后再交给黄白终审。' },
     { key: 'cover', sync: '封面与文案', label: '封面与文案', deps: ['script'], sources: ['fine'], ai: true, skippable: true, help: '从脚本提炼封面看点，核对成图、标题和发布文案；外部做图也可在此补充链接并手动确认。', hint: '可补充外部封面图链接、定稿标题与发布正文' },
   ] },
   { key: 'operations', label: '运营', items: [
@@ -237,12 +237,12 @@ export function nextHandoverActions(project, stages, members, progress) {
 
     // Video review / rework actions always surface even if an upstream optional step (like aroll) wasn't marked done.
     if (item.video && activeVideo?.video?.review?.status === 'submitted') {
-      const reviewer = memberName(matchedStage?.reviewerId || project.reviewerId || project.ownerId) || '审核负责人'
+      const final = activeVideo.video.review.phase === 'final'
       actions.push({
         stepKey: item.key,
         kind: 'review',
-        who: reviewer,
-        what: `审核「${item.label}」最新视频`,
+        who: final ? '黄白' : '全员',
+        what: final ? `终审「${item.label}」最新视频` : `查看「${item.label}」最新视频并提出意见`,
         when: dueDate ? `${dueDate} ${duePeriod === 'am' ? '上午' : '下午'}` : '待排期',
       })
       continue
