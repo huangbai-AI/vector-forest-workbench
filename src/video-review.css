@@ -315,9 +315,9 @@
 
 .footage-comment { padding:14px 0; margin:0; border:0; border-bottom:1px solid var(--border); background:transparent; }
 .footage-comment:last-child { border-bottom:0; }
-.footage-comment > div { display:flex; gap:7px; align-items:center; flex-wrap:nowrap; font-size:11.5px; }
-.footage-comment > div > .owner { min-width:0; overflow:hidden; }
-.footage-comment > div > strong, .footage-comment > div > .owner > strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.footage-comment-head { display:flex; gap:7px; align-items:center; font-size:11.5px; }
+.footage-comment-head > .owner { min-width:0; overflow:hidden; }
+.footage-comment-head > strong, .footage-comment-head > .owner > strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .footage-comment-time { display:flex; align-items:center; gap:6px; margin-left:auto; flex-shrink:0; }
 .review-seek { color:var(--foreground); text-decoration:underline; text-underline-offset:3px; font-size:11px; white-space:nowrap; cursor:pointer; }
 .footage-time { padding:3px 6px; display:inline-flex; align-items:center; gap:4px; color:var(--footage-accent); background:var(--footage-soft); border:1px solid var(--footage-line); border-radius:5px; white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums; }
@@ -346,10 +346,24 @@
 .footage-comment-quote > span { min-width:0; flex:1; overflow-wrap:anywhere; }
 .footage-comment-quote > svg { flex-shrink:0; opacity:.7; }
 
-.footage-inline-edit { display:grid; gap:8px; padding:10px 0; }
+.footage-inline-edit { display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; padding:10px 0; }
 .footage-inline-edit-time { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:11.5px; color:var(--footage-muted); }
-.footage-inline-edit-time input { width:78px; padding:3px 6px; border:1px solid var(--footage-line); border-radius:5px; background:var(--background); color:var(--footage-ink); font-size:12px; font-variant-numeric:tabular-nums; }
-.footage-inline-edit textarea { width:100%; min-height:66px; resize:vertical; padding:8px 10px; border:1px solid var(--footage-accent); border-radius:7px; background:var(--background); color:var(--footage-ink); font-size:13px; line-height:1.6; }
+.footage-inline-edit-time input { width:calc(12ch + 14px); padding:3px 6px; border:1px solid var(--footage-line); border-radius:5px; background:var(--background); color:var(--footage-ink); font-size:12px; font-variant-numeric:tabular-nums; }
+.footage-inline-edit textarea {
+  width:100%;
+  min-width:0;
+  field-sizing:content;
+  min-height:calc(8em + 18px);
+  max-height:clamp(150px, 26vh, 210px);
+  resize:vertical;
+  padding:8px 10px;
+  border:1px solid var(--footage-accent);
+  border-radius:7px;
+  background:var(--background);
+  color:var(--footage-ink);
+  font-size:14px;
+  line-height:1.6;
+}
 .footage-inline-edit-actions { display:flex; justify-content:flex-end; gap:6px; }
 
 .review-note-history { margin:0 0 8px; color:var(--muted-foreground); font-size:11px; overflow-wrap:anywhere; }
