@@ -1,3 +1,4 @@
+import { reviewAuthorId } from './src/review-roles.js'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { execFile, spawn } from 'node:child_process'
 import { copyFile, mkdir, readdir, rename, rm, stat, statfs, unlink } from 'node:fs/promises'
@@ -587,6 +588,7 @@ function archiveVideoRecord(stage, video, reason, actor, { commentsRetained = fa
     commentsRetained,
     archivedAt: new Date().toISOString(),
     reason,
+    ...(video.selfReviews?.length ? { selfReviews: structuredClone(video.selfReviews) } : {}),
     ...preservedReview,
     ...(actor ? { archivedBy: { id: actor.id, name: actor.name } } : {}),
   })
@@ -838,6 +840,12 @@ export async function commitVideo(data, input, actor) {
   const nowIso = new Date().toISOString()
   const version = assignNextStageVersion(stage)
 
+  // 同一作者在自审或全员修改期间换片，保留已做的自审。终审退回或通过后重新开始。
+  const previous = stage.videos?.at(-1)
+  const keepRounds = previous?.selfReviews?.length && actor?.id &&
+    reviewAuthorId(previous, stage) === actor.id &&
+    (!previous.review || previous.review.status === 'submitted')
+
   // C1：同阶段上传新版本后，自动将旧版的「待审核」状态关闭为「已被新版替代」，防止对旧版下矛盾结论
   for (const prev of stage.videos || []) {
     if (prev.review?.status === 'submitted') {
@@ -866,6 +874,7 @@ export async function commitVideo(data, input, actor) {
     size: file.size,
     createdAt: nowIso,
     sopVersion: 'team-sop-v1',
+    ...(keepRounds ? { selfReviews: previous.selfReviews } : {}),
     hasComments: false,
     ...(useTos ? { storageDriver: 'volc-tos', rawKey, smoothKey } : {}),
     ...(!cloud ? { playbackState: 'processing' } : {}),

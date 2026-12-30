@@ -75,9 +75,15 @@ function resolveReviewLink(stageId, videoId, fallbackOrigin = '') {
   }
 }
 
+function eventTime(event, review) {
+  if (event === 'submitted') return review.submittedAt
+  if (event === 'final') return review.finalSubmittedAt
+  return review.decidedAt
+}
+
 function eventRequest(event, context) {
-  const { review, project, stage, video, assignee, link, chat, reviewer } = context
-  const roundSalt = event === 'submitted' ? (review.submittedAt || '') : (review.decidedAt || '')
+  const { review, project, stage, video, assignee, link, chat, reviewer, finalReviewer } = context
+  const roundSalt = eventTime(event, review) || ''
   const key = createHash('sha256').update([stage.id, video.id, event, roundSalt].join(':')).digest('hex').slice(0, 32)
   const version = videoVersion(stage, video)
   const projectLabel = safeText(project?.name || '审片项目') + ' · ' + safeText(stage.name || stage.kind)
@@ -96,14 +102,25 @@ function eventRequest(event, context) {
       },
     }
   }
-  if (event === 'submitted' && review.status !== 'submitted') return { state: 'skipped' }
-  if (!/^oc_[A-Za-z0-9]+$/.test(chat || '')) {
+  // 同步重试时只发送当前阶段的提醒。终审只认服务端指定的收件人，不回退到审片群。
+  if (event === 'final') {
+    if (review.status !== 'submitted' || review.phase !== 'final') return { state: 'skipped' }
+    if (!openId(finalReviewer)) return { state: 'unconfigured' }
+  } else if (event === 'submitted') {
+    if (review.status !== 'submitted' || review.phase === 'final') return { state: 'skipped' }
+  } else if (event !== 'decision' || !['approved', 'changes_requested'].includes(review.status)) {
+    return { state: 'skipped' }
+  }
+  if (event !== 'final' && !/^oc_[A-Za-z0-9]+$/.test(chat || '')) {
     return { state: 'unconfigured' }
   }
   const base = `${projectLabel}\n版本：第 ${version} 版 · ${safeText(video.name)}`
   let content
-  if (event === 'submitted') {
-    content = card('视频待审核', 'blue', base + (review.submitter ? `\n提审人：${safeText(review.submitter)}` : ''), link, reviewer)
+  if (event === 'final') {
+    const author = review.finalSubmittedBy?.name || review.submitter
+    content = card('视频待终审', 'blue', base + (author ? `\n提审人：${safeText(author)}` : ''), link)
+  } else if (event === 'submitted') {
+    content = card('邀请全员审片', 'blue', base + (review.submitter ? `\n提审人：${safeText(review.submitter)}` : ''), link, reviewer)
   } else if (review.status === 'approved') {
     content = card('视频审核通过', 'green', base + (review.reason ? `\n审核备注：${safeText(review.reason)}` : ''), link)
   } else {
@@ -112,9 +129,9 @@ function eventRequest(event, context) {
     content = card('视频退回修改', 'orange', base + `\n退回原因：${safeText(review.reason)}` + due, link, openId(assignee) ? assignee : '')
   }
   return {
-    path: '/im/v1/messages?receive_id_type=chat_id',
+    path: '/im/v1/messages?receive_id_type=' + (event === 'final' ? 'open_id' : 'chat_id'),
     body: {
-      receive_id: chat,
+      receive_id: event === 'final' ? finalReviewer : chat,
       msg_type: 'interactive',
       uuid: key,
       content: JSON.stringify(content),
@@ -178,9 +195,10 @@ async function runDeliverReviewEvents({ loadData, persist, persistWrite, input, 
   } = process.env
   const map = memberMap()
   const reviewer = resolveReviewerOpenId(stage, project, map, envReviewer)
+  const finalReviewer = review.finalReviewerId && map[review.finalReviewerId]
   const link = resolveReviewLink(stage.id, video.id, fallbackOrigin)
   const assignee = map[review.rework?.ownerId]
-  const context = { stage, review, project, video, chat, reviewer, assignee, link }
+  const context = { stage, review, project, video, chat, reviewer, finalReviewer, assignee, link }
 
   let tokenPromise
   const getToken = async () => {
@@ -228,7 +246,9 @@ async function runDeliverReviewEvents({ loadData, persist, persistWrite, input, 
         if (!targetVideo.review?.notifications) return latest
         const current = targetVideo.review.notifications
         for (const [event, result] of results) {
-          if (current[event]?.state !== 'sent') current[event] = result
+          // 投递期间可能撤回并重提，不能把上一轮的回执记入新一轮。
+          if (current[event] && current[event].state !== 'sent' &&
+            eventTime(event, targetVideo.review) === eventTime(event, review)) current[event] = result
         }
         for (const [stId, vidId, completedAt] of completedTasks) {
           const st = latest.stages.find(s => s.id === stId)

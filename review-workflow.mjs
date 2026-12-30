@@ -1,3 +1,4 @@
+import { reviewAuthorId, isFinalReviewer } from './src/review-roles.js'
 import { fail } from './storage.mjs'
 import { lookupVideo, reopenLinkedRework } from './review.mjs'
 import { projectOwnerIds } from './src/model.js'
@@ -51,8 +52,7 @@ function resolveReworkOwner(data, project, stage, video, currentReview, input, a
   return members[0] || null
 }
 
-// G1：团队全员平级，不设管理员/指定审核人的 403 权限锁死；指定审核人仅用于提醒与分工展示。
-export function updateReview(data, action, input, validDate, now = new Date(), actor = null) {
+export function updateReview(data, action, input, validDate, now = new Date(), actor = null, finalReviewerId = '') {
   const { stage, video } = lookupVideo(data, input.stageId, input.videoId)
   const project = data.projects.find(item => item.id === stage.projectId)
   if (!project) fail('找不到这版视频所属的项目', 404)
@@ -62,6 +62,37 @@ export function updateReview(data, action, input, validDate, now = new Date(), a
   if (action === 'review.sync') {
     if (!current) fail('请先提交审核', 409)
     return { changed: false }
+  }
+
+  if (['review.self', 'review.submit', 'review.final', 'review.withdraw'].includes(action)) {
+    const authorId = reviewAuthorId(video, stage, project)
+    if (!actor?.id || (authorId && actor.id !== authorId)) fail('只有作者可以自审、提审或撤回', 403)
+    if (stage.videos.at(-1)?.id !== video.id) fail('请切换到最新上传的视频', 409)
+  }
+
+  if (action === 'review.self') {
+    if (current && current.status !== 'superseded') fail('此版本已提审，不能重复自审', 409)
+    const rounds = video.selfReviews || []
+    if (rounds.length >= 2 || input.round !== rounds.length + 1) fail('自审轮次已更新，请刷新后再操作', 409)
+    const note = typeof input.note === 'string' ? input.note.trim() : ''
+    if (!note || note.length > 500) fail('请填写 1 到 500 字的自审意见，或确认本轮检查无修改', 422)
+    video.selfReviews = [...rounds, {
+      note, at: now.toISOString(), by: { id: actor.id, name: actor.name }, videoId: video.id,
+    }]
+    return { changed: true }
+  }
+
+  if (action === 'review.final') {
+    if (current?.status !== 'submitted') fail('请先提交全员审片', 409)
+    if (current.phase === 'final') return { changed: false }
+    if (video.openCommentCount > 0) fail('请先处理本版所有待改批注，再提交终审', 422)
+    current.phase = 'final'
+    current.finalSubmittedAt = now.toISOString()
+    current.finalSubmittedBy = { id: actor.id, name: actor.name }
+    if (finalReviewerId) current.finalReviewerId = finalReviewerId
+    current.notifications ??= {}
+    current.notifications.final = pending()
+    return { changed: true }
   }
 
   if (action === 'review.withdraw') {
@@ -77,7 +108,7 @@ export function updateReview(data, action, input, validDate, now = new Date(), a
     if (current && current.status !== 'superseded') {
       fail('此版本已经审核，请上传新版本后重新提审', 409)
     }
-    if (stage.videos.at(-1)?.id !== video.id) fail('请提交此节点中最新上传的视频', 409)
+    if (video.selfReviews?.length !== 2) fail('请先完成两轮自审，再提交全员审片', 422)
 
     // C3：未上传过粗剪视频时允许直接提审精剪；传过粗剪但未通过时才拦截
     if (strictChecks && fineKinds.includes(stage.kind)) {
@@ -97,6 +128,7 @@ export function updateReview(data, action, input, validDate, now = new Date(), a
     const submitter = typeof input.submitter === 'string' ? input.submitter.trim().slice(0, 50) : ''
     video.review = {
       status: 'submitted',
+      phase: 'team',
       submittedAt: now.toISOString(),
       submitter,
       notifications: { submitted: pending() },
@@ -121,6 +153,8 @@ export function updateReview(data, action, input, validDate, now = new Date(), a
     return { changed: true }
   }
 
+  if (action !== 'review.decide') fail('不支持的审核操作', 400)
+  if (!isFinalReviewer(actor)) fail('只有超级管理员可以终审', 403)
   const { decision } = input
   if (!['approved', 'changes_requested'].includes(decision)) fail('请选择通过或退回修改')
   if (current?.status === decision) return { changed: false }
@@ -128,6 +162,9 @@ export function updateReview(data, action, input, validDate, now = new Date(), a
     fail('此版本已被新上传的视频版本替代，请切换到最新版本进行审核', 409)
   }
   if (current?.status !== 'submitted') fail('只能审核待审核的视频版本', 409)
+
+  if (current.phase !== 'final') fail('请等待作者提交终审', 409)
+  current.notifications ??= {}
 
   const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
   if (reason.length > 500) fail('审核意见不能超过 500 字')

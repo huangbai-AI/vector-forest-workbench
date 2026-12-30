@@ -1,3 +1,4 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -8,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 
 const dir = await mkdtemp(join(tmpdir(), 'vf-astra-audit-'))
+process.env.VF_OPS_ADMIN_EMAILS = 'audit-owner@vf.local'
 process.env.WORKBENCH_DATA = dir
 process.env.WORKBENCH_REVIEW_CLEANUP_MS = '100'
 process.env.WORKBENCH_DISABLE_BUILTIN_SKILLS = '1'
@@ -103,7 +105,9 @@ test('交叉验收问题全量回归测试（审片防误删/重试、Skill 安�
     await putLocalVideo(modStage.id, begMod.data.id, modBuf, cookie)
     const comMod = await post('video.commit', { stageId: modStage.id, videoId: begMod.data.id, name: 'mod-v1.mp4', size: modBuf.length }, cookie)
     assert.equal(comMod.status, 200)
+    await selfReview(post, modStage.id, begMod.data.id, cookie)
     const subMod = await post('review.submit', { stageId: modStage.id, videoId: begMod.data.id }, cookie)
+    await sendFinal(post, modStage.id, begMod.data.id, cookie)
     assert.equal(subMod.status, 200)
     const appMod = await post('review.decide', { stageId: modStage.id, videoId: begMod.data.id, decision: 'approved' }, cookie)
     assert.equal(appMod.status, 200)
@@ -171,7 +175,9 @@ test('交叉验收问题全量回归测试（审片防误删/重试、Skill 安�
     const beg = await post('video.begin', { stageId: stage.id, name: 'retry-v2.mp4', size: buf.length }, cookie)
     await putLocalVideo(stage.id, beg.data.id, buf, cookie)
     await post('video.commit', { stageId: stage.id, videoId: beg.data.id, name: 'retry-v2.mp4', size: buf.length }, cookie)
+    await selfReview(post, stage.id, beg.data.id, cookie)
     await post('review.submit', { stageId: stage.id, videoId: beg.data.id }, cookie)
+    await sendFinal(post, stage.id, beg.data.id, cookie)
     await post('review.decide', { stageId: stage.id, videoId: beg.data.id, decision: 'approved' }, cookie)
 
     const rawFile = join(dir, 'review-videos', stage.id, `${beg.data.id}.mp4`)
@@ -348,7 +354,9 @@ test('交叉验收问题全量回归测试（审片防误删/重试、Skill 安�
     const begMod = await post('video.begin', { stageId: modSt.id, name: 'mod-1201.mp4', size: modBuf.length }, cookie)
     await putLocalVideo(modSt.id, begMod.data.id, modBuf, cookie)
     await post('video.commit', { stageId: modSt.id, videoId: begMod.data.id, name: 'mod-1201.mp4', size: modBuf.length }, cookie)
+    await selfReview(post, modSt.id, begMod.data.id, cookie)
     await post('review.submit', { stageId: modSt.id, videoId: begMod.data.id }, cookie)
+    await sendFinal(post, modSt.id, begMod.data.id, cookie)
 
     // 2) 12 月 3 日上传新的初稿（未提审）
     const draftBuf = Buffer.from('draft-dec03-unsubmitted-bytes')

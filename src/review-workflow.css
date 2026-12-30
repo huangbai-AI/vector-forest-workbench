@@ -7,6 +7,7 @@
 /* 底部拉通式版本审核 Action Bar：横跨播放器与批注双栏，不堆砌多余说明小字 */
 .review-workflow {
   display:grid;
+  grid-template-columns:minmax(0,1fr);
   gap:10px;
   width:100%;
   max-width:1700px;
@@ -137,6 +138,14 @@
 .review-workflow-reason-field { flex:1 1 240px; }
 .review-workflow-deadline { display:flex; flex-wrap:wrap; gap:8px; }
 .review-workflow-form-foot { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+.review-workflow-form label.review-no-changes { display:flex; gap:7px; align-items:center; margin-right:auto; color:var(--footage-ink); cursor:pointer; }
+.review-no-changes input { width:16px; height:16px; accent-color:var(--footage-accent, var(--primary)); }
+.review-no-changes:has(input:disabled), .review-workflow-form textarea:disabled { opacity:.55; }
+.review-self-history { border-top:1px solid var(--footage-line); padding-top:8px; font-size:12px; color:var(--footage-muted); }
+.review-self-history summary { width:fit-content; cursor:pointer; }
+.review-self-history > div { margin-top:10px; }
+.review-self-history strong { margin-right:8px; color:var(--footage-ink); }
+.review-self-history p { margin-top:3px; color:var(--footage-ink); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 .review-sop-checks { display:grid; gap:6px; border:1px solid var(--footage-line); border-radius:8px; padding:10px 12px; background:var(--background); }
 .review-sop-checks label.review-sop-item { display:flex; align-items:flex-start; gap:9px; padding:6px 8px; border-radius:6px; border:1px solid transparent; font-size:12.5px; color:var(--footage-ink); cursor:pointer; user-select:none; transition:background .12s, border-color .12s; }
@@ -146,7 +155,9 @@
 
 @media(max-width:600px) {
   .review-workflow { padding:9px 10px; }
+  .review-workflow-status { flex-basis:100%; }
   .review-workflow-actions { gap:6px; }
+  .review-workflow-form label.review-no-changes { flex-basis:100%; }
   .review-workflow-reason-field { flex-basis:100%; }
   .review-workflow-deadline { width:100%; }
   .review-workflow-deadline label { flex:1 1 120px; }
