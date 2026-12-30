@@ -417,7 +417,19 @@ export function normalizeSnapshot(raw) {
   }
 
   const contentMap = new Map()
-  for (const item of Array.isArray(raw.contents) ? raw.contents : []) {
+  const rawContentsList = [
+    ...(Array.isArray(raw.contents) ? raw.contents : []),
+    ...(Array.isArray(raw.works) ? raw.works : []),
+    ...(Array.isArray(raw.notes) ? raw.notes : []),
+    ...(Array.isArray(raw.videos) ? raw.videos : []),
+    ...(Array.isArray(raw.accounts) ? raw.accounts.flatMap(acc => {
+      if (!acc || typeof acc !== 'object') return []
+      const nested = acc.contents || acc.works || acc.notes || acc.videos
+      if (!Array.isArray(nested)) return []
+      return nested.map(w => (w && typeof w === 'object' ? { accountId: acc.id, platform: acc.platform, accountName: acc.name, ...w } : null)).filter(Boolean)
+    }) : []),
+  ]
+  for (const item of rawContentsList) {
     if (!item || typeof item !== 'object') continue
     const accountId = resolveAccountId(item)
     if (!accountId) continue
@@ -631,8 +643,20 @@ export function mergeSnapshots(existingRaw, incomingRaw) {
     }
   }
 
-  const end = [base.end, next.end].filter(Boolean).sort().at(-1) || todayDate()
-  const date = [base.date, next.date].filter(Boolean).sort().at(-1) || end
+  const incomingHasDatedEvidence = Boolean(
+    normalizeDate(incomingRaw?.date) ||
+    normalizeDate(incomingRaw?.end) ||
+    next.daily.length > 0 ||
+    next.summaries.length > 0 ||
+    next.contents.some(c => Boolean(c.published))
+  )
+
+  const end = incomingHasDatedEvidence
+    ? ([base.end, next.end].filter(Boolean).sort().at(-1) || todayDate())
+    : (base.end || next.end || todayDate())
+  const date = incomingHasDatedEvidence
+    ? ([base.date, next.date].filter(Boolean).sort().at(-1) || end)
+    : (base.date || end)
 
   return normalizeSnapshot({
     kind: 'backend',

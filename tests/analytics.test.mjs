@@ -651,6 +651,22 @@ test('回归测试：滞后快照增量导表不伪造当天采集日、截止�
   assert.equal(bench?.kind, 'climbing')
   assert.equal(bench?.ageDays, 0)
 
+  // Accounts-only undated update must NOT overwrite stale snapshot end/date or stamp fake milestones, and nested account.works is recognized
+  const afterFollowersOnly = mergeSnapshots(merged, {
+    accounts: [{ id: 'bili-main', platform: 'bilibili', followers: 40200 }],
+  })
+  assert.equal(afterFollowersOnly.end, '2026-12-27')
+  assert.equal(afterFollowersOnly.date, '2026-12-27')
+  assert.equal(afterFollowersOnly.accounts.find(a => a.id === 'bili-main')?.followers, 40200)
+  assert.equal(afterFollowersOnly.contents.find(c => c.id === 'BV1NewToday')?.milestones, undefined)
+
+  const nestedSnap = normalizeSnapshot({
+    date: '2026-12-27',
+    accounts: [{ id: 'xhs-main', platform: 'xhs', name: '小红书主号', works: [{ id: 'nested-1', title: '嵌套作品结构', published: '2026-12-26', views: 5200 }] }],
+  })
+  assert.equal(nestedSnap.contents.length, 1)
+  assert.equal(nestedSnap.contents[0].id, 'nested-1')
+
   // Direct CLI run of `node scripts/analytics-daily-sync.mjs` via relative path inside Chinese directory
   const exportDir = await mkdtemp(join(tmpdir(), 'vf-sync-cli-'))
   try {

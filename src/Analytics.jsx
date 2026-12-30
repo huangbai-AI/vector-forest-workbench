@@ -222,7 +222,7 @@ function Trend({ points, metric, change }) {
   const releaseMarkers = useMemo(() => {
     const out = []
     let lastLabelX = -1e9
-    const minGap = width < 440 ? 135 : 115
+    const minGap = width < 560 ? 165 : 148
     points.forEach((pt, idx) => {
       if (!pt.publishedWorks?.length) return
       const px = x(idx)
@@ -360,7 +360,7 @@ function PlatformTotals({ snapshot, allAccounts, range, platform, metric, onPlat
   const ceiling = Math.max(1, ...rows.map(item => Math.abs(item.value || 0)))
   return <Card className="panel analytics-panel">
     <div className="panel-head">
-      <div><h2>平台表现</h2><p>按「{metricMeta.label}」横向对比四平台</p></div>
+      <div><h2>平台表现 <span className="count-tag">{metricMeta.short}</span></h2></div>
       {platform && <button type="button" className="text-button" onClick={() => onPlatform('')}>显示全部</button>}
     </div>
     <div className="analytics-platform-list">
@@ -873,7 +873,7 @@ function Contents({
                 : list.length}
           </span>
         </h2>
-        <p>{compact ? '按当前排序展示前 5 条作品' : '按首发日期筛选，选「全部时间」可查全部历史作品'}</p>
+        {!compact && <p>按首发日期筛选，选「全部时间」可查全部历史作品</p>}
       </div>
       {compact ? (
         <Button variant="outline" size="sm" onClick={open}>查看全部内容数据 <ChevronRight size={14}/></Button>
@@ -1218,8 +1218,24 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       setIsAnalyticsHash(!hash || hash.startsWith('#analytics'))
       setHashProjectId(readHashAnalyticsProject())
     }
+    onHash()
+    const onNavResetClick = event => {
+      const navLink = event.target?.closest?.(
+        'a.navitem[href^="#analytics/"], a.mobile-app-tile[href^="#analytics/"], a.mobile-tab[href^="#analytics/"]'
+      )
+      if (!navLink) return
+      event.preventDefault()
+      prevExternalProjectRef.current = ''
+      setProjectFilter('')
+      setHashProjectId('')
+      window.location.hash = '#analytics'
+    }
     window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    document.addEventListener('click', onNavResetClick)
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      document.removeEventListener('click', onNavResetClick)
+    }
   }, [])
 
   useEffect(() => {
@@ -1231,9 +1247,12 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
     return () => { active = false }
   }, [])
 
-  const externalProjectId = !isAnalyticsHash
+  const liveHash = typeof window !== 'undefined' ? (window.location.hash || '') : ''
+  const onAnalyticsRoute = liveHash ? liveHash.startsWith('#analytics') : isAnalyticsHash
+  const liveRouteProjectId = liveHash ? readHashAnalyticsProject() : hashProjectId
+  const externalProjectId = !onAnalyticsRoute
     ? null
-    : (hashProjectId || (propProjectId !== undefined ? propProjectId : '') || '')
+    : (liveRouteProjectId || (propProjectId !== undefined ? propProjectId : '') || '')
   const prevExternalProjectRef = useRef('')
   const refreshAbortRef = useRef(null)
 
