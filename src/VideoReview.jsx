@@ -328,7 +328,7 @@ export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploa
     <div className="video-upload-head">
       <div>{!dropzone && <strong>审片视频</strong>}
         <small>点击或拖入 MP4、MOV、M4V、WebM、MKV、AVI · 最大 1 GB</small>
-        <small>换网自动重连；本地/主机部署下中断后 24 小时内可用原账号重选原片断点续传</small>
+        <small>换网会自动重连。中断后 24 小时内，用原账号重选原片可继续上传。</small>
       </div>
       <input ref={picker} type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi" aria-label={stage.kind + '视频文件'} className="sr-only" tabIndex={-1} onChange={event => {
         const file = event.target.files[0]

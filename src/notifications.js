@@ -95,6 +95,9 @@ export function deriveNotifications(data, currentUser) {
       } else if (review.status === 'changes_requested') {
         const rework = review.rework || null
         const reworkOpen = rework?.state !== 'resubmitted'
+        const pendingLabel = currentUser?.id && rework?.ownerId
+          ? (currentUser.id === rework.ownerId ? '待我修改' : '团队待改')
+          : '待修改'
         const reworkOwnerName = rework?.ownerId ? (memberMap.get(rework.ownerId)?.name || '') : ''
         const deadlineLabel = formatReworkDeadline(rework)
         const actorName = review.decidedBy?.name || ''
@@ -105,7 +108,7 @@ export function deriveNotifications(data, currentUser) {
           type: 'changes_requested',
           tone: 'warning',
           title: '视频退回修改',
-          statusLabel: reworkOpen ? '待修改' : '已重提新版本',
+          statusLabel: reworkOpen ? pendingLabel : '已重提新版本',
           actionVerb: '退回修改',
           actorId: review.decidedBy?.id || '',
           actorName,

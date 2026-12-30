@@ -362,6 +362,13 @@ test('自审静默，全员提审后进入终审只提醒指定超管，本人�
   video.review.finalSubmittedBy = video.review.submittedBy = admin
   assert.equal(countUnreadNotifications(list(admin), [], admin), 1)
   assert.equal(reconcileNotificationState(baseline, list(admin), admin).activeToasts.length, 1)
+  Object.assign(video.review, {
+    status: 'changes_requested', decidedBy: admin, decidedAt: '2026-12-31T04:30:00Z',
+    rework: { state: 'open', ownerId: author.id },
+  })
+  assert.equal(list(admin).find(item => item.isPending).statusLabel, '团队待改')
+  assert.equal(list(author).find(item => item.isPending).statusLabel, '待我修改')
+  delete video.review.rework
   Object.assign(video.review, { status: 'approved', decidedBy: admin, decidedAt: '2026-12-31T05:00:00Z' })
   assert.equal(countPendingNotifications(list(admin)), 0)
   assert.deepEqual(reconcileNotificationState(final.state, list(admin), admin).activeToasts, [])
