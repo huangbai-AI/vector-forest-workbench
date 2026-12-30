@@ -418,6 +418,9 @@ export default function SkillLibrary({ refreshAuth }) {
       .join('|')
   }, [pendingSyncSkills])
 
+  const hasPendingSync = localSnap.supported && pendingSyncSkills.length > 0
+  const showSyncBanner = hasPendingSync && syncBannerSignature !== dismissedSyncSig
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase()
     return sortedItems.filter(skill => {
@@ -1350,11 +1353,10 @@ export default function SkillLibrary({ refreshAuth }) {
             )}
           </div>
 
-          {localSnap.supported && pendingSyncSkills.length > 0 && (
+          {hasPendingSync && !showSyncBanner && (
             <Button
               type="button"
               variant={outdatedSyncCount > 0 ? 'default' : 'outline'}
-              size="sm"
               className="skills-sync-all-btn"
               disabled={syncingAll}
               onClick={handleSyncAll}
@@ -1373,7 +1375,6 @@ export default function SkillLibrary({ refreshAuth }) {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               className="skills-gh-check-btn"
               disabled={checkingGithub}
               onClick={handleCheckGithub}
@@ -1388,7 +1389,6 @@ export default function SkillLibrary({ refreshAuth }) {
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               disabled={restoringBuiltins}
               onClick={handleRestoreBuiltins}
               title="恢复之前删除的团队内置 Skill"
@@ -1405,7 +1405,7 @@ export default function SkillLibrary({ refreshAuth }) {
         </div>
       </div>
 
-      {localSnap.supported && pendingSyncSkills.length > 0 && syncBannerSignature !== dismissedSyncSig && (
+      {showSyncBanner && (
         <div className="skills-sync-banner" role="status">
           <div className="skills-sync-banner-text">
             <Bell size={15}/>

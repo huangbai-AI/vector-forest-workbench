@@ -438,7 +438,8 @@ export default function VideoReview({
   const [text, setText] = useState(initialDraft.text)
   const [attachments, setAttachments] = useState([])
   const hasDraft = Boolean(text.trim() || attachments.length)
-  const [collapsed, setCollapsed] = useState(false)
+  const [composerCollapsed, setComposerCollapsed] = useState(false)
+  const [editComposerCollapsed, setEditComposerCollapsed] = useState(true)
 
   const [comments, setComments] = useState(null)
   const [transcript, setTranscript] = useState(null)
@@ -776,12 +777,12 @@ export default function VideoReview({
     if (!keepPinned || !hasDraft) setPinned(null)
   }
 
-  function jumpToCommentTime(targetSeconds) {
+  function jumpToCommentTime(targetSeconds, { revealPlayer = true } = {}) {
     if (archivedOnly) return
     const element = player.current
     if (element && !element.paused) element.pause()
     seek(targetSeconds, { keepPinned: hasDraft })
-    if (screen.current) {
+    if (revealPlayer && screen.current) {
       const rect = screen.current.getBoundingClientRect()
       if (rect.top < 0 || rect.bottom > window.innerHeight || window.innerWidth <= 860) {
         screen.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -955,13 +956,18 @@ export default function VideoReview({
     if (!editing) return
     const element = editBox.current
     if (!element) return
-    element.focus()
+    element.focus({ preventScroll: true })
     element.setSelectionRange(element.value.length, element.value.length)
+    // 手机上为固定底栏和输入框随文字增高留出空间。
+    element.closest('.footage-inline-edit')?.scrollIntoView({
+      block: window.innerWidth <= 860 ? 'center' : 'nearest',
+    })
   }, [editing])
 
   function edit(comment) {
     if (archivedOnly) return
-    jumpToCommentTime(comment.time)
+    jumpToCommentTime(comment.time, { revealPlayer: false })
+    setEditComposerCollapsed(true)
     setEditing(comment)
     setEditText(comment.text)
     setEditTimeInput(timecode(comment.time))
@@ -1014,6 +1020,10 @@ export default function VideoReview({
   const resolvedItems = items.filter(item => item.resolved)
   const complete = resolvedItems.length
   const shown = filter === 'all' ? items : filter === 'open' ? openItems : resolvedItems
+  // 编辑时给正文腾出空间，退出或筛掉该评论后恢复新批注框原来的展开状态。
+  const editingVisible = editing && shown.some(item => item.id === editing.id)
+  const collapsed = editingVisible ? editComposerCollapsed : composerCollapsed
+  const setCollapsed = editingVisible ? setEditComposerCollapsed : setComposerCollapsed
   const markerItems = filter === 'open' ? openItems : filter === 'resolved' ? resolvedItems : items
 
   const defaultReworkOwnerId =
@@ -1073,7 +1083,7 @@ export default function VideoReview({
       data-comment-id={item.id}
       data-status={item.resolved ? 'resolved' : 'open'}
     >
-      <div>
+      <div className="footage-comment-head">
         <MemberAvatar name={item.author} avatarClassName="topic-avatar" boldLongName/>
         <div className="footage-comment-time">
           {!archivedOnly && <button type="button" className="review-seek" aria-label={'跳转到 ' + timecode(item.time)} onClick={() => jumpToCommentTime(item.time)}>跳转</button>}
@@ -1086,7 +1096,7 @@ export default function VideoReview({
           <input aria-label="批注时间点" value={editTimeInput} onChange={e => setEditTimeInput(e.target.value)} placeholder="00:00.00"/>
           <button type="button" className="review-seek" onClick={() => setEditTimeInput(timecode(current))}>取当前画面 ({timecode(current)})</button>
         </div>
-        <textarea ref={editBox} value={editText} maxLength={4000} rows={2} aria-label="编辑修改意见"
+        <textarea ref={editBox} value={editText} maxLength={4000} rows={5} aria-label="编辑修改意见"
           onChange={event => setEditText(event.target.value)}
           onKeyDown={event => {
             if (isPlainEnter(event)) { event.preventDefault(); saveEdit() }
@@ -1116,11 +1126,10 @@ export default function VideoReview({
             {item.history.map((change, i) => <div key={i}>{describeChange(change)}</div>)}
           </details>
         : <div className="review-note-history">{reviewDate(item.createdAt)}</div>}
-      {!archivedOnly && <footer>
+      {!archivedOnly && editing?.id !== item.id && <footer>
         <button type="button" disabled={busy} onClick={() => edit(item)}>编辑</button>
         <button type="button" disabled={busy} onClick={() => {
           if (confirm('删除这条批注？')) {
-            if (editing?.id === item.id) { setEditing(null); setEditText(''); setEditTimeInput('') }
             update({ operation: 'delete', id: item.id })
           }
         }}>删除</button>
