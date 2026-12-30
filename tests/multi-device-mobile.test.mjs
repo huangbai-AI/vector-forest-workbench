@@ -148,9 +148,8 @@ test('同一账号手机端与桌面端同时在线、数据实时双向同步�
   assert.equal(dTopics.json.items[0].recommendations[0].text, '手机端随手收集的参考')
 
   const dOps = await requestApi('/api/workbench?ops=1', { cookie: desktopCookie })
-  assert.equal(dOps.status, 200)
-  assert.equal(dOps.json.attendance.length, 1)
-  assert.equal(dOps.json.attendance[0].hours, 4)
+  assert.deepEqual(addAttRes.json, { ok: true })
+  assert.equal(dOps.status, 403)
 
   // 4. 桌面端修改项目状态，手机端立即同步读取
   const proj = d1.json.projects[0]

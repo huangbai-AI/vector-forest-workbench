@@ -117,7 +117,8 @@ export function AccountProvider({ children }) {
   const [theme, setThemeState] = useState(readInitialTheme)
   const [hostScheme, setHostScheme] = useState(readHostInjectedScheme)
   const [systemDark, setSystemDark] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches))
-  const pages = useMemo(createPageStore, [user?.id])
+  const moduleAccess = user?.visibleModules?.join(',')
+  const pages = useMemo(createPageStore, [user?.id, user?.roleId, user?.roleName, user?.isSuperAdmin, moduleAccess])
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState('login')
 

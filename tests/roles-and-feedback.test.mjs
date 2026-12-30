@@ -414,8 +414,7 @@ test('身份与模块权限隔离（黄白超管、运维监控仅超管可见�
     body: { action: 'agent.tool', input: { name: 'create_project', args: { name: '越权项目' } } },
   })).status, 403)
   const opsAttendanceOnly = await req('/api/workbench?ops=1', { cookie: member2Sign.cookie })
-  assert.equal(opsAttendanceOnly.status, 200)
-  assert.deepEqual(opsAttendanceOnly.data.expenses, [])
+  assert.equal(opsAttendanceOnly.status, 403)
 
   // 6d. 假 Base64 / HTML 伪装 PNG 拒绝上传；合法图片下载带 nosniff 安全头
   const fakeHtmlPng = 'data:image/png;base64,' + Buffer.from('<html><script>alert(1)</script></html>').toString('base64')

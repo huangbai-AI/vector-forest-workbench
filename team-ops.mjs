@@ -1,11 +1,12 @@
 import { createReadStream } from 'node:fs'
-import { mkdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { open, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { directory, fail, readJson, storagePrefix, writeJson } from './storage.mjs'
 import { todayDate } from './src/model.js'
 import { attendanceInterval, isCalendarDate } from './team-ops-time.mjs'
+import { expenseArchive, expenseDisposition } from './expense-download.mjs'
 
 const opsFile = storagePrefix + 'team-ops.json'
 const emptyOps = () => ({ expenses: [], attendance: [] })
@@ -67,6 +68,7 @@ export async function readTeamOps() {
 export async function addExpense(input, actor) {
   const mode = input?.mode === 'no-invoice' ? 'no-invoice' : 'invoice'
   const item = clean(input?.item, 120)
+  const reason = clean(input?.reason, 500)
   const purpose = clean(input?.purpose, 1000)
   const date = clean(input?.date, 20) || todayDate()
   const rawAmount = typeof input?.amount === 'string' ? input.amount.trim() : input?.amount
@@ -83,6 +85,7 @@ export async function addExpense(input, actor) {
     id: randomUUID(),
     mode,
     item,
+    reason,
     purpose,
     amount: amount === null ? null : Math.round(amount * 100) / 100,
     date,
@@ -200,19 +203,58 @@ export async function deleteAttendance(input) {
   })
 }
 
-export async function sendOpsFile(response, id, method) {
+async function checkExpenseFile(entry) {
+  const id = entry.attachment?.id
   if (!/^[a-f0-9-]{36}\.(jpg|jpeg|png|webp|pdf)$/.test(id || '')) fail('找不到该附件', 404)
-  const ext = id.split('.').at(-1)
   const filePath = join(fileDir(), id)
-  let size
-  try { size = (await stat(filePath)).size }
-  catch (error) { if (error.code === 'ENOENT') fail('找不到该附件', 404); throw error }
+  try {
+    const file = await open(filePath, 'r')
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || !info.size || (entry.attachment.size != null && entry.attachment.size !== info.size)) {
+        fail('报销附件损坏或不完整，请核对原件', 409)
+      }
+      return { entry, filePath, size: info.size, ext: id.split('.').at(-1) }
+    } finally {
+      await file.close()
+    }
+  } catch (error) {
+    if (error.code === 'ENOENT') fail('找不到该附件', 404)
+    throw error
+  }
+}
+
+export async function sendOpsFile(response, id, method, download = false) {
+  const { expenses } = await readTeamOps()
+  const archive = download && id === 'all.zip'
+  let source, mime, size, disposition
+  if (archive) {
+    if (!expenses.length) fail('暂无可下载的报销单', 404)
+    const files = []
+    for (const entry of expenses) files.push(await checkExpenseFile(entry))
+    const pack = expenseArchive(files)
+    size = pack.size
+    source = pack.stream
+    mime = 'application/zip'
+    disposition = expenseDisposition(`团队报销-${todayDate()}`, 'zip')
+  } else {
+    const entry = expenses.find(record => record.attachment?.id === id)
+    if (!entry) fail('找不到该附件', 404)
+    const file = await checkExpenseFile(entry)
+    size = file.size
+    source = () => createReadStream(file.filePath)
+    mime = extToMime[file.ext]
+    // 浏览器从预览中另存时也沿用报销人的文件名。
+    const member = entry.submitter?.name || '成员'
+    disposition = expenseDisposition(`${member}_${entry.attachment.name}`, file.ext, download)
+  }
   response.writeHead(200, {
-    'Content-Type': extToMime[ext] || 'application/octet-stream',
+    'Content-Type': mime,
     'Content-Length': size,
-    'Cache-Control': 'private, max-age=300',
+    'Content-Disposition': disposition,
+    'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
   })
   if (method === 'HEAD') { response.end(); return }
-  await pipeline(createReadStream(filePath), response)
+  await pipeline(source(), response)
 }

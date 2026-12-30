@@ -22,6 +22,7 @@ import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -35,12 +36,20 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends Activity {
     private static final String WORKBENCH_URL = "https://work.huangbai.online/";
     private static final String WORKBENCH_HOST = "work.huangbai.online";
     private static final String LEGACY_HOST = "118.196.95.140";
     private static final int FILE_CHOOSER_REQ = 1001;
+    private static final int SAVE_DOWNLOAD_REQ = 1002;
 
     private FrameLayout rootLayout;
     private WebView webView;
@@ -51,6 +60,7 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private WebChromeClient chromeClient;
     private ValueCallback<Uri[]> filePathCallback;
+    private String pendingDownloadUrl;
     private boolean hasLoadedOnce = false;
 
     public static class NativeAppBridge {
@@ -238,6 +248,82 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isWorkbenchDownload(String url) {
+        if (url == null || !url.startsWith(WORKBENCH_URL + "api/workbench?")) return false;
+        String page = webView.getUrl();
+        if (page == null || !page.startsWith(WORKBENCH_URL)) return false;
+        Uri uri = Uri.parse(url);
+        return "1".equals(uri.getQueryParameter("download")) &&
+                ("1".equals(uri.getQueryParameter("media")) || uri.getQueryParameter("opsFile") != null
+                        || uri.getQueryParameter("commentFile") != null);
+    }
+
+    private void chooseDownloadDestination(String url, String disposition, String mime) {
+        String name = URLUtil.guessFileName(url, disposition, mime);
+        // 旧版 Android 只识别 ASCII filename，优先保留服务端的中文文件名。
+        String marker = "filename*=UTF-8''";
+        int index = disposition == null ? -1 : disposition.indexOf(marker);
+        if (index >= 0) name = Uri.decode(disposition.substring(index + marker.length()).split(";", 2)[0]);
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        save.addCategory(Intent.CATEGORY_OPENABLE);
+        save.setType(mime == null ? "application/octet-stream" : mime);
+        save.putExtra(Intent.EXTRA_TITLE, name.replace('/', '_').replace('\\', '_'));
+        pendingDownloadUrl = url;
+        try {
+            startActivityForResult(save, SAVE_DOWNLOAD_REQ);
+        } catch (ActivityNotFoundException e) {
+            pendingDownloadUrl = null;
+            Toast.makeText(this, "没有可用的文件保存工具", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void saveDownload(final String url, final Uri destination) {
+        final String cookie = CookieManager.getInstance().getCookie(url);
+        Toast.makeText(this, "正在下载，请保持工作台打开", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection request = null;
+                boolean saved;
+                try {
+                    request = (HttpURLConnection) new URL(url).openConnection();
+                    // 不让工作台登录凭据跟随对象存储的 302 跳转。
+                    request.setInstanceFollowRedirects(false);
+                    if (cookie != null) request.setRequestProperty("Cookie", cookie);
+                    if (request.getResponseCode() == HttpURLConnection.HTTP_MOVED_TEMP) {
+                        String location = request.getHeaderField("Location");
+                        if (location == null || !location.startsWith("https://")) throw new IOException();
+                        request.disconnect();
+                        request = (HttpURLConnection) new URL(location).openConnection();
+                        request.setInstanceFollowRedirects(false);
+                    } else {
+                        String disposition = request.getHeaderField("Content-Disposition");
+                        if (disposition == null || !disposition.startsWith("attachment")) throw new IOException();
+                    }
+                    if (request.getResponseCode() != HttpURLConnection.HTTP_OK) throw new IOException();
+                    try (InputStream input = request.getInputStream();
+                         OutputStream output = getContentResolver().openOutputStream(destination)) {
+                        if (output == null) throw new IOException();
+                        byte[] buffer = new byte[65536];
+                        int n;
+                        while ((n = input.read(buffer)) != -1) output.write(buffer, 0, n);
+                    }
+                    saved = true;
+                } catch (IOException | SecurityException e) {
+                    saved = false;
+                } finally {
+                    if (request != null) request.disconnect();
+                }
+                final String message = saved ? "文件已保存" : "下载失败，请检查登录状态和保存位置后重试";
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void configureWebView() {
         CookieManager cookieManager = CookieManager.getInstance();
@@ -267,7 +353,9 @@ public class MainActivity extends Activity {
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimetype, long contentLength) {
-                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                if (isWorkbenchDownload(url)) {
+                    chooseDownloadDestination(url, contentDisposition, mimetype);
+                } else if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
                     openExternal(Uri.parse(url));
                 }
             }
@@ -287,6 +375,8 @@ public class MainActivity extends Activity {
                     openExternal(uri);
                     return true;
                 }
+                // 同源附件交给 WebView 的 DownloadListener，普通凭证预览仍沿用原逻辑。
+                if (isWorkbenchDownload(url)) return false;
                 String path = uri.getPath() != null ? uri.getPath() : "";
                 if (path.startsWith("/downloads/") || uri.getQueryParameter("opsFile") != null || uri.getQueryParameter("coverImage") != null) {
                     openExternal(uri);
@@ -436,6 +526,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == SAVE_DOWNLOAD_REQ) {
+            String url = pendingDownloadUrl;
+            pendingDownloadUrl = null;
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null
+                    && "content".equals(data.getData().getScheme()) && url != null) {
+                saveDownload(url, data.getData());
+            }
+            return;
+        }
         if (requestCode == FILE_CHOOSER_REQ) {
             if (filePathCallback != null) {
                 Uri[] results = null;

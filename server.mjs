@@ -17,9 +17,10 @@ import {
   acceptLocalVideo, beginVideo, cleanupExpiredReviewVideos, commitVideo, deleteVideo,
   enqueueLocalPlayback, enqueueVideoTranscript, exportCommentsCsv, getReviewStorageStats,
   isVideoEligibleForApprovalCleanup, matchReviewUploadTarget, readComments, readVideoTranscript,
-  recoverPendingPlaybacks, removeVideoFiles, saveVideoTranscript, sendVideo,
-  stageLocalVideoFileForCommit, syncApprovedStageCleanups, syncVideoCompletion, updateComments,
+  recoverPendingPlaybacks, removeVideoFiles, saveVideoTranscript, sendCommentFile, sendVideo,
+  stageLocalVideoFileForCommit, syncApprovedStageCleanups, syncVideoCompletion, updateComments, uploadCommentFiles,
 } from './review.mjs'
+import { parseCommentUpload } from './review-attachments.mjs'
 import { updateReview } from './review-workflow.mjs'
 import { deliverReviewEvents } from './feishu-review.mjs'
 import {
@@ -76,6 +77,7 @@ import {
   proposeAgentComment, proposeScopedComment, readScopedReview,
   revokeReviewTaskToken, verifyReviewTaskToken,
 } from './orca-review.mjs'
+import { canManageTeamOps } from './src/modules.js'
 import { readActivity, recordActivity, visitTarget } from './activity.mjs'
 import {
   addAttendance, addExpense, deleteAttendance, deleteExpense,
@@ -149,11 +151,11 @@ function persistPlaybackResult(targetStageId, targetVideoId, result) {
 }
 
 // Serialize comments with video deletion and retention for the UI.
-function saveReviewComments(input, actor) {
+function saveReviewComments(input, actor, attachments, onCommitted) {
   return persistWrite(async () => {
     const { data, etag } = await loadData(true)
     const stage = data.stages.find(item => item.id === input.stageId)
-    const comments = await updateComments(data, input, actor)
+    const comments = await updateComments(data, input, actor, attachments, onCommitted)
     const video = stage.videos.find(item => item.id === input.videoId)
     const hasComments = comments.items.length > 0
     const openCommentCount = comments.items.filter(item => !item.resolved).length
@@ -477,6 +479,18 @@ function sendRawOrGzipJson(response, status, rawStr, prebuiltGzip = null) {
   response.end(isHead ? undefined : rawStr)
 }
 
+function assertOpsManager(actor) {
+  if (!canManageTeamOps(actor)) fail('仅运营和超级管理员可管理行政记录', 403)
+}
+
+function opsResponse(actor, data) {
+  if (!canManageTeamOps(actor)) return { ok: true }
+  return {
+    expenses: hasModuleAccess(actor, 'expenses') ? data.expenses : [],
+    attendance: hasModuleAccess(actor, 'attendance') ? data.attendance : [],
+  }
+}
+
 function json(response, status, value) {
   sendRawOrGzipJson(response, status, JSON.stringify(value))
 }
@@ -567,7 +581,7 @@ export async function api(request, response) {
       await recordActivity(actor, activityAction, activityTarget)
       return json(response, status, value)
     }
-    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('commentsCsv') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('feedbackFile') || query.has('skillDownload') || query.has('studioFile')))) {
+    if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('commentFile') || query.has('commentsCsv') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('feedbackFile') || query.has('skillDownload') || query.has('studioFile')))) {
       if (query.has('account')) {
         const user = await currentAccount(request, false)
         return json(response, 200, query.has('policy') ? { user, policy: getAccountPolicy() } : { user })
@@ -654,11 +668,8 @@ export async function api(request, response) {
       }
       if (query.has('ops')) {
         assertAnyModuleAccess(actor, ['expenses', 'attendance'])
-        const opsData = await readTeamOps()
-        return json(response, 200, {
-          expenses: hasModuleAccess(actor, 'expenses') ? opsData.expenses : [],
-          attendance: hasModuleAccess(actor, 'attendance') ? opsData.attendance : [],
-        })
+        assertOpsManager(actor)
+        return json(response, 200, opsResponse(actor, await readTeamOps()))
       }
       if (query.has('opsMonitor')) {
         assertModuleAccess(actor, 'monitor')
@@ -724,7 +735,8 @@ export async function api(request, response) {
       }
       if (query.has('opsFile')) {
         assertModuleAccess(actor, 'expenses')
-        return await sendOpsFile(response, query.get('opsFile'), request.method)
+        assertOpsManager(actor)
+        return await sendOpsFile(response, query.get('opsFile'), request.method, query.get('download') === '1')
       }
       if (query.has('feedback')) {
         assertModuleAccess(actor, 'feedback')
@@ -903,6 +915,10 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'studio')
         return json(response, 200, await readPlans(findStudioProject(data, query.get('projectPlans'))))
       }
+      if (query.has('commentFile')) {
+        assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
+        return await sendCommentFile(data, request, response, query)
+      }
       if (query.has('media')) {
         assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
         return await sendVideo(data,request,response,query)
@@ -995,6 +1011,18 @@ export async function api(request, response) {
       return await success({ ok:true }, 201)
     }
     if (request.method !== 'POST') return json(response, 405, { error: '请求方式不支持' })
+    if (query.has('commentUpload')) {
+      actor = await currentAccount(request)
+      assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
+      const { input, files } = await parseCommentUpload(request)
+      const { data } = await loadData()
+      const stage = data.stages.find(item => item.id === input.stageId)
+      activityAction = 'comments.add'
+      activityTarget = [data.projects.find(item => item.id === stage?.projectId)?.name, stage?.kind].filter(Boolean).join(' / ')
+      const comments = await uploadCommentFiles(data, input, files, actor,
+        (attachments, committed) => saveReviewComments(input, actor, attachments, committed))
+      return await success(comments)
+    }
     if (query.has('cover')) {
       actor = await currentAccount(request)
       assertAnyModuleAccess(actor, ['cover', 'studio'])
@@ -1018,7 +1046,7 @@ export async function api(request, response) {
       actor = await currentAccount(request)
       assertModuleAccess(actor, 'expenses')
       activityAction = 'ops.expense.add'
-      return await success(await addExpense(await bodyJson(request, 15 * 1024 * 1024), actor))
+      return await success(opsResponse(actor, await addExpense(await bodyJson(request, 15 * 1024 * 1024), actor)))
     }
     if (query.has('feedbackSubmit')) {
       actor = await currentAccount(request)
@@ -1748,23 +1776,27 @@ export async function api(request, response) {
     }
     if (body.action === 'ops.expense.status') {
       assertModuleAccess(actor, 'expenses')
-      return await success(await updateExpenseStatus(body.input, actor))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await updateExpenseStatus(body.input, actor)))
     }
     if (body.action === 'ops.expense.delete') {
       assertModuleAccess(actor, 'expenses')
-      return await success(await deleteExpense(body.input))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await deleteExpense(body.input)))
     }
     if (body.action === 'ops.attendance.add') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await addAttendance(body.input, actor))
+      return await success(opsResponse(actor, await addAttendance(body.input, actor)))
     }
     if (body.action === 'ops.attendance.status') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await updateAttendanceStatus(body.input, actor))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await updateAttendanceStatus(body.input, actor)))
     }
     if (body.action === 'ops.attendance.delete') {
       assertModuleAccess(actor, 'attendance')
-      return await success(await deleteAttendance(body.input))
+      assertOpsManager(actor)
+      return await success(opsResponse(actor, await deleteAttendance(body.input)))
     }
     if (body.action === 'feedback.reply') {
       assertModuleAccess(actor, 'feedback')

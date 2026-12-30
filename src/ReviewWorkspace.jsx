@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Archive, Bell, Check, ChevronDown, Clapperboard, FileText, HardDrive, Plus, Trash2, Upload, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { MemberAvatar } from './components/MemberAvatar.jsx'
-import VideoReview, { VideoDropButton, useVideoUpload, VideoUpload } from './VideoReview.jsx'
+import VideoReview, { OriginalDownload, VideoDropButton, useVideoUpload, VideoUpload } from './VideoReview.jsx'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { useAccount } from './Account.jsx'
 import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKinds, todayDate } from './model.js'
@@ -516,6 +516,7 @@ export default function ReviewWorkspace({
                 {cleanupText && <small className="review-version-meta">{cleanupText}</small>}
                 {item.id === viewingVideo?.id && <Check size={15}/>}
               </button>
+              <OriginalDownload stage={stage} video={item}/>
               <button type="button" className="review-version-delete" disabled={uploading || Boolean(deletingId)} aria-label={'删除版本 ' + item.name} onClick={() => removeVersion(item)}>
                 <Trash2 size={14}/>{deletingId === item.id ? '清理中…' : '删视频文件'}
               </button>

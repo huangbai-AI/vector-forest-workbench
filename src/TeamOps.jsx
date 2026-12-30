@@ -39,9 +39,9 @@ const submissionDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
 })
 
-function useOpsData(refreshAuth) {
+function useOpsData(refreshAuth, canManage) {
   const [records, setRecords, refreshOnShow] = usePageState('ops', null)
-  const data = records ?? { expenses: [], attendance: [] }
+  const data = (canManage && records) || { expenses: [], attendance: [] }
   const [loading, setLoading] = useState(!records)
   useEffect(() => {
     if (records !== null) setLoading(false)
@@ -65,7 +65,7 @@ function useOpsData(refreshAuth) {
       const res = await fetch('/api/workbench?ops=1')
       const json = await res.json().catch(() => ({}))
       if (version !== readVersion.current) return
-      if (res.status === 401) await refreshAuth?.()
+      if (res.status === 401 || res.status === 403) await refreshAuth?.()
       if (!res.ok) throw new Error(json.error || '无法读取记录')
       setRecords(pageResult('ops', json))
       setLoadError('')
@@ -77,20 +77,59 @@ function useOpsData(refreshAuth) {
   }
 
   useEffect(() => {
+    if (!canManage) return
     refreshOnShow(load)
     const stop = watchRefresh(load, 12000)
     return () => {
       readVersion.current++
       stop()
     }
-  }, [])
+  }, [canManage])
   return { data, setData, loading, error: error || loadError, setError }
 }
 
-export function ExpensesWorkspace({ members = [], refreshAuth }) {
-  const { data, setData, loading, error, setError } = useOpsData(refreshAuth)
+function ExpenseDownload({ fileId, disabled, children, size = 'xs' }) {
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState('')
+
+  async function download() {
+    setChecking(true)
+    setError('')
+    const url = '/api/workbench?' + new URLSearchParams({ opsFile: fileId, download: '1' })
+    try {
+      // 先检查凭证是否齐全，避免把错误页当作 PDF 或 ZIP 保存下来。
+      const res = await fetch(url, { method: 'HEAD' })
+      if (res.status === 401) throw new Error('登录已过期，请重新登录')
+      if (res.status === 403) throw new Error('没有报销下载权限')
+      if (res.status === 404 || res.status === 409) throw new Error('凭证缺失或损坏，请核对原件')
+      if (res.status === 413) throw new Error('超出 ZIP 容量，请逐笔下载')
+      if (!res.ok || !res.headers.get('Content-Disposition')?.startsWith('attachment')) throw new Error('无法下载报销凭证')
+      const link = document.createElement('a')
+      link.href = url
+      link.download = ''
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return <div className="ops-download">
+    <Button type="button" size={size} variant="outline" disabled={disabled || checking} onClick={download}>
+      <Download size={14}/>{checking ? '正在核对…' : children}
+    </Button>
+    {error && <span role="alert">{error}</span>}
+  </div>
+}
+
+export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify }) {
+  const { data, setData, loading, error, setError } = useOpsData(refreshAuth, canManage)
   const [mode, setMode] = useState('invoice')
   const [item, setItem] = useState('')
+  const [reason, setReason] = useState('')
   const [purpose, setPurpose] = useState('')
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(() => todayDate())
@@ -154,15 +193,17 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
       const res = await fetch('/api/workbench?opsExpense=1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, item: item.trim(), purpose: purpose.trim(), amount, date, fileDataUrl, fileName: file.name }),
+        body: JSON.stringify({ mode, item: item.trim(), reason: reason.trim(), purpose: purpose.trim(), amount, date, fileDataUrl, fileName: file.name }),
       })
       const json = await res.json().catch(() => ({}))
-      if (res.status === 401) await refreshAuth?.()
+      if (res.status === 401 || res.status === 403) await refreshAuth?.()
       if (!res.ok) throw new Error(json.error || '提交报销失败')
-      setData(pageResult('ops', json))
+      if (canManage) setData(pageResult('ops', json))
+      notify('报销已提交')
       setStatusFilter('all')
       setMemberFilter('')
       setItem('')
+      setReason('')
       setPurpose('')
       setAmount('')
       setFile(null)
@@ -252,8 +293,13 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
         </label>
 
         <label className="ops-field">
+          <span>购买原因（选填）</span>
+          <input value={reason} maxLength={500} placeholder="例如：现有设备无法满足夜间拍摄需求" onChange={e => setReason(e.target.value)}/>
+        </label>
+
+        <label className="ops-field">
           <span>用途说明 *</span>
-          <textarea rows={3} maxLength={1000} value={purpose} placeholder="简述购买原因、用于哪个项目或拍摄场景…" onChange={e => setPurpose(e.target.value)} required/>
+          <textarea rows={3} maxLength={1000} value={purpose} placeholder="说明用于哪个项目或拍摄场景…" onChange={e => setPurpose(e.target.value)} required/>
         </label>
 
         <div className="ops-row-2">
@@ -272,12 +318,19 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
       </form>
     </Card>
 
-    <Card className="panel ops-list-panel">
+    {canManage && <Card className="panel ops-list-panel">
       <div className="panel-head">
         <div>
           <h2>报销记录 <span className="count-tag">{filtered.length}</span></h2>
           <p className="ops-summary"><span>待报销 <b>¥{pendingTotal.toFixed(2)}</b></span><span>已报销 <b>¥{doneTotal.toFixed(2)}</b></span></p>
         </div>
+      </div>
+      <div className="ops-export">
+        <div>
+          <strong>全员报销凭证与明细 · {data.expenses.length} 笔</strong>
+          <p>含所有状态的发票和交易截图，不受下方筛选影响</p>
+        </div>
+        <ExpenseDownload fileId="all.zip" size="sm" disabled={!data.expenses.length}>一键下载 ZIP</ExpenseDownload>
       </div>
       <div className="ops-filters">
         <div className="tabs">
@@ -304,7 +357,8 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
             </div>
             <div className="ops-item-body">
               <strong>{entry.item}</strong>
-              <p>{entry.purpose}</p>
+              {entry.reason && <p>购买原因　{entry.reason}</p>}
+              <p>购买用途　{entry.purpose}</p>
             </div>
             <div className="ops-item-foot">
               {entry.attachment?.url && (
@@ -313,6 +367,9 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
                   查看{entry.attachment.mime === 'application/pdf' ? '发票 PDF' : entry.mode === 'invoice' ? '发票图片' : '交易截图'}
                 </button>
               )}
+              {entry.attachment?.id && <ExpenseDownload fileId={entry.attachment.id}>
+                {entry.mode === 'invoice' ? '下载发票' : '下载交易截图'}
+              </ExpenseDownload>}
               <div className="ops-item-actions">
                 <button type="button" onClick={() => changeStatus(entry.id, entry.status === '已报销' ? '待报销' : '已报销')}>
                   <Check size={13}/>{entry.status === '已报销' ? '改为待报销' : '标记已报销'}
@@ -323,15 +380,15 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
           </div>
         ))}
       </div>
-    </Card>
+    </Card>}
 
-    {previewModal && createPortal(<div className="ops-modal" onClick={() => setPreviewModal(null)}>
+    {canManage && previewModal && createPortal(<div className="ops-modal" onClick={() => setPreviewModal(null)}>
       <div className="ops-modal-box" onClick={e => e.stopPropagation()}>
         <div className="ops-modal-head">
           <strong>{previewModal.name}</strong>
           <div className="ops-modal-actions">
             <Button asChild size="xs" variant="outline"><a href={previewModal.url} target="_blank" rel="noopener noreferrer"><ArrowUpRight size={13}/>打开</a></Button>
-            <Button asChild size="xs" variant="outline"><a href={previewModal.url} download={previewModal.name}><Download size={13}/>下载</a></Button>
+            <ExpenseDownload fileId={previewModal.id}>下载</ExpenseDownload>
             <Button type="button" size="icon-sm" variant="ghost" aria-label="关闭预览" onClick={() => setPreviewModal(null)}><X size={16}/></Button>
           </div>
         </div>
@@ -343,8 +400,8 @@ export function ExpensesWorkspace({ members = [], refreshAuth }) {
   </div>
 }
 
-export function AttendanceWorkspace({ members = [], refreshAuth }) {
-  const { data, setData, loading, error, setError } = useOpsData(refreshAuth)
+export function AttendanceWorkspace({ members = [], refreshAuth, canManage, notify }) {
+  const { data, setData, loading, error, setError } = useOpsData(refreshAuth, canManage)
   const [reportType, setReportType] = useState('')
   const [startDate, setStartDate] = useState(() => todayDate())
   const [startTime, setStartTime] = useState('19:00')
@@ -380,9 +437,10 @@ export function AttendanceWorkspace({ members = [], refreshAuth }) {
         }),
       })
       const json = await res.json().catch(() => ({}))
-      if (res.status === 401) await refreshAuth?.()
+      if (res.status === 401 || res.status === 403) await refreshAuth?.()
       if (!res.ok) throw new Error(json.error || '提交失败')
-      setData(pageResult('ops', json))
+      if (canManage) setData(pageResult('ops', json))
+      notify('工时已提交')
       setKindFilter('all')
       setMemberFilter('')
       setReportType('')
@@ -490,7 +548,7 @@ export function AttendanceWorkspace({ members = [], refreshAuth }) {
       </form>
     </Card>
 
-    <Card className="panel ops-list-panel">
+    {canManage && <Card className="panel ops-list-panel">
       <div className="panel-head">
         <div>
           <h2>工时记录 <span className="count-tag">{filtered.length}</span></h2>
@@ -537,6 +595,6 @@ export function AttendanceWorkspace({ members = [], refreshAuth }) {
           </div>
         ))}
       </div>
-    </Card>
+    </Card>}
   </div>
 }

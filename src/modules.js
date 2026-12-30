@@ -21,8 +21,8 @@ export const WORKBENCH_MODULES = [
   { id: 'cover', label: '封面与文案', section: '内容工具', description: '用脚本生成封面和文案，或上传底图快速排版。' },
   { id: 'skills', label: 'Skill 库', section: '内容工具', description: '查找、上传和更新团队共享 Skill。' },
   { id: 'analytics', label: '数据看板', section: '复盘', description: '查看各平台的整体表现、账号增长和作品数据。' },
-  { id: 'expenses', label: '报销', section: '行政', description: '提交有发票或无发票报销，随时查看报销进度。' },
-  { id: 'attendance', label: '请假加班', section: '行政', description: '填报加班工时与休假申请，汇总团队考勤记录。' },
+  { id: 'expenses', label: '报销', section: '行政', description: '提交有发票或无发票报销。' },
+  { id: 'attendance', label: '请假加班', section: '行政', description: '填报加班工时与休假申请。' },
   { id: 'feedback', label: '问题反馈', section: '反馈', description: '提交工作台问题、体验优化与功能建议，随时跟进处理进度。' },
   { id: 'monitor', label: '运维监控', section: '运维', description: '设备与云服务、平台账号、任务配置、队列运行记录与身份配置。' },
 ]
@@ -91,6 +91,11 @@ export function isUserSuperAdmin(user) {
   if (!user) return false
   if (typeof user.isSuperAdmin === 'boolean') return user.isSuperAdmin
   return user.role === SUPER_ADMIN_ROLE_ID || user.role === 'super_admin' || user.roleId === SUPER_ADMIN_ROLE_ID
+}
+
+// 运营是管理员创建的自定义身份，编号由系统随机分配，身份名称唯一。
+export function canManageTeamOps(user) {
+  return isUserSuperAdmin(user) || user?.roleName === '运营'
 }
 
 export function getUserVisibleModules(user) {

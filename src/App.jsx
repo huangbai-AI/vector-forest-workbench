@@ -13,7 +13,7 @@ import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
-import { WORKBENCH_SECTIONS, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
+import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
@@ -69,8 +69,8 @@ const pages = [
   ['cover', '封面与文案', WandSparkles, '用脚本生成封面和文案，或上传底图快速排版。'],
   ['skills', 'Skill 库', Blocks, '查找、上传和更新团队共享 Skill。'],
   ['analytics', '数据看板', BarChart3, '查看各平台的整体表现、账号增长和作品数据。'],
-  ['expenses', '报销', Receipt, '提交有发票或无发票报销，随时查看报销进度。'],
-  ['attendance', '请假加班', Clock, '填报加班工时与休假申请，汇总团队考勤记录。'],
+  ['expenses', '报销', Receipt, '提交有发票或无发票报销。'],
+  ['attendance', '请假加班', Clock, '填报加班工时与休假申请。'],
   ['feedback', '问题反馈', MessageSquarePlus, '提交工作台问题、体验优化与功能建议，随时跟进处理进度。'],
   ['monitor', '运维监控', MonitorIcon, '设备与云服务、平台账号、任务配置、队列运行记录与身份配置。'],
 ]
@@ -359,13 +359,14 @@ function App() {
   const canViewReview = visibleModuleSet.has('review')
   const canViewStudio = visibleModuleSet.has('studio')
   const canUseNotifications = canViewReview || canViewStudio
+  const manageOps = canManageTeamOps(user)
   const visibleModulesKey = visibleModuleList.join(',')
 
   function warmDestination(destination) {
     if (!user || !data) return
     if (!visibleModuleSet.has(destination)) return
     const key = resourceKeyForPage(destination)
-    if (!key) return
+    if (!key || (key === 'ops' && !manageOps)) return
     const entry = store(key)
     if (!entry.preloaded && !entry.prepared && !entry.inflight) {
       void preloadPage(store, key)
@@ -379,7 +380,7 @@ function App() {
       showRoute(fallbackPage)
       return
     }
-    const key = user && data && coldResource(store, destination)
+    const key = user && data && (manageOps || resourceKeyForPage(destination) !== 'ops') && coldResource(store, destination)
     // 命中本机 IndexedDB 暂存、后台空闲预加载或悬停预热时 key 为 null，0ms 同步秒切；
     // 仅在全新冷启动首包仍在途中时复用飞行中请求完成后切入，确保不闪空态且慢响应不抢回已改点的页面。
     if (key) {
@@ -602,9 +603,10 @@ function App() {
   useEffect(() => {
     if (!user?.id || !hasHomeData) return
     const controller = new AbortController()
-    scheduleIdlePreload(store, { activePage: page, allowedPages: visibleModuleList, signal: controller.signal })
+    const allowedPages = manageOps ? visibleModuleList : visibleModuleList.filter(id => resourceKeyForPage(id) !== 'ops')
+    scheduleIdlePreload(store, { activePage: page, allowedPages, signal: controller.signal })
     return () => controller.abort()
-  }, [user?.id, hasHomeData, visibleModulesKey, store])
+  }, [user?.id, hasHomeData, visibleModulesKey, manageOps, store])
 
   const reviewing = page === 'review'
   useEffect(() => {
@@ -1101,12 +1103,12 @@ function App() {
           )}
           {visibleModuleSet.has('expenses') && (
             <WorkspacePage active={page === 'expenses'}>
-              <ExpensesWorkspace members={data.members} refreshAuth={refresh}/>
+              <ExpensesWorkspace canManage={manageOps} notify={notify} members={data.members} refreshAuth={refresh}/>
             </WorkspacePage>
           )}
           {visibleModuleSet.has('attendance') && (
             <WorkspacePage active={page === 'attendance'}>
-              <AttendanceWorkspace members={data.members} refreshAuth={refresh}/>
+              <AttendanceWorkspace canManage={manageOps} notify={notify} members={data.members} refreshAuth={refresh}/>
             </WorkspacePage>
           )}
           {visibleModuleSet.has('feedback') && (

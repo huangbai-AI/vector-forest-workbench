@@ -95,7 +95,7 @@
   color:var(--footage-muted);
 }
 
-.footage-upload-btn { height:36px !important; border-radius:7px !important; padding-inline:12px !important; }
+.footage-upload-btn,.footage-header .footage-download { height:36px !important; border-radius:7px !important; padding-inline:12px !important; }
 
 /* 审片链接与复制按钮合入同一标准 36px 容器框 */
 .footage-link-box {
@@ -564,6 +564,15 @@
   .footage-control-row,.footage-settings { justify-content:space-between; }
   .footage-settings { flex-basis:100%; }
   .footage-header-controls { width:100%; }
+  .footage-review:not(.footage-embedded) .footage-header-controls { display:contents; }
+  .footage-header :is(.footage-back-btn,.footage-title,.footage-account-btn) { order:-1; }
+  .footage-review:not(.footage-embedded) .footage-title { min-width:calc(100% - 185px); }
+  .uploaded-video { flex-wrap:wrap; }
+  .uploaded-video > span:first-of-type { min-width:calc(100% - 32px); }
   .footage-link-box { flex:1 1 100%; order:2; }
   .footage-link-box input { flex:1; }
+}
+@media(max-width:370px) {
+  .footage-header :is(.footage-upload-btn,.footage-download) { padding-inline:7px !important; }
+  .footage-header { column-gap:5px; }
 }
