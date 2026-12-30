@@ -162,7 +162,7 @@ function App() {
   const [data, setData] = useState(null)
   const [problem, setProblem] = useState('')
   const [route, setRoute] = useState(currentRoute)
-  const [page, reviewStageId, reviewVideoId] = route.split('/')
+  const [page, reviewStageId, reviewVideoId, productionStep] = route.split('/')
   const [studioProjectId, setStudioProjectId] = useState('')
   const [month, setMonth] = useState(null)
   const [includeCarryover, setIncludeCarryover] = useState(true)
@@ -608,7 +608,17 @@ function App() {
     return () => controller.abort()
   }, [user?.id, hasHomeData, visibleModulesKey, manageOps, store])
 
-  const reviewing = page === 'review'
+  useEffect(() => {
+    if (!user || !canViewStudio) return
+    const onSync = ({ detail }) => {
+      const { projectId, message } = detail
+      notify(<>{message} · <a style={{textDecoration:'underline'}} href={'#studio/' + projectId + '/production'} onClick={() => setToast(null)}>查看生产进度</a></>)
+    }
+    window.addEventListener('vf-production-sync', onSync)
+    return () => window.removeEventListener('vf-production-sync', onSync)
+  }, [user?.id, canViewStudio])
+
+  const reviewing = page === 'review' || (page === 'studio' && reviewVideoId === 'production')
   useEffect(() => {
     if (!user) return
     const controller = new AbortController()
@@ -624,8 +634,8 @@ function App() {
   }, [user?.id, reviewing])
 
   const notifications = useMemo(
-    () => (user && data && canUseNotifications ? deriveNotifications(data) : []),
-    [data, user?.id, canUseNotifications]
+    () => (user && data && canUseNotifications ? deriveNotifications(data, { currentUser: user, canViewStudio }) : []),
+    [data, user, canViewStudio, canUseNotifications]
   )
   const effectiveNotifyState = user?.id
     ? (notifyStateRef.current.userId === user.id ? notifyState : getActiveNotifyState(user.id))
@@ -646,14 +656,14 @@ function App() {
   useEffect(() => {
     if (!data || !user?.id) return
     const current = getActiveNotifyState(user.id)
-    const reconciled = reconcileNotificationState(current, notifications, user)
+    const reconciled = reconcileNotificationState(current, notifications, user, canViewStudio)
     if (reconciled.changed) {
       commitNotifyState(user.id, reconciled.state)
     }
     if (reconciled.newlyArrived.length > 0) {
       const primary = reconciled.newlyArrived[0]
       const total = reconciled.newlyArrived.length
-      const title = total > 1 ? `有 ${total} 条新审片动态` : primary.title
+      const title = total > 1 ? `有 ${total} 条新动态` : primary.title
       const body = `${primary.actorName ? primary.actorName + ' ' : ''}${primary.actionVerb}「${primary.projectName} · ${primary.stageKind}」${total > 1 ? ` 等 ${total} 条` : ''}`
       try {
         window.webkit?.messageHandlers?.notify?.postMessage({ title, body })
@@ -727,7 +737,7 @@ function App() {
         'workflow.sync': '正在同步项目资料',
         'workflow.skip': input?.skip ? '已标记跳过本步骤' : '已恢复本步骤',
         'workflow.ackUpstream': '已确认知晓上游变更',
-      }[action] || (material ? '已更新项目资料' : input?.confirm ? '节点已确认交付' : '草稿已保存'))
+      }[action] || (material ? '已更新项目资料' : input?.confirm ? '已确认交付并同步生产进度' : '草稿已保存'))
       return next
     } finally {
       writing.current = false
@@ -796,7 +806,7 @@ function App() {
     }
     if (canViewStudio && data?.projects?.some(entry => entry.id === item.projectId)) {
       setStudioProjectId(item.projectId)
-      const step = stageTypesFor('aroll').includes(item.stageKind)
+      const step = item.studioStep === 'production' ? '/production' + (item.productionStep ? '/' + item.productionStep : '') : stageTypesFor('aroll').includes(item.stageKind)
         ? '/aroll'
         : stageTypesFor('fine').includes(item.stageKind)
           ? '/fine'
@@ -822,7 +832,7 @@ function App() {
     }
     if (data?.projects?.some(entry => entry.id === item.projectId)) {
       setStudioProjectId(item.projectId)
-      const step = stageTypesFor('aroll').includes(item.stageKind)
+      const step = item.studioStep === 'production' ? '/production' + (item.productionStep ? '/' + item.productionStep : '') : stageTypesFor('aroll').includes(item.stageKind)
         ? '/aroll'
         : stageTypesFor('fine').includes(item.stageKind)
           ? '/fine'
@@ -1073,7 +1083,7 @@ function App() {
                 </Card>
               ) : (
                 <ProjectStudio project={selectedStudio} projects={data.projects} stages={data.stages} members={data.members}
-                  stepKey={reviewVideoId} onProject={id => selectProject(id, 'studio')} onStep={selectStudioStep}
+                  canViewReview={canViewReview} productionStep={productionStep} stepKey={reviewVideoId} onProject={id => reviewVideoId === 'production' ? navigate('studio/' + id + '/production') : selectProject(id, 'studio')} onStep={selectStudioStep}
                   editProject={editProject} request={request} save={save} newProject={() => editProject()}/>
               )}
             </WorkspacePage>
@@ -1386,9 +1396,10 @@ function App() {
       />
     )}
 
-    {toast && <div className={'toast' + (toast.danger ? ' alert' : '')} role="status">{toast.danger ? <X size={16}/> : <Check size={16}/>} {toast.message}</div>}
   </div>
-  return <>{workspace}{standaloneReview}</>
+  return <>{workspace}{standaloneReview}
+    {toast && <div className={'toast' + (toast.danger ? ' alert' : '')} role="status">{toast.danger ? <X size={16}/> : <Check size={16}/>} {toast.message}</div>}
+  </>
 }
 
 createRoot(document.querySelector('#root')).render(<AccountProvider><App/></AccountProvider>)

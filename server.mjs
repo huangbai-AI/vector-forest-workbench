@@ -28,6 +28,7 @@ import {
   parseCoverCreativeReply, parseVideoPackagingReply, readProjectDocument,
 } from './content-sources.mjs'
 import { acknowledgeStudioUpstream, composeStudioAssistPrompt, findStudioProject, saveStudioCover, saveStudioStep, studioSources, toggleStudioStepSkip } from './studio.mjs'
+import { appendProductionReturn } from './production-returns.mjs'
 import { finishLocalPlan, planForChange, readPlans, runPlan } from './project-plans.mjs'
 import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
@@ -62,7 +63,7 @@ import {
 } from './topic-weekly-summary.mjs'
 import {
   cancelOrRejectAgentDispatch, claimAgentDispatch, clientDeviceHeartbeat,
-  createAgentDispatch, reportAgentDispatchResult, updateDeviceConfig,
+  createAgentDispatch, readProductionDispatches, reportAgentDispatchResult, updateDeviceConfig,
 } from './device-nodes.mjs'
 import { proxyTopicMedia, sendCachedTopicThumbById, sendCachedTopicVideo, sendTopicThumb } from './topic-parser.mjs'
 import {
@@ -287,7 +288,15 @@ function canDeleteProject(project, actor) {
 }
 
 function workspaceView({ deletedProjects, projects, ...active }, actor) {
-  return { ...active, projects: projects.map(project => ({ ...project, canDelete: canDeleteProject(project, actor) })) }
+  const showReturns = hasModuleAccess(actor, 'studio')
+  return { ...active, projects: projects.map(project => {
+    const view = { ...project, canDelete: canDeleteProject(project, actor) }
+    if (!showReturns && view.workflow?.returns) {
+      const { returns, ...workflow } = view.workflow
+      view.workflow = workflow
+    }
+    return view
+  }) }
 }
 
 function changeData(data, { action, id, input, revision }, actor, source) {
@@ -907,6 +916,11 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'studio')
         return await downloadStudioFile(response, findStudioProject(data, query.get('projectId')), query.get('studioFile'), request, query.get('preview'))
       }
+      if (query.has('productionDispatches')) {
+        assertModuleAccess(actor, 'studio')
+        const project = findStudioProject(data, query.get('productionDispatches'))
+        return json(response, 200, { dispatches: await readProductionDispatches(project.id, actor) })
+      }
       if (query.has('studioProgress')) {
         assertModuleAccess(actor, 'studio')
         return json(response, 200, await studioProgress(data, findStudioProject(data, query.get('studioProgress'))))
@@ -1145,7 +1159,7 @@ export async function api(request, response) {
       if (!dispatchToken && !payload?.claimToken) {
         sessionActor = await currentAccount(request)
       }
-      const result = await reportAgentDispatchResult(payload, { actor: sessionActor, dispatchToken })
+      const result = await persistWrite(() => reportAgentDispatchResult(payload, { actor: sessionActor, dispatchToken }))
       if (sessionActor && hasModuleAccess(sessionActor, 'monitor')) {
         return json(response, 200, {
           ...result,
@@ -1247,6 +1261,25 @@ export async function api(request, response) {
     const mutateData = async change => {
       const op = writes.then(async () => {
         const { data, etag } = await loadData(true)
+        if (change.action === 'studio.delivery') {
+          assertModuleAccess(actor, 'studio')
+          const input = change.input
+          const project = findStudioProject(data, input.projectId)
+          if (typeof input.deliveryId !== 'string' || !/^[a-zA-Z0-9._:-]{1,120}$/.test(input.deliveryId)) {
+            fail('请填写有效的成果编号')
+          }
+          const previousCount = project.workflow?.returns?.length || 0
+          const delivery = appendProductionReturn(project, {
+            id: `agent:${actor.id}:${input.deliveryId}`, stepKey: input.stepKey,
+            title: input.title, summary: input.summary, link: input.link, actorName: actor.name,
+          })
+          const duplicate = project.workflow.returns.length === previousCount
+          if (!duplicate) {
+            data.revision++
+            await persist(data, etag)
+          }
+          return { delivery, duplicate }
+        }
         const updated = changeData(data, { ...change, revision: data.revision }, actor)
         await persist(updated, etag)
         return updated

@@ -23,7 +23,7 @@ import {
 
 function EventToneIcon({ type, size = 15 }) {
   if (type === 'changes_requested') return <RotateCcw size={size}/>
-  if (type === 'approved') return <CircleCheck size={size}/>
+  if (['approved', 'confirmed', 'returned'].includes(type)) return <CircleCheck size={size}/>
   return <Clapperboard size={size}/>
 }
 
@@ -74,7 +74,7 @@ export function PersistentToastStack({ items, onOpenItem, onDismiss, onDismissAl
     <section className="persistent-toast-stack" aria-label="站内待办与审片提醒" role="region">
       {items.length >= 2 && (
         <div className="persistent-toast-toolbar">
-          <span><Bell size={13}/>共 {items.length} 条新审片动态</span>
+          <span><Bell size={13}/>共 {items.length} 条新动态</span>
           <button
             type="button"
             className="persistent-toast-clear-all"
@@ -110,7 +110,7 @@ export function PersistentToastStack({ items, onOpenItem, onDismiss, onDismissAl
           <div className="persistent-toast-body">
             <p className="persistent-toast-target">
               <strong>{item.projectName} · {item.stageKind}</strong>
-              <span>{item.videoName}</span>
+              {item.videoName && <span>{item.videoName}</span>}
             </p>
             <p className="persistent-toast-meta">
               {item.actorName ? `${item.actorName} ${item.actionVerb}` : item.actionVerb}
@@ -134,6 +134,7 @@ export function PersistentToastStack({ items, onOpenItem, onDismiss, onDismissAl
               </div>
             )}
 
+            {item.nextNote && <p className="persistent-toast-note">{item.nextNote}</p>}
             {item.type !== 'changes_requested' && item.reason && (
               <p className="persistent-toast-note" title={item.reason}>审核备注：{item.reason}</p>
             )}
@@ -141,7 +142,7 @@ export function PersistentToastStack({ items, onOpenItem, onDismiss, onDismissAl
 
           <div className="persistent-toast-actions">
             <Button size="sm" variant="ghost" onClick={() => onDismiss(item.key)}>知道了</Button>
-            <Button size="sm" onClick={() => onOpenItem(item)}>立即去查看</Button>
+            <Button size="sm" onClick={() => onOpenItem(item)}>{item.productionOnly ? '查看项目生产' : '立即去查看'}</Button>
           </div>
         </article>
       ))}
@@ -204,7 +205,7 @@ export function NotificationCenter({
               {unreadCount > 0 && <span className="notify-unread-summary">{unreadCount} 条未读</span>}
             </div>
             <Dialog.Description className="sr-only">
-              汇总团队内的视频提审、退回修改与审核通过记录，点击可跳转到对应审片版本或项目协作页。
+              汇总审片与项目生产动态，点击可查看对应审片版本或项目。
             </Dialog.Description>
             <div className="notify-drawer-head-actions">
               <Button
@@ -290,7 +291,7 @@ export function NotificationCenter({
 
                       <div className="notify-card-subject">
                         <strong>{item.projectName} · {item.stageKind}</strong>
-                        <span>{item.videoName}</span>
+                        {item.videoName && <span>{item.videoName}</span>}
                       </div>
 
                       {item.type === 'changes_requested' && (
@@ -308,6 +309,7 @@ export function NotificationCenter({
                         </div>
                       )}
 
+                      {item.nextNote && <p className="notify-approve-note">{item.nextNote}</p>}
                       {item.type !== 'changes_requested' && item.reason && (
                         <p className="notify-approve-note">审核备注：{item.reason}</p>
                       )}
@@ -319,7 +321,7 @@ export function NotificationCenter({
                         className="notify-jump-link"
                         onClick={() => onOpenItem(item)}
                       >
-                        <span>{item.videoAvailable ? '定位到审片版本' : '打开项目协作'}</span>
+                        <span>{item.videoAvailable ? '定位到审片版本' : item.productionOnly ? '查看项目生产' : '打开项目协作'}</span>
                         <ArrowUpRight size={13}/>
                       </button>
                       {item.videoAvailable && onOpenStudio && (
@@ -328,7 +330,7 @@ export function NotificationCenter({
                           className="notify-secondary-btn"
                           onClick={() => onOpenStudio(item)}
                         >
-                          项目协作
+                          {item.studioStep === 'production' ? '项目生产' : '项目协作'}
                         </button>
                       )}
                       {unread && (

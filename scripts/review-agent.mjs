@@ -230,6 +230,8 @@ async function main() {
       stage: { id: stageId, kind: matched.stage?.kind || matched.inferredStageKind },
       nextVersion: matched.nextVersion,
       video: uploaded,
+      productionUrl: `${origin}/#studio/${matched.project.id}/production`,
+      syncNote: '视频版本已同步至项目生产进度，仍需自检和提审。',
       reviewUrl: `${origin}/#review/${stageId}/${uploaded.videoId}`,
     }, null, 2))
     return

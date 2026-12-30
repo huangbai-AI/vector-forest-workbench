@@ -3,7 +3,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronRight, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { assignableMembers, dateRange, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
-import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, nextHandoverActions, releaseDeliverables, syncedOwner, stageTypesFor, upstreamUpdates, workflowBlockers, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
+import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, releaseDeliverables, syncedOwner, stageTypesFor, upstreamUpdates, workflowBlockers, workflowGroups, workflowSteps } from './studio-model.js'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, readMaterial } from './project-material.js'
@@ -12,22 +12,14 @@ import { StudioInputs, WritingTools, WritingTable, reply as resolveAssistReply }
 import { StudioSources, useStudioProgress } from './StudioProgress.jsx'
 import { hasNativeCliBridge } from './local-cli-bridge.js'
 import './studio.css'
+import ProductionPanel, { DeliveryList } from './ProductionPanel.jsx'
+import { productionLabels, productionSnapshot } from './production-model.js'
 
 const editingSopUrl = import.meta.env.VITE_WORKBENCH_EDITING_SOP_URL?.trim()
-const labels = {
-  todo: '未开始',
-  draft: '进行中',
-  done: '已完成',
-  review: '待审核',
-  changes: '待修改',
-  paused: '已停滞',
-  skipped: '已跳过',
-}
-
 function Status({ value, step }) {
   return <span className="studio-state" data-state={value}>
     {value === 'done' ? <Check size={13}/> : <i/>}
-    {step === 'retrospective' && value === 'done' ? '已复盘' : labels[value] || value}
+    {step === 'retrospective' && value === 'done' ? '已复盘' : productionLabels[value] || value}
   </span>
 }
 
@@ -177,6 +169,12 @@ function StepEditor({ step, project, members, current, draft, hasLocalDraft, onD
         <Button size="sm" variant="outline" type="button" onClick={() => { update({ text: [draft.text, derived].filter(Boolean).join('\n\n').slice(0, 36000) }); setDerived(''); setShowAssist(false) }}>{extra ? '追加到分享资料' : '追加到工作稿'}</Button>
       </div>}
     </div>}
+    <DeliveryList items={(project.workflow?.returns || []).filter(item => item.stepKey === step.key)}
+      onUse={item => {
+        const text = [draft.text, item.summary, item.link && draft.link && draft.link !== item.link ? item.link : ''].filter(Boolean).join('\n\n')
+        if (text.length > 36000) return setProblem('追加后将超过 36000 字，请选取需要的部分复制。')
+        update({ text, link: draft.link || item.link || '' })
+      }}/>
     <label>{extra ? extra.label + '正文' : topic ? '选题方向与定题结论' : step.key === 'retrospective' ? '复盘结论与下期改进方向' : '工作稿'}
       <textarea value={draft.text || ''} onChange={event => update({ text: event.target.value })} maxLength={36000} rows={assets || extra || topic ? 4 : 8} placeholder={step.hint || step.help}/>
     </label>
@@ -206,7 +204,7 @@ function StepEditor({ step, project, members, current, draft, hasLocalDraft, onD
   </details>
 }
 
-export default function ProjectStudio({ project, projects, stages, members, stepKey, onProject, onStep: selectStep, editProject, request, save, newProject }) {
+export default function ProjectStudio({ productionStep, project, projects, stages, members, stepKey, onProject, onStep: selectStep, editProject, request, save, newProject, canViewReview }) {
   const detail = useRef(null)
   const previousTop = useRef(null)
   useLayoutEffect(() => {
@@ -220,6 +218,12 @@ export default function ProjectStudio({ project, projects, stages, members, step
   const [projectQuery, setProjectQuery] = useState('')
   const [busyAction, setBusyAction] = useState('')
   const progress = useStudioProgress(project)
+  const production = stepKey === 'production'
+  const previousSteps = useRef(new Map())
+  React.useEffect(() => {
+    if (project && !production) previousSteps.current.set(project.id, stepKey || 'topic')
+  }, [project?.id, stepKey, production])
+  const snapshot = useMemo(() => project && productionSnapshot(project, stages, members, progress), [project, stages, members, progress])
 
   const groupedProjects = useMemo(() => {
     const q = projectQuery.trim().toLowerCase()
@@ -241,7 +245,7 @@ export default function ProjectStudio({ project, projects, stages, members, step
   const selected = mergedSteps[stepKey] || stepKey || 'topic'
   const group = workflowGroups.find(entry => entry.items.some(item => item.key === selected)) || workflowGroups[0]
   const step = group.items.find(item => item.key === selected) || group.items[0]
-  const status = key => workflowStatus(project, projectStages, key, progress)
+  const status = key => snapshot.steps.find(item => item.key === key)?.status
   const count = items => items.filter(item => ['done', 'skipped'].includes(status(item.key))).length
   const scheduleNode = linkedStage(projectStages, step.key)
   const current = project.workflow?.steps?.[step.key] || { ownerId: scheduleNode?.ownerId || '', link: scheduleNode?.link || '' }
@@ -259,7 +263,7 @@ export default function ProjectStudio({ project, projects, stages, members, step
   const overdue = isProjectOverdue(project)
 
   function onStep(key) {
-    if (key === step.key) return
+    if (!production && key === step.key && !extras[key]) return
     if (detail.current) {
       const top = detail.current.getBoundingClientRect().top
       detail.current.style.minHeight = window.scrollY ? Math.ceil(window.innerHeight - top) + 'px' : ''
@@ -382,8 +386,13 @@ export default function ProjectStudio({ project, projects, stages, members, step
         {project.sourceTopicId && <a href="#topics"><Link2 size={14}/>来源选题<ArrowUpRight size={12}/></a>}
         {project.link && <a href={project.link} target="_blank" rel="noreferrer"><Link2 size={14}/>内部写稿飞书文档<ArrowUpRight size={12}/></a>}
       </div>
+      <div className="prod-tabs" role="group" aria-label="项目视图">
+        <button type="button" aria-pressed={!production} onClick={() => production && selectStep(previousSteps.current.get(project.id) || 'topic')}>项目工作区</button>
+        <button type="button" aria-pressed={production} onClick={() => !production && selectStep('production')}>生产进度</button>
+      </div>
+      {!production && <>
       {(() => {
-        const handovers = nextHandoverActions(project, projectStages, members, progress)
+        const handovers = snapshot.actions
         return handovers.length > 0 && <div className="studio-sources" aria-label="当前接棒任务" style={{ marginTop: '8px' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', fontSize: '13px' }}>
             <strong>当前轮到：</strong>
@@ -401,8 +410,10 @@ export default function ProjectStudio({ project, projects, stages, members, step
           {progress?.reviews?.[key]?.open > 0 && <small>{progress.reviews[key].open} 条待处理</small>}
         </button>)}
       </div>
+      </>}
       {progress?.problem && <small role="alert">{progress.problem}</small>}
     </header>
+    {production ? <ProductionPanel key={project.id + '/' + (productionStep || '')} initialStep={productionStep} project={project} snapshot={snapshot} onStep={onStep} request={request} canViewReview={canViewReview}/> : <>
     <div className="studio-phases" aria-label="制作阶段">{workflowGroups.map(item => <button key={item.key} type="button" aria-pressed={item.key === group.key} onClick={() => onStep((item.items.find(candidate => !['done', 'skipped'].includes(status(candidate.key))) || item.items[0]).key)}>
       <strong>{item.label}</strong><span>{count(item.items)}/{item.items.length}</span><progress value={count(item.items)} max={item.items.length} aria-label={item.label + '完成进度'}/>
     </button>)}</div>
@@ -464,6 +475,7 @@ export default function ProjectStudio({ project, projects, stages, members, step
             }))}>并入工作稿</Button>}
           </details>
         })}
+        {step.video && <DeliveryList items={(project.workflow?.returns || []).filter(d => d.stepKey === step.key)}/>}
         {step.video
           ? <VideoLane stages={projectStages} step={step} progress={progress} stepState={status(step.key)} onToggleSkip={toggleVideoStepSkip} busySkip={busyAction === 'skip-' + step.key}/>
           : editor(step, current, draft, hasLocalDraft, blockers)}
@@ -476,5 +488,6 @@ export default function ProjectStudio({ project, projects, stages, members, step
         )}
       </article>
     </div>
+    </>}
   </section>
 }

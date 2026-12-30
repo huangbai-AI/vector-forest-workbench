@@ -155,6 +155,11 @@ function postComment(input, attachments) {
 let activeUploads = 0
 export const resumeLabel = pending => pending?.ready ? '重试同步' : '继续上传'
 
+function productionSynced(stage, message) {
+  if (!stage?.projectId) return
+  window.dispatchEvent(new CustomEvent('vf-production-sync', { detail: { projectId: stage.projectId, message } }))
+}
+
 export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
   const [busy, setBusy] = useState(false)
   const { user } = useAccount()
@@ -222,6 +227,7 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
       setPending(null)
       writeSavedUploadEntry(user.id, targetStage.id, null)
       onUploaded(result, targetStage, { id: job.descriptor.videoId, file: job.file })
+      productionSynced(targetStage, '已上传并同步项目，等待提审')
     } catch (error) {
       const savedPct = jobFromOffsetPct(retry || pendingUpload, size)
       if (targetStage?.id && savedPct > 0) {
@@ -944,6 +950,10 @@ export default function VideoReview({
     try {
       const result = await post(action, { ...input, stageId: stage.id, videoId: video.id })
       onReviewUpdated(result)
+      const message = action === 'review.submit' ? '已提审并同步项目'
+        : action === 'review.withdraw' ? '已撤回并同步项目'
+        : action === 'review.decide' ? (input.decision === 'approved' ? '审核通过，已同步项目' : '已同步退回意见和修改待办') : ''
+      if (message) productionSynced(stage, message)
     } catch (error) {
       if (error.status === 401 || error.status === 409) await refreshAuth().catch(() => {})
       throw error

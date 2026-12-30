@@ -320,3 +320,127 @@ test('站内常驻 Toast 与通知中心：多条并发不漏报、退回原因�
     assert.equal(dismissedAll.activeToastKeys.length, 0)
   })
 })
+
+function productionData() {
+  const data = makeBaseData()
+  data.projects = [data.projects[0]]
+  data.stages = data.stages.slice(0, 2)
+  data.stages[1].projectId = 'p1'
+  data.projects[0].ownerIds = ['u-huangbai']
+  data.projects[0].workflow = { steps: {}, returns: [] }
+  return data
+}
+
+test('粗剪和精剪只提醒最新上传，提审后替换提醒，通过沿用原通知并显示下一步', () => {
+  const data = productionData()
+  const [user, editor, reviewer] = data.members
+  const list = () => deriveNotifications(data, { currentUser: user, canViewStudio: true })
+  const baseline = reconcileNotificationState(emptyNotificationState(), list(), user)
+  const rough = { id: 'v1', name: '口播.mp4', createdAt: '2026-12-28T08:01:00Z', uploadedBy: editor }
+  data.stages[0].videos.push({ ...rough, id: 'old', createdAt: '2026-12-28T08:00:00Z' }, rough)
+  const uploaded = reconcileNotificationState(baseline.state, list(), user)
+  assert.deepEqual(uploaded.activeToasts.map(item => item.type), ['uploaded'])
+  assert.equal(uploaded.activeToasts[0].studioStep, 'production')
+  assert.equal(uploaded.activeToasts[0].productionStep, 'aroll')
+  assert.match(uploaded.activeToasts[0].videoName, /第 2 版/)
+  assert.equal(deriveNotifications(data, { currentUser: reviewer, canViewStudio: true }).length, 0)
+  data.stages[0].reviewerId = reviewer.id
+  assert.equal(deriveNotifications(data, { currentUser: reviewer, canViewStudio: true }).length, 1)
+  assert.equal(deriveNotifications(data, { currentUser: user, canViewStudio: false }).length, 0)
+  rough.review = { status: 'submitted', submittedAt: '2026-12-28T08:02:00Z', submittedBy: editor }
+  const submitted = reconcileNotificationState(uploaded.state, list(), user)
+  assert.deepEqual(submitted.activeToasts.map(item => item.type), ['submitted'])
+  Object.assign(rough.review, { status: 'approved', decidedAt: '2026-12-28T08:03:00Z', decidedBy: reviewer })
+  const approved = reconcileNotificationState(submitted.state, list(), user)
+  assert.deepEqual(approved.activeToasts.map(item => item.type), ['approved'])
+  assert.equal(approved.activeToasts[0].videoId, 'v1')
+  assert.equal(approved.activeToasts[0].studioStep, 'production')
+  assert.match(approved.activeToasts[0].nextNote, /精剪/)
+  assert.equal(deriveNotifications(data, { currentUser: user, canViewStudio: false })[0].nextNote, undefined)
+  const fine = { id: 'v2', name: '精剪.mp4', createdAt: '2026-12-28T08:04:00Z', uploadedBy: editor }
+  data.stages[1].videos.push(fine)
+  assert.match(list()[0].title, /精剪/)
+  fine.review = { status: 'approved', decidedAt: '2026-12-28T08:05:00Z', decidedBy: reviewer }
+  assert.match(list()[0].nextNote, /封面/)
+  data.projects[0].workflow.steps.cover = { status: 'done' }
+  assert.match(list()[0].nextNote, /发布/)
+})
+
+test('回传与步骤确认只提醒相关人员，内容不含摘要或链接，本人操作不计未读，改回草稿清除确认提醒', () => {
+  const data = productionData()
+  const [owner, editor, reviewer] = data.members
+  const list = currentUser => deriveNotifications(data, { currentUser, canViewStudio: true })
+  const initial = reconcileNotificationState(emptyNotificationState(), list(owner), owner)
+  const flow = data.projects[0].workflow
+  flow.returns.push({
+    id: 'r1', stepKey: 'outline', title: '大纲成果', summary: '私密摘要', link: 'https://example.com/private',
+    actorName: editor.name, at: '2026-12-28T08:00:00Z',
+  })
+  flow.steps.outline = { ownerId: editor.id, status: 'done', confirmedBy: editor.name, confirmedAt: '2026-12-28T08:01:00Z' }
+  assert.equal(list(reviewer).length, 0)
+  flow.steps.script = { ownerId: reviewer.id }
+  assert.deepEqual(list(reviewer).map(item => item.type), ['confirmed'])
+  assert.equal(deriveNotifications(data, { currentUser: owner, canViewStudio: false }).length, 0)
+  assert.equal(deriveNotifications(data).length, 0)
+  const notifications = list(owner)
+  assert.doesNotMatch(JSON.stringify(notifications), /私密摘要|example.com/)
+  assert.deepEqual(notifications.map(item => item.type), ['confirmed', 'returned'])
+  assert.ok(notifications.every(item => item.studioStep === 'production' && !item.videoAvailable))
+  assert.match(notifications[0].nextNote, /脚本/)
+  assert.equal(countUnreadNotifications(list(editor), [], editor), 0)
+  assert.equal(reconcileNotificationState(initial.state, list(editor), editor).activeToasts.length, 0)
+  const active = reconcileNotificationState(initial.state, notifications, owner)
+  assert.equal(active.newlyArrived.length, 2)
+  flow.steps.outline.status = 'draft'
+  const updated = reconcileNotificationState(active.state, list(owner), owner)
+  assert.deepEqual(updated.activeToasts.map(item => item.type), ['returned'])
+  assert.equal(updated.newlyArrived.length, 0)
+})
+
+test('已有账号升级时静默接收旧回传，同轮新提审正常提醒，撤回提审不重新提示上传', () => {
+  const data = productionData()
+  const [user, editor] = data.members
+  const storage = createMemoryStorage()
+  const list = () => deriveNotifications(data, { currentUser: user, canViewStudio: true })
+  const old = { ...emptyNotificationState(), initialized: true }
+  delete old.productionInitialized
+  data.projects[0].workflow.returns.push({ id: 'old', stepKey: 'script', at: '2026-12-27T08:00:00Z' })
+  const video = {
+    id: 'v', createdAt: '2026-12-27T08:05:00Z', uploadedBy: editor,
+    review: { status: 'submitted', submittedAt: '2026-12-27T08:06:00Z', submittedBy: editor },
+  }
+  data.stages[0].videos.push(video)
+  const first = reconcileNotificationState(old, list(), user)
+  assert.deepEqual(first.activeToasts.map(item => item.type), ['submitted'])
+  assert.equal(countUnreadNotifications(list(), first.state.readKeys, user), 1)
+  saveNotificationState(user.id, first.state, storage)
+  delete video.review
+  data.projects[0].workflow.returns.push({ id: 'new', stepKey: 'cover', at: '2026-12-28T08:00:00Z' })
+  const after = reconcileNotificationState(loadNotificationState(user.id, storage), list(), user)
+  assert.deepEqual(after.newlyArrived.map(item => item.key), ['returned:p1:new'])
+  assert.equal(countUnreadNotifications(list(), after.state.readKeys, user), 1)
+  const revoked = reconcileNotificationState(after.state, [], user, false)
+  const restored = reconcileNotificationState(revoked.state, list(), user, true)
+  assert.equal(restored.activeToasts.length, 0)
+})
+
+test('生产记录超过 500 条时，首次登录、轮询和刷新均不重复弹出历史动态', () => {
+  const data = productionData()
+  const [user] = data.members
+  const storage = createMemoryStorage()
+  const returns = data.projects[0].workflow.returns
+  for (let i = 0; i < 550; i++) {
+    returns.push({ id: String(i), stepKey: 'topic', at: new Date(60000 * i).toISOString() })
+  }
+  const list = () => deriveNotifications(data, { currentUser: user, canViewStudio: true })
+  const init = reconcileNotificationState(emptyNotificationState(), list(), user)
+  assert.equal(countUnreadNotifications(list(), init.state.readKeys, user), 0)
+  assert.equal(reconcileNotificationState(init.state, list(), user).changed, false)
+  saveNotificationState(user.id, init.state, storage)
+  returns.push({ id: 'fresh', stepKey: 'topic', at: '2026-12-29T08:00:00Z' })
+  const next = reconcileNotificationState(loadNotificationState(user.id, storage), list(), user)
+  assert.deepEqual(next.activeToasts.map(item => item.key), ['returned:p1:fresh'])
+  assert.equal(countUnreadNotifications(list(), next.state.readKeys, user), 1)
+  const read = markAllNotificationsRead(next.state, list())
+  assert.equal(countUnreadNotifications(list(), read.readKeys, user), 0)
+})

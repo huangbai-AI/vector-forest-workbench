@@ -1,7 +1,9 @@
-import { periodName, shortDate } from './model.js'
+import { periodName, projectOwnerIds, shortDate } from './model.js'
+import { videoVersion } from './review-list.js'
+import { latestStageVideo, linkedStepKey, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
 
 const STORAGE_PREFIX = 'workbench-notifications-v1:'
-const MAX_STORED_KEYS = 500
+const MAX_HISTORY_KEYS = 500
 
 const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -31,19 +33,130 @@ export function isSelfTriggered(item, user) {
   return false
 }
 
-/**
- * 从工作台 projects / stages / members 汇总全团队审片与协作通知（G1 全员平级可见）。
- * 覆盖：新视频提审（submitted）、退回修改（changes_requested，含原因与改稿截止时间）、审核通过（approved）。
- */
-export function deriveNotifications(data) {
+const productionSteps = workflowGroups.flatMap(group => group.items)
+
+function nextStep(project, stages, key) {
+  if (['已完成', '已取消'].includes(project.status)) return null
+  const index = productionSteps.findIndex(step => step.key === key)
+  if (index < 0) return null
+  for (const step of productionSteps.slice(index + 1)) {
+    const status = workflowStatus(project, stages, step.key)
+    if (status === 'skipped' || (key === 'fine' && step.key === 'cover' && status === 'done')) continue
+    return status === 'done' ? null : step
+  }
+  return null
+}
+
+function nextStepNote(step) {
+  if (step?.key === 'fine') return '下一步，跟进精剪与审片'
+  if (step?.key === 'cover') return '下一步，核对封面与文案'
+  if (step?.key === 'publish') return '下一步，核对发布排期与分享资料'
+  return step ? `下一步，跟进「${step.label}」` : ''
+}
+
+// 审片通知沿用全团队可见的规则。项目生产动态仅推给有协作权限的项目负责人和相关步骤执行人。
+function addProductionNotifications(items, project, stages, userId, approvals) {
+  const steps = project.workflow?.steps || {}
+  const owner = projectOwnerIds(project).includes(userId)
+  const assigned = key => Boolean(key && (steps[key]?.ownerId === userId ||
+    stages.some(stage => linkedStepKey(stage.kind) === key && stage.ownerId === userId)))
+  const base = {
+    projectId: project.id,
+    projectName: project.name || '未命名项目',
+    studioStep: 'production',
+    productionOnly: true,
+    videoAvailable: false,
+    isPending: false,
+    isToastValid: true,
+    superseded: false,
+  }
+
+  for (const key of ['aroll', 'fine']) {
+    const active = latestStageVideo(stages, key)
+    if (!active?.video?.id || active.video.archivedAt) continue
+    const { stage, video } = active
+    const involved = owner || stage.ownerId === userId || steps[key]?.ownerId === userId ||
+      (stage.reviewerId || project.reviewerId) === userId || video.uploadedBy?.id === userId
+    if (video.review?.status === 'approved') {
+      const next = nextStep(project, stages, key)
+      const approval = approvals.get(video)
+      if (approval && (involved || assigned(next?.key) || video.review.submittedBy?.id === userId)) {
+        approval.studioStep = 'production'
+        approval.productionStep = key
+        approval.nextNote = nextStepNote(next)
+      }
+    } else if (!video.review && video.createdAt && involved) {
+      items.push({
+        ...base, productionStep: key,
+        key: `uploaded:${stage.id}:${video.id}`,
+        type: 'uploaded',
+        tone: 'info',
+        title: key === 'aroll' ? '粗剪已同步到项目' : '精剪已同步到项目',
+        stageKind: stage.kind,
+        videoName: `第 ${videoVersion(stage, video)} 版 · ${video.name || '新视频'}`,
+        statusLabel: '已同步',
+        actionVerb: '上传了新版本',
+        actorId: video.uploadedBy?.id || '',
+        actorName: video.uploadedBy?.name || '',
+        timestamp: video.createdAt,
+        nextNote: '下一步，自检后提交审核',
+      })
+    }
+  }
+
+  for (const result of project.workflow?.returns || []) {
+    const key = result?.stepKey
+    if (!result?.id || !result.at || (!owner && !assigned(key))) continue
+    items.push({
+      ...base, productionStep: key,
+      key: `returned:${project.id}:${result.id}`,
+      type: 'returned',
+      tone: 'success',
+      title: '成果已同步到项目',
+      stageKind: workflowSteps[key]?.label || '项目生产',
+      videoName: result.title || '项目成果',
+      statusLabel: '已回传',
+      actionVerb: '回传了成果',
+      actorName: result.actorName || '',
+      timestamp: result.at,
+      nextNote: '请在项目中核对回传成果',
+    })
+  }
+
+  for (const [key, entry] of Object.entries(steps)) {
+    const step = workflowSteps[key]
+    if (!step || step.video || entry?.status !== 'done' || !entry.confirmedAt) continue
+    const next = nextStep(project, stages, key)
+    if (!owner && !assigned(key) && !assigned(next?.key)) continue
+    items.push({
+      ...base, productionStep: key,
+      key: `confirmed:${project.id}:${key}:${entry.confirmedAt}`,
+      type: 'confirmed',
+      tone: 'success',
+      title: '项目步骤已确认',
+      stageKind: step.label,
+      statusLabel: '已确认',
+      actionVerb: '确认了交付',
+      actorName: entry.confirmedBy || '',
+      timestamp: entry.confirmedAt,
+      nextNote: nextStepNote(next),
+    })
+  }
+}
+
+export function deriveNotifications(data, { currentUser, canViewStudio } = {}) {
   if (!data || !Array.isArray(data.stages)) return []
   const projectMap = new Map((data.projects || []).map(project => [project.id, project]))
   const memberMap = new Map((data.members || []).map(member => [member.id, member]))
   const items = []
+  const approvals = new Map()
+  const byProject = new Map()
 
   for (const stage of data.stages) {
     const project = projectMap.get(stage.projectId)
     if (!project) continue
+    if (!byProject.has(project.id)) byProject.set(project.id, [])
+    byProject.get(project.id).push(stage)
     const activeIds = new Set()
 
     for (const video of stage.videos || []) {
@@ -157,6 +270,7 @@ export function deriveNotifications(data) {
           isToastValid: true,
           superseded: false,
         })
+        approvals.set(video, items.at(-1))
 
         if (review.submittedAt) {
           items.push({
@@ -216,6 +330,12 @@ export function deriveNotifications(data) {
     }
   }
 
+  if (canViewStudio && currentUser?.id) {
+    for (const project of projectMap.values()) {
+      addProductionNotifications(items, project, byProject.get(project.id) || [], currentUser.id, approvals)
+    }
+  }
+
   return items.sort((a, b) => {
     const cmp = (b.timestamp || '').localeCompare(a.timestamp || '')
     if (cmp !== 0) return cmp
@@ -256,6 +376,7 @@ export function filterNotifications(items, tab, readKeys, currentUser) {
 export function emptyNotificationState() {
   return {
     initialized: false,
+    productionInitialized: false,
     seenKeys: [],
     readKeys: [],
     dismissedKeys: [],
@@ -263,9 +384,11 @@ export function emptyNotificationState() {
   }
 }
 
-function capList(values, limit = MAX_STORED_KEYS) {
-  const unique = [...new Set((values || []).filter(Boolean))]
-  return unique.length > limit ? unique.slice(unique.length - limit) : unique
+// 对账时才知道哪些通知已退场。保留仍在列表内的状态，避免超过 500 条后旧记录反复弹出。
+function notificationKeys(values, current) {
+  const keys = [...new Set((values || []).filter(Boolean))]
+  if (!current || keys.length <= MAX_HISTORY_KEYS) return keys
+  return keys.filter((key, index) => index >= keys.length - MAX_HISTORY_KEYS || current.has(key))
 }
 
 export function loadNotificationState(userId, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
@@ -277,10 +400,11 @@ export function loadNotificationState(userId, storage = typeof localStorage !== 
     if (!parsed || typeof parsed !== 'object') return emptyNotificationState()
     return {
       initialized: Boolean(parsed.initialized),
-      seenKeys: capList(parsed.seenKeys),
-      readKeys: capList(parsed.readKeys),
-      dismissedKeys: capList(parsed.dismissedKeys),
-      activeToastKeys: capList(parsed.activeToastKeys),
+      productionInitialized: Boolean(parsed.productionInitialized),
+      seenKeys: notificationKeys(parsed.seenKeys),
+      readKeys: notificationKeys(parsed.readKeys),
+      dismissedKeys: notificationKeys(parsed.dismissedKeys),
+      activeToastKeys: notificationKeys(parsed.activeToastKeys),
     }
   } catch {
     return emptyNotificationState()
@@ -292,10 +416,11 @@ export function saveNotificationState(userId, state, storage = typeof localStora
   try {
     storage.setItem(STORAGE_PREFIX + userId, JSON.stringify({
       initialized: Boolean(state.initialized),
-      seenKeys: capList(state.seenKeys),
-      readKeys: capList(state.readKeys),
-      dismissedKeys: capList(state.dismissedKeys),
-      activeToastKeys: capList(state.activeToastKeys),
+      productionInitialized: Boolean(state.productionInitialized),
+      seenKeys: notificationKeys(state.seenKeys),
+      readKeys: notificationKeys(state.readKeys),
+      dismissedKeys: notificationKeys(state.dismissedKeys),
+      activeToastKeys: notificationKeys(state.activeToastKeys),
     }))
   } catch {}
 }
@@ -316,22 +441,23 @@ function sameArray(a, b) {
  * - 已被审核处理、撤回、重提或删除的过时 Toast 自动从队列移除；
  * - 已手动关闭（dismissedKeys）或已读（readKeys）的提醒刷新页面绝不重复弹出。
  */
-export function reconcileNotificationState(prevState, notifications, currentUser) {
+export function reconcileNotificationState(prevState, notifications, currentUser, canViewStudio = true) {
   const prev = prevState || emptyNotificationState()
   const list = notifications || []
   const byKey = new Map(list.map(item => [item.key, item]))
 
   if (!prev.initialized) {
-    const seenKeys = capList(list.map(item => item.key))
-    const initialRead = capList([
+    const seenKeys = [...byKey.keys()]
+    const initialRead = notificationKeys([
       ...prev.readKeys,
       ...list.filter(item => !item.isPending && !item.superseded).map(item => item.key),
-    ])
+    ], byKey)
     const nextState = {
       initialized: true,
+      productionInitialized: canViewStudio,
       seenKeys,
       readKeys: initialRead,
-      dismissedKeys: capList(prev.dismissedKeys),
+      dismissedKeys: notificationKeys(prev.dismissedKeys, byKey),
       activeToastKeys: [],
     }
     return {
@@ -342,8 +468,18 @@ export function reconcileNotificationState(prevState, notifications, currentUser
     }
   }
 
-  const seenSet = new Set(prev.seenKeys)
-  const readSet = new Set(prev.readKeys)
+  // 旧版已登录账号初次收到生产数据时，只补记历史，不影响同轮新增的审片待办。
+  const baseline = []
+  for (const item of list) {
+    if (!item.productionOnly) continue
+    // 提审和上传可能在同一轮到达，撤回提审后不能把同一版本当作新上传。
+    const submittedPrefix = item.type === 'uploaded' && item.key.replace(/^uploaded:/, 'submitted:') + ':'
+    if (!prev.productionInitialized || (submittedPrefix && prev.seenKeys.some(key => key.startsWith(submittedPrefix)))) {
+      baseline.push(item.key)
+    }
+  }
+  const seenSet = new Set([...prev.seenKeys, ...baseline])
+  const readSet = new Set([...prev.readKeys, ...baseline])
   const dismissedSet = new Set(prev.dismissedKeys)
 
   // 保留仍然有效且未被关闭/已读的常驻 Toast
@@ -369,15 +505,20 @@ export function reconcileNotificationState(prevState, notifications, currentUser
     ...newlyArrived.map(item => item.key).filter(key => !activeSet.has(key)),
     ...keptActiveKeys,
   ]
-  const nextSeenKeys = capList([...seenSet])
-  const changed = !sameArray(nextActiveKeys, prev.activeToastKeys) || !sameArray(nextSeenKeys, prev.seenKeys)
+  const nextSeenKeys = notificationKeys([...seenSet], byKey)
+  const nextReadKeys = notificationKeys([...readSet], byKey)
+  const nextDismissedKeys = notificationKeys(prev.dismissedKeys, byKey)
+  const changed = prev.productionInitialized !== canViewStudio ||
+    !sameArray(nextReadKeys, prev.readKeys) || !sameArray(nextDismissedKeys, prev.dismissedKeys) ||
+    !sameArray(nextActiveKeys, prev.activeToastKeys) || !sameArray(nextSeenKeys, prev.seenKeys)
 
   const nextState = changed
     ? {
         initialized: true,
+        productionInitialized: canViewStudio,
         seenKeys: nextSeenKeys,
-        readKeys: prev.readKeys,
-        dismissedKeys: prev.dismissedKeys,
+        readKeys: nextReadKeys,
+        dismissedKeys: nextDismissedKeys,
         activeToastKeys: nextActiveKeys,
       }
     : prev
@@ -396,8 +537,8 @@ export function dismissToastNotification(prevState, key) {
   return {
     ...prev,
     initialized: true,
-    seenKeys: capList([...prev.seenKeys, key]),
-    dismissedKeys: capList([...prev.dismissedKeys, key]),
+    seenKeys: notificationKeys([...prev.seenKeys, key]),
+    dismissedKeys: notificationKeys([...prev.dismissedKeys, key]),
     activeToastKeys: prev.activeToastKeys.filter(item => item !== key),
   }
 }
@@ -410,8 +551,8 @@ export function dismissAllToastNotifications(prevState, keys) {
   return {
     ...prev,
     initialized: true,
-    seenKeys: capList([...prev.seenKeys, ...targets]),
-    dismissedKeys: capList([...prev.dismissedKeys, ...targets]),
+    seenKeys: notificationKeys([...prev.seenKeys, ...targets]),
+    dismissedKeys: notificationKeys([...prev.dismissedKeys, ...targets]),
     activeToastKeys: prev.activeToastKeys.filter(item => !removeSet.has(item)),
   }
 }
@@ -422,9 +563,9 @@ export function markNotificationRead(prevState, key) {
   return {
     ...prev,
     initialized: true,
-    seenKeys: capList([...prev.seenKeys, key]),
-    readKeys: capList([...prev.readKeys, key]),
-    dismissedKeys: capList([...prev.dismissedKeys, key]),
+    seenKeys: notificationKeys([...prev.seenKeys, key]),
+    readKeys: notificationKeys([...prev.readKeys, key]),
+    dismissedKeys: notificationKeys([...prev.dismissedKeys, key]),
     activeToastKeys: prev.activeToastKeys.filter(item => item !== key),
   }
 }
@@ -436,9 +577,9 @@ export function markAllNotificationsRead(prevState, notifications) {
   return {
     ...prev,
     initialized: true,
-    seenKeys: capList([...prev.seenKeys, ...keys]),
-    readKeys: capList([...prev.readKeys, ...keys]),
-    dismissedKeys: capList([...prev.dismissedKeys, ...keys, ...prev.activeToastKeys]),
+    seenKeys: notificationKeys([...prev.seenKeys, ...keys]),
+    readKeys: notificationKeys([...prev.readKeys, ...keys]),
+    dismissedKeys: notificationKeys([...prev.dismissedKeys, ...keys, ...prev.activeToastKeys]),
     activeToastKeys: [],
   }
 }

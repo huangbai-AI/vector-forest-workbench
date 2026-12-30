@@ -1,6 +1,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { fail, readJson, storagePrefix, writeJson } from './storage.mjs'
-import { isSuperAdmin } from './accounts.mjs'
+import { fail, readJson, storagePrefix, writeJson, writeJsonBatch } from './storage.mjs'
+import { appendProductionReturn, dispatchReturn, productionLink, productionStep, productionText } from './production-returns.mjs'
+import { findStudioProject } from './studio.mjs'
+import { deliverables, productionSkills } from './src/production-model.js'
+import { assertModuleAccess, getActiveAccountById, hasModuleAccess, isSuperAdmin } from './accounts.mjs'
 
 const ADMIN_EMAIL_TOKEN_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])+)+$/i
 
@@ -114,6 +117,7 @@ function evaluateSystemMetrics(rawMetrics) {
   }
 }
 
+const workbenchPath = storagePrefix + 'workbench.json'
 const deviceNodesPath = storagePrefix + 'ops-device-nodes.json'
 
 const CLIENT_DEVICE_OFFLINE_SECONDS = 120
@@ -417,8 +421,8 @@ export function evaluateDeviceNodesSnapshot(storeData, nowMs = Date.now()) {
       lamp,
       lastHeartbeatAt: dev.lastHeartbeatAt || null,
       secondsSinceHeartbeat: Number.isFinite(elapsedSec) ? elapsedSec : null,
-      activeDispatchId: activeDispatch?.id || null,
-      activeDispatchTitle: activeDispatch?.title || '',
+      activeDispatchId: activeDispatch?.stepKey ? null : activeDispatch?.id || null,
+      activeDispatchTitle: activeDispatch?.stepKey ? '项目任务' : activeDispatch?.title || '',
       pendingDispatchCount: pendingCount,
       systemMetrics,
       services: Array.isArray(dev.services) ? dev.services : [],
@@ -431,7 +435,8 @@ export function evaluateDeviceNodesSnapshot(storeData, nowMs = Date.now()) {
     toggleCatalog: DEVICE_TOGGLE_CATALOG,
     deviceConfigs,
     clientDevices,
-    agentDispatches: dispatches,
+    // 本机项目任务含工作稿和资料，团队运维只展示设备忙闲。
+    agentDispatches: dispatches.filter(d => !d.stepKey),
   }
 }
 
@@ -528,6 +533,7 @@ export async function clientDeviceHeartbeat(input = {}, actor, nowMs = Date.now(
       .filter(
         d =>
           d &&
+          (!d.stepKey || (d.createdById === actor.id && hasModuleAccess(actor, 'studio'))) &&
           (d.status === 'pending' || (d.status === 'running' && d.claimedByDeviceId === deviceId)) &&
           (d.targetDeviceId === deviceId || (!d.targetDeviceId && d.targetOwnerId === actor.id))
       )
@@ -640,6 +646,40 @@ export async function updateDeviceConfig(input = {}, actor, nowMs = Date.now()) 
   })
 }
 
+export async function readProductionDispatches(projectId, actor) {
+  assertModuleAccess(actor, 'studio')
+  const { data } = await readJson(deviceNodesPath, emptyDeviceStore)
+  return (data.agentDispatches || [])
+    .filter(d => d?.stepKey && d.projectId === projectId && d.createdById === actor.id)
+    .map(({ id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt }) =>
+      ({ id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt }))
+}
+
+async function bindProductionDispatch(input, actor, rawPrompt) {
+  // 旧派单允许单独携带项目标签，不读写该项目。
+  if (input.stepKey === undefined) {
+    const projectId = cleanId(input.projectId, 64, '')
+    return projectId ? { projectId, projectName: sanitizeOpsText(input.projectName, 100) } : {}
+  }
+  assertModuleAccess(actor, 'studio')
+  const step = productionStep(input.stepKey)
+  if (!input.projectId || !input.targetDeviceId) fail('请选择项目和自己的工作电脑')
+  const { data } = await readJson(workbenchPath, () => ({ projects: [] }))
+  const project = findStudioProject(data, input.projectId)
+  const skill = productionSkills[step.key]
+  const projectName = sanitizeOpsText(project.name, 100)
+  const prompt = [
+    `项目：${projectName}（${project.id}）`,
+    `节点：${step.label}（${step.key}）`,
+    ...(skill ? [`请使用技能：${skill}`] : []),
+    `交付内容：${deliverables[step.key]}`,
+    `任务要求：\n${rawPrompt}`,
+    '只交付本节点的成果供人工确认。不要覆盖原稿、代为确认、审核、发布或转派任务。',
+    '完成后使用本目录的 submit_result.mjs，通过 --summary 写清具体成果，有可分享的网页链接时用 --file 附上。不要附带本机路径或凭证。未完成时用 --status failed 说明原因。',
+  ].join('\n')
+  return { projectId: project.id, projectName, stepKey: step.key, prompt }
+}
+
 export async function createAgentDispatch(input = {}, actor, nowMs = Date.now()) {
   if (!actor || !actor.id) fail('请先登录账号', 401)
   if (!input || typeof input !== 'object') fail('缺少任务派单内容')
@@ -656,8 +696,8 @@ export async function createAgentDispatch(input = {}, actor, nowMs = Date.now())
   const preferredAgent = ['auto', 'codex', 'antigravity', 'claude'].includes(input.preferredAgent)
     ? input.preferredAgent
     : 'auto'
-  const projectId = cleanId(input.projectId, 64, '')
-  const projectName = sanitizeOpsText(input.projectName || '', 100)
+  const binding = await bindProductionDispatch(input, actor, rawPrompt)
+  if (binding.stepKey && (!targetDeviceId || targetDeviceId !== input.targetDeviceId)) fail('请选择自己的工作电脑')
   const nowIso = new Date(nowMs).toISOString()
 
   return queueDeviceStoreWrite(async () => {
@@ -672,6 +712,7 @@ export async function createAgentDispatch(input = {}, actor, nowMs = Date.now())
     if (targetDeviceId) {
       const dev = data.clientDevices[targetDeviceId]
       if (!dev) fail('找不到所选的目标工作电脑，请确认对方已打开过向量森林客户端', 404)
+      if (binding.stepKey && dev.ownerId !== actor.id) fail('项目任务只能派给自己的工作电脑', 403)
       const devScope = dev.role === 'duty' ? 'duty' : 'personal'
       const devToggles = resolveEffectiveToggles(data, dev.linkedDutyWorkerId || targetDeviceId, devScope)
       if (!devToggles.taskReceiver) {
@@ -692,7 +733,7 @@ export async function createAgentDispatch(input = {}, actor, nowMs = Date.now())
       title,
       prompt: rawPrompt,
       preferredAgent,
-      ...(projectId ? { projectId, projectName } : {}),
+      ...binding,
       targetDeviceId: targetDeviceId || '',
       targetDeviceName: targetDeviceName || '',
       targetOwnerId: targetOwnerId || '',
@@ -745,6 +786,10 @@ export async function claimAgentDispatch(input = {}, actor, nowMs = Date.now()) 
       fail(`该任务当前状态为 ${found.status}，无法重复接单`, 409)
     }
 
+    if (found.stepKey) {
+      assertModuleAccess(actor, 'studio')
+      if (found.createdById !== actor.id) fail('只能接收自己的项目任务', 403)
+    }
     const dev = deviceId ? data.clientDevices?.[deviceId] : null
     if (found.targetDeviceId && (!deviceId || found.targetDeviceId !== deviceId)) {
       fail('该任务已指定其他电脑执行', 403)
@@ -799,6 +844,10 @@ export async function cancelOrRejectAgentDispatch(input = {}, actor, nowMs = Dat
       fail('该任务已结束，无需取消', 409)
     }
 
+    if (found.stepKey) {
+      assertModuleAccess(actor, 'studio')
+      if (found.createdById !== actor.id) fail('只能取消自己的项目任务', 403)
+    }
     const devOwnerId = found.targetDeviceId ? data.clientDevices?.[found.targetDeviceId]?.ownerId : ''
     const isTarget = found.targetOwnerId === actor.id || devOwnerId === actor.id
     const isCreator = found.createdById === actor.id
@@ -844,12 +893,10 @@ export async function reportAgentDispatchResult(input = {}, { actor = null, disp
     const found = data.agentDispatches.find(d => d && d.id === dispatchId)
     if (!found) fail('找不到该派单记录', 404)
 
-    let authorizedByToken = false
     if (tokenCandidate) {
       if (!found.claimTokenHash || !verifyTokenHash(tokenCandidate, found.claimTokenHash)) {
         fail('任务回传凭证无效或已过期', 401)
       }
-      authorizedByToken = true
     } else {
       if (!actor || !actor.id) fail('任务回传凭证无效或已过期', 401)
       const devOwnerId = (found.claimedByDeviceId && data.clientDevices?.[found.claimedByDeviceId]?.ownerId) ||
@@ -864,16 +911,22 @@ export async function reportAgentDispatchResult(input = {}, { actor = null, disp
       fail('该派单已完结，不能重复提交结果', 409)
     }
 
+    if (found.stepKey) {
+      const owner = tokenCandidate ? await getActiveAccountById(found.createdById) : actor
+      assertModuleAccess(owner, 'studio')
+      if (owner.id !== found.createdById) fail('只能回传自己的项目任务', 403)
+    }
     found.updatedAt = nowIso
     if (input.progress !== undefined) {
       found.progress = sanitizeOpsText(input.progress, 220)
     }
     if (input.summary !== undefined || input.resultSummary !== undefined) {
-      found.resultSummary = sanitizeOpsText(input.summary ?? input.resultSummary ?? '', 800)
+      const summary = input.summary ?? input.resultSummary ?? ''
+      found.resultSummary = found.stepKey ? productionText(summary, 8000) : sanitizeOpsText(summary, 800)
     }
     if (Array.isArray(input.outputFiles)) {
       found.outputFiles = input.outputFiles
-        .map(f => sanitizeOpsText(String(f || ''), 160))
+        .map(f => found.stepKey ? productionLink(f) : sanitizeOpsText(String(f || ''), 160))
         .filter(Boolean)
         .slice(0, 16)
     }
@@ -890,7 +943,22 @@ export async function reportAgentDispatchResult(input = {}, { actor = null, disp
     }
 
     data.revision = (Number(data.revision) || 0) + 1
-    await writeJson(deviceNodesPath, data, etag)
+    if (found.stepKey && found.status === 'succeeded') {
+      // 回传和派单在同一笔数据库事务里保存，写入冲突时保留接单凭证供重试。
+      const workspace = await readJson(workbenchPath, () => ({ projects: [] }), true)
+      const project = findStudioProject(workspace.data, found.projectId)
+      const previousCount = project.workflow?.returns?.length || 0
+      appendProductionReturn(project, dispatchReturn(found))
+      const updates = []
+      if (project.workflow.returns.length !== previousCount) {
+        workspace.data.revision++
+        updates.push({ path: workbenchPath, data: workspace.data, etag: workspace.etag })
+      }
+      updates.push({ path: deviceNodesPath, data, etag })
+      await writeJsonBatch(updates)
+    } else {
+      await writeJson(deviceNodesPath, data, etag)
+    }
 
     return {
       ok: true,

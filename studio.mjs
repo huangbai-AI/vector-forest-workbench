@@ -48,6 +48,7 @@ export function toggleStudioStepSkip(data, project, input) {
   if (skip) {
     entry.status = 'skipped'
     delete entry.confirmedAt
+    delete entry.confirmedBy
   } else {
     const hasContent = Boolean(entry.text || entry.link || entry.files?.length || entry.links?.length || entry.topicRefs?.length)
     entry.status = hasContent ? 'draft' : 'todo'
@@ -147,10 +148,12 @@ export function saveStudioStep(data, project, input, checkedLink, progress, auth
     if (!hasContent) fail('请填写交付内容或链接后再确认')
     entry.status = 'done'
     entry.confirmedAt = now
+    entry.confirmedBy = author || ''
     entry.upstreamAckAt = now
   } else if (contentChanged || !existing.status || existing.status === 'skipped') {
     entry.status = hasContent ? 'draft' : 'todo'
     delete entry.confirmedAt
+    delete entry.confirmedBy
   }
   entry.updatedAt = now
   steps[input.key] = entry
@@ -195,7 +198,7 @@ export function saveStudioCover(project, artifacts, draftOnly = false, author) {
   }
   if (coverImageUrl && coverImageUrl !== previousArtifacts.coverImageUrl) {
     const previous = workflow.steps.cover || {}
-    const { confirmedAt, ...draft } = previous
+    const { confirmedAt, confirmedBy, ...draft } = previous
     workflow.steps.cover = { ...draft, status: 'draft', updatedAt: workflow.artifacts.savedAt }
   }
 }

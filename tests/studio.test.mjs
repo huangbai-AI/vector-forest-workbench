@@ -8,9 +8,9 @@ import { documentPart, writingRows } from '../src/studio-writing.js'
 
 const dir = await mkdtemp(join(tmpdir(),'studio-'))
 Object.assign(process.env, { WORKBENCH_DATA:dir, VERCEL:'0', FEISHU_APP_ID:'test', FEISHU_APP_SECRET:'test' })
-const { saveStudioStep } = await import('../studio.mjs')
+const { saveStudioStep, saveStudioCover } = await import('../studio.mjs')
 const { writePrompt, writingXml, syncWriting, scriptFromDocument } = await import('../studio-writing.mjs')
-const { writeJson } = await import('../storage.mjs')
+const { writeJson, readJson } = await import('../storage.mjs')
 const { planForChange, runPlan, readPlans } = await import('../project-plans.mjs')
 const { checkedFiles } = await import('../studio-files.mjs')
 const { topicSearch } = await import('../studio-topics.mjs')
@@ -126,4 +126,24 @@ test('飞书没有写权限时保留工作稿，不能返回已同步',async t=>
     Response.json({code:0,data:{document:{content:'<p>原文</p>',revision_id:42}}}))
   await assert.rejects(syncWriting(project,{key:'outline',projectLink:docUrl,updatedAt:'now'}),{status:403})
   assert.equal(project.workflow.steps.outline.text,sample)
+})
+
+test('步骤确认人随项目保存，修改、跳过或更换封面后清除，不影响回传记录', async () => {
+  const project = { id: 'p', workflow: { steps: {}, returns: [{ id: 'r1' }] } }
+  const data = { stages: [], members: [] }
+  const confirm = key => saveStudioStep(data, project, { key, text: '工作稿', confirm: true, confirmedBy: '伪造' }, () => '', null, '小王')
+  confirm('demo')
+  await writeJson('studio-confirm.json', project)
+  const saved = (await readJson('studio-confirm.json')).data
+  assert.equal(saved.workflow.steps.demo.confirmedBy, '小王')
+  assert.equal(saved.workflow.returns[0].id, 'r1')
+  saveStudioStep(data, project, { key: 'demo', text: '第二版' }, () => '')
+  assert.equal(project.workflow.steps.demo.confirmedBy, undefined)
+  confirm('demo')
+  saveStudioStep(data, project, { key: 'demo', skip: true }, () => '')
+  assert.equal(project.workflow.steps.demo.confirmedBy, undefined)
+  project.workflow.steps.script = { status: 'done' }
+  confirm('cover')
+  saveStudioCover(project, { coverImageUrl: '/api/workbench?coverImage=b8b53921-0ce9-4aa2-beb2-c731708a2690.png' })
+  assert.equal(project.workflow.steps.cover.confirmedBy, undefined)
 })
