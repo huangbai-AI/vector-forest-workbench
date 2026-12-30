@@ -33,6 +33,7 @@ import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
 import { parseAnalyticsBuffer } from './src/analytics-import.js'
+import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
@@ -763,6 +764,10 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'feedback')
         return await sendFeedbackFile(response, query.get('feedbackFile'), request.method)
       }
+      if (query.has('hotboard')) {
+        assertModuleAccess(actor, 'hotboard')
+        return json(response, 200, await hotBoard.read(query.get('week'), hasModuleAccess(actor, 'topics')))
+      }
       if (query.has('trafficTags')) {
         assertAnyModuleAccess(actor, ['topics', 'monitor'])
         return json(response, 200, await trafficTags.read())
@@ -1075,6 +1080,16 @@ export async function api(request, response) {
       activityTarget = result.item?.title || ''
       return await success(result)
     }
+    if (query.has('hotboardImport')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'hotboard')
+      assertSuperAdmin(actor, '仅超级管理员可导入榜单')
+      const payload = await bodyJson(request, 2 * 1024 * 1024)
+      const result = await hotBoard.importSheet(payload?.text)
+      activityAction = '导入热点榜单'
+      activityTarget = result.count + ' 条记录'
+      return await success(result)
+    }
     if (query.has('analyticsImport') || query.has('analyticsPush')) {
       const pushKey = process.env.WORKBENCH_ANALYTICS_KEY?.trim() || process.env.WORKBENCH_IMPORT_KEY?.trim()
       const authorizedByKey = query.has('analyticsPush') && Boolean(pushKey) && equal(request.headers['x-workbench-analytics-key'], pushKey)
@@ -1226,6 +1241,8 @@ export async function api(request, response) {
       }
       if (body.action === 'topics.importWeeklyHot') {
         const result = await importWeeklyHot(payload)
+        // 保留采集批次里尚未过参考库条件的记录，热榜写入失败不影响原任务的回执。
+        await hotBoard.capture(payload.items).catch(error => console.warn('热榜同步关键词结果失败', error.message))
         activityTarget = `新增 ${result.added} 条 · 去重 ${result.duplicates} 条`
         return await success(result)
       }
@@ -2619,6 +2636,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     void runMediaCleanup()
     void scheduleBackup()
     void trafficTags.schedule()
+    hotBoard.schedule()
     void loadData().then(({ data }) => recoverPendingPlaybacks(data, persistPlaybackResult)).catch(() => {})
     setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
 

@@ -11,13 +11,14 @@ import { coldResource, preloadPage, preparePage, resourceKeyForPage, scheduleIdl
 import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, UserRound, Users, WandSparkles, X } from 'lucide-react'
+import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
 import { CoverWorkspace } from './Creation.jsx'
+import HotBoardWorkspace from './HotBoardWorkspace.jsx'
 import TopicLibrary from './TopicLibrary.jsx'
 import TrafficTagsDialog from './TrafficTagsDialog.jsx'
 import ReviewWorkspace from './ReviewWorkspace.jsx'
@@ -66,6 +67,7 @@ const pages = [
   ['timeline', '排期甘特图', GitBranch, '一条时间条看总排期，菱形标出已安排的阶段。'],
   ['review', '审片中台', Clapperboard, '在线逐帧批注视频版本、核对修改清单与审核状态。'],
   ['topics', '选题中台', BookOpen, '查看团队收集的选题灵感与对标参考视频。'],
+  ['hotboard', '热点榜单', TrendingUp, '按周查看 AI 相关创作、作者涨粉与热门话题。'],
   ['cover', '封面与文案', WandSparkles, '用脚本生成封面和文案，或上传底图快速排版。'],
   ['skills', 'Skill 库', Blocks, '查找、上传和更新团队共享 Skill。'],
   ['analytics', '数据看板', BarChart3, '查看各平台的整体表现、账号增长和作品数据。'],
@@ -90,6 +92,7 @@ const mobilePrimaryTabs = [
 ]
 const mobileSecondaryLabels = {
   timeline: '甘特图',
+  hotboard: '热榜',
   cover: '封面',
   skills: 'Skill',
   analytics: '看板',
@@ -1110,6 +1113,11 @@ function App() {
           {visibleModuleSet.has('topics') && (
             <WorkspacePage active={page === 'topics'}>
               <TopicLibrary onPanel={setTopicPanel} projects={data.projects} members={data.members} refreshAuth={refresh} onWorkspaceUpdated={updateData}/>
+            </WorkspacePage>
+          )}
+          {user && visibleModuleSet.has('hotboard') && (
+            <WorkspacePage active={page === 'hotboard'}>
+              <HotBoardWorkspace key={user.id} request={request} refreshAuth={refresh}/>
             </WorkspacePage>
           )}
           {visibleModuleSet.has('cover') && (

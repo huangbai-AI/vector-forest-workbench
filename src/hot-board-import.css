@@ -1,0 +1,47 @@
+.vf-modal.hot-import {
+  width: min(760px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+}
+.hot-import > p { font-size: 13px; margin-top: -6px; }
+.vf-modal.hot-import:has(.hot-import-preview) { width: min(1160px, calc(100vw - 24px)); }
+.hot-import-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 0 -5px;
+  padding: 4px 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hot-import-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hot-import-tools span { margin-left: auto; color: var(--muted-foreground); font-size: 12px; }
+.hot-import-help { font-size: 13px; line-height: 1.65; color: var(--subtle-foreground); }
+.hot-import-help summary { cursor: pointer; width: fit-content; color: var(--vf-info); margin-top: 4px; }
+.hot-import-help details p { margin-top: 6px; }
+.hot-import textarea.vf-input { font-variant-numeric: tabular-nums; max-height: 28dvh; }
+.hot-import-preview > p { font-size: 13px; font-weight: 550; color: var(--vf-success); margin-bottom: 8px; }
+.hot-import-preview > p > span { display: inline-block; margin-left: 10px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.hot-import-table {
+  overflow: auto;
+  border-radius: var(--vf-radius, 7px);
+  border: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+.hot-import-table table { width: 100%; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hot-import-table :is(th,td) { padding: 8px 10px; text-align: right; }
+.hot-import-table :is(th,td):first-child { text-align: left; }
+.hot-import-table th { font-weight: 550; background: var(--muted); color: var(--muted-foreground); }
+.hot-import-table td { border-top: 1px solid var(--border); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.hot-import-table :is(strong,span) { display: block; overflow: hidden; text-overflow: ellipsis; }
+.hot-import-table strong { font-weight: 550; font-size: 13px; }
+.hot-import-table span { color: var(--muted-foreground); }
+.hot-import .vf-modal-actions .form-error { flex-basis: 100%; }
+@media (max-width: 560px) {
+  .vf-modal.hot-import { padding: 16px 14px; }
+  .hot-import-tools span { margin-left: 0; }
+  .hot-import textarea.vf-input { font-size: 16px; }
+  .hot-import-table td { max-width: 150px; }
+}

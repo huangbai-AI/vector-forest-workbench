@@ -408,7 +408,7 @@ export function importFavorites(input, actor) {
   return collectFavorites(input.items, actor, { skipThemeFilter: Boolean(input.skipThemeFilter) })
 }
 
-function parseWeeklyLikes(raw) {
+export function parseWeeklyLikes(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
     return { likes: Math.floor(raw), likesLabel: '' }
   }
@@ -445,7 +445,7 @@ function isIsoCalendarDate(value) {
   return hasValidLeadingCalendarDate(value)
 }
 
-function parseWeeklyPublished(rawPublishedAt, rawPublishedLabel) {
+export function parseWeeklyPublished(rawPublishedAt, rawPublishedLabel) {
   const explicitLabel = cleanText(rawPublishedLabel, 48)
   if (typeof rawPublishedAt === 'number' && Number.isFinite(rawPublishedAt) && rawPublishedAt > 0) {
     const ms = rawPublishedAt > 1e12 ? rawPublishedAt : rawPublishedAt * 1000
@@ -496,7 +496,7 @@ function inferPlatformFromUrlHost(rawUrl) {
   return ''
 }
 
-function resolveWeeklyHotUrl(row, platform) {
+export function resolveWeeklyHotUrl(row, platform) {
   const rawUrl = typeof row?.url === 'string' ? row.url.trim() : ''
   if (rawUrl) {
     const extracted = extractVideoShare(rawUrl)
