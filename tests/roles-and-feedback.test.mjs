@@ -13,7 +13,7 @@ const runExec = promisify(execFile)
 // 1x1 PNG Base64 测试截图
 const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-test('身份与模块权限隔离（黄白超管、运维监控仅超管可见、自定义身份动态生效）与问题反馈全流程', async t => {
+test('身份与模块权限隔离（运维按身份授权、团队管理仅超管可用、自定义身份动态生效）与问题反馈全流程', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vf-roles-feedback-'))
   const prevData = process.env.WORKBENCH_DATA
   const prevTeam = process.env.WORKBENCH_TEAM_ACCOUNTS
@@ -155,6 +155,12 @@ test('身份与模块权限隔离（黄白超管、运维监控仅超管可见�
   })
   assert.equal((await req('/api/workbench?opsMonitor=1', { cookie: memberSign.cookie })).status, 200)
   assert.equal((await req('/api/workbench?roleConfig=1', { cookie: memberSign.cookie })).status, 403)
+  assert.equal((await req('/api/workbench?teamAccess=1', { cookie: memberSign.cookie })).status, 403)
+  assert.equal((await req('/api/workbench', {
+    method: 'POST', cookie: memberSign.cookie,
+    body: { action: 'account.createInvite', input: {} },
+  })).status, 403)
+  assert.ok((await req('/api/workbench?activity=1&mine=0', { cookie: memberSign.cookie })).data.items.every(row => row.accountId === memberSign.data.user.id))
   await req('/api/workbench', {
     method: 'POST',
     cookie: adminSign.cookie,
@@ -522,11 +528,35 @@ await (async () => {
     outBtn.click();
     await until(() => document.querySelector('.account-welcome'), 'signed out welcome');
   };
+  const checkAccountPermissions = async admin => {
+    document.querySelector('.account-trigger').click();
+    const profile = await until(() => document.querySelector('.account-profile'), 'profile');
+    const buttons = [...profile.querySelectorAll('button')];
+    const team = buttons.find(b => b.textContent.includes('团队成员与邀请'));
+    if (Boolean(team) !== admin) throw new Error('团队管理入口与身份不符');
+    if (admin) {
+      team.click();
+      await until(() => document.querySelector('.account-member-row'), 'team roster');
+      const toolbar = document.querySelector('.account-activity-toolbar');
+      if (!toolbar.textContent.includes('生成邀请码')) throw new Error('缺少生成邀请码入口');
+      toolbar.querySelector('button').click();
+      await until(() => document.querySelector('.account-profile'), 'profile after team');
+    }
+    const activity = [...document.querySelectorAll('.account-profile button')].find(b => b.textContent.includes('操作记录'));
+    activity.click();
+    await until(() => document.querySelector('.account-activity-list article'), 'activity entries');
+    const toolbar = document.querySelector('.account-activity-toolbar');
+    if (toolbar.textContent.includes('全部成员') !== admin) throw new Error('全队记录入口与身份不符');
+    if (!admin && document.querySelector('.account-activity-list').textContent.includes('huangbai@vf-ui.test')) throw new Error('成员可见他人操作记录');
+    document.querySelector('.account-dialog .dialog-close').click();
+    await until(() => !document.querySelector('.account-dialog'), 'close account');
+  };
 
   // 1. 黄白登录，校验侧边栏含运维监控和问题反馈
   await loginThroughDialog('huangbai@vf-ui.test', 'super-pass-2026');
   await until(() => document.querySelector('a.navitem[href="#monitor"]'), 'admin sees monitor nav');
   const adminNavs = [...document.querySelectorAll('.sidebar a.navitem')].map(a => a.getAttribute('aria-label'));
+  await checkAccountPermissions(true);
 
   // 2. 点击进入运维监控，校验单层紧凑「成员身份」卡片（不含冗余文案），打开「角色权限」弹窗将「团队成员」取消勾选「数据看板」并保存
   document.querySelector('a.navitem[href="#monitor"]').click();
@@ -627,6 +657,7 @@ await (async () => {
   await loginThroughDialog('yiling@vf-ui.test', 'member-pass-2026');
   await until(() => document.querySelector('.sidebar a.navitem[href="#feedback"]'), 'member sees feedback nav');
   const memberNavs = [...document.querySelectorAll('.sidebar a.navitem')].map(a => a.getAttribute('aria-label'));
+  await checkAccountPermissions(false);
 
   // 4. 奕伶强行访问 #monitor -> 必须自动重定向离开且绝不渲染运维监控组件
   location.hash = '#monitor';

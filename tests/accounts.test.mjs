@@ -1,3 +1,4 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
 import './team-fixture.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 
 test('个人登录、操作归属与服务端权限', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'workbench-accounts-'))
+  process.env.VF_OPS_ADMIN_EMAILS = 'member1@example.org'
   process.env.WORKBENCH_DATA = directory
   const { api, runMediaCleanup } = await import('../server.mjs')
   const { writeJson } = await import('../storage.mjs')
@@ -85,6 +87,11 @@ test('个人登录、操作归属与服务端权限', async t => {
     assert.equal(entry.author,user.name)
     assert.equal(entry.accountId,user.id)
     assert.equal(entry.username,user.username)
+    for (const viewer of [cookie, secondCookie]) {
+      const shared = (await get('?topics=1',viewer)).data.items[0].recommendations[0]
+      assert.equal(shared.author,user.name)
+      assert.equal(shared.username,undefined)
+    }
   })
   await t.test('项目与排期操作记录姓名与账号，日志不保存密码', async () => {
     const before=(await get('',cookie)).data
@@ -96,7 +103,9 @@ test('个人登录、操作归属与服务端权限', async t => {
     assert.equal(edit.status,200)
     const records=(await get('?activity=1',cookie)).data.items
     assert.ok(records.some(item=>item.action==='project.save'&&item.accountId===user.id&&item.name==='成员甲'&&item.username==='creator@example.com'))
-    assert.ok(records.some(item=>item.action==='stage.save'&&item.accountId===secondUser.id))
+    assert.ok(records.every(item=>item.accountId===user.id))
+    assert.ok((await get('?activity=1',secondCookie)).data.items.some(item=>item.action==='stage.save'&&item.accountId===secondUser.id))
+    assert.deepEqual(edit.data.members.find(item=>item.id===user.id),{id:user.id,name:user.name})
     const saved=kvReadRaw('activity.json', directory).payload
     assert.ok(!saved.includes(credentials.password))
     assert.ok(!saved.includes('passwordHash'))
@@ -117,20 +126,26 @@ test('个人登录、操作归属与服务端权限', async t => {
     assert.equal(updated.data.items[0].author,user.name)
     assert.equal(updated.data.items[0].updatedBy.id,secondUser.id)
     assert.equal(updated.data.items[0].resolved,true)
-    const records=(await get('?activity=1',cookie)).data.items
+    assert.equal(updated.data.items[0].username,undefined)
+    const records=(await get('?activity=1',secondCookie)).data.items
     assert.ok(records.some(item=>item.action==='comments.resolved'&&item.accountId===secondUser.id))
   })
-  await t.test('提审人强制使用当前账号，团队登录成员无需口令即可直接终审并留档', async () => {
+  await t.test('提审人强制使用当前账号，普通同事不能代表作者提审、撤回或终审', async () => {
     delete process.env.WORKBENCH_REVIEW_CODE
+    const target = {stageId:stage.id, videoId:video.id}
+    assert.equal((await post('review.self',{...target,round:1,note:'代填'},secondCookie)).status,403)
+    assert.equal((await post('review.submit',target,cookie)).status,422)
+    await selfReview(post,stage.id,video.id,cookie)
     const result=await post('review.submit',{stageId:stage.id,videoId:video.id,submitter:'伪造提审人'},cookie)
     assert.equal(result.status,200)
     let review=result.data.stages.find(item=>item.id===stage.id).videos[0].review
     assert.equal(review.submitter,user.name)
     assert.equal(review.submittedBy.id,user.id)
-    const decided=await post('review.decide',{stageId:stage.id,videoId:video.id,decision:'approved'},secondCookie)
-    assert.equal(decided.status,200)
-    review=decided.data.stages.find(item=>item.id===stage.id).videos[0].review
-    assert.equal(review.decidedBy.id,secondUser.id)
+    assert.equal((await post('review.withdraw',target,secondCookie)).status,403)
+    assert.equal((await post('review.final',target,secondCookie)).status,403)
+    await sendFinal(post,stage.id,video.id,cookie)
+    assert.equal((await post('review.decide',{...target,decision:'approved'},secondCookie)).status,403)
+    assert.equal((await post('review.decide',{...target,decision:'approved'},teamCookie)).status,200)
   })
   await t.test('只有创建人可删除新项目，变更负责人不转移权限，项目与节点一同归档', async () => {
     const before = (await get('', cookie)).data
@@ -145,6 +160,7 @@ test('个人登录、操作归属与服务端权限', async t => {
     }
     assert.equal((await post('project.delete', input, cookie, {body:{ ...body, revision:before.revision }})).status, 409)
     assert.equal((await post('project.delete', {name:'另一个项目'}, cookie, {body})).status, 409)
+    const persisted = JSON.parse(kvReadRaw('workbench.json', directory).payload)
     const removed = await post('project.delete', input, cookie, {body})
     assert.equal(removed.status, 200)
     assert.equal(removed.data.revision, body.revision + 1)
@@ -156,7 +172,7 @@ test('个人登录、操作归属与服务端权限', async t => {
     const archive = saved.deletedProjects[0]
     assert.equal(archive.deletedById, user.id)
     assert.equal(archive.project.id, project.id)
-    assert.deepEqual(archive.stages, before.stages)
+    assert.deepEqual(archive.stages, persisted.stages)
     const due = Date.parse(archive.stages.find(item => item.id === stage.id).videos[0].cleanupAt)
     assert.equal((await runMediaCleanup(due - 1)).reviewCleaned, 0)
     assert.equal((await runMediaCleanup(due)).reviewCleaned, 1)

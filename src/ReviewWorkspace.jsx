@@ -10,7 +10,7 @@ import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKi
 import { fineKinds, roughKind, workflowStatus } from './studio-model.js'
 import {
   formatCleanupCountdown, formatStorageBytes, reviewDate,
-  reviewSelection, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
+  reviewSelection, reviewStatusLabel, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
 } from './review-list.js'
 import { matchReviewUploadTarget } from './review-match.js'
 
@@ -47,7 +47,8 @@ export default function ReviewWorkspace({
   const latest = teamVideos[0]
   const pendingReviews = useMemo(() =>
     teamVideos.filter(row => row.video.review?.status === 'submitted')
-      .sort((a, b) => (b.video.review.submittedAt || '').localeCompare(a.video.review.submittedAt || '')),
+      .sort((a, b) => (b.video.review.finalSubmittedAt || b.video.review.submittedAt || '')
+        .localeCompare(a.video.review.finalSubmittedAt || a.video.review.submittedAt || '')),
     [teamVideos]
   )
 
@@ -60,8 +61,6 @@ export default function ReviewWorkspace({
   const isViewingArchived = Boolean(archivedVideo && !video)
 
   const owners = projectOwnerIds(project).map(id => members.find(item => item.id === id)).filter(Boolean)
-  const designatedReviewerId = stage?.reviewerId || project?.reviewerId || ''
-  const designatedReviewer = members.find(item => item.id === designatedReviewerId)?.name || ''
 
   // C4：轻量读取服务器审片视频占用与磁盘剩余可用空间
   useEffect(() => {
@@ -410,7 +409,7 @@ export default function ReviewWorkspace({
           return <button key={v.id} disabled={uploading} type="button" className={'review-pending-chip' + (active ? ' is-active' : '')}
             onClick={() => selectVideo(v.id, s)}>
             <strong>{p.name}</strong>
-            <span>{stageDisplayLabel(s)} V{ver} · {v.name} · {v.review?.submitter || '待审'}</span>
+            <span>{reviewStatusLabel(v)} · {stageDisplayLabel(s)} V{ver} · {v.name}{v.review?.submitter && ` · ${v.review.submitter}`}</span>
           </button>
         })}
       </div>
@@ -432,7 +431,6 @@ export default function ReviewWorkspace({
         video={viewingVideo}
         members={members}
         reworkOwner={members.find(item => item.id === (viewingVideo.review || viewingVideo.reviewHistory)?.rework?.ownerId)?.name}
-        designatedReviewer={designatedReviewer}
         previousReturn={previousReturn}
         pendingRoughWarning={pendingRoughWarning}
         onJumpRough={roughStageToJump ? () => selectVideo(roughStageToJump.videos?.at(-1)?.id || '', roughStageToJump) : undefined}
@@ -512,7 +510,7 @@ export default function ReviewWorkspace({
               <button type="button" className="review-version-select" disabled={uploading} aria-pressed={item.id === viewingVideo?.id} onClick={() => selectVideo(item.id)}>
                 <span>V{ver}</span>
                 <strong>{item.name}</strong>
-                <ReviewBadge review={item.review} openCommentCount={item.openCommentCount}/>
+                <ReviewBadge review={item.review} selfReviews={item.selfReviews} openCommentCount={item.openCommentCount}/>
                 {cleanupText && <small className="review-version-meta">{cleanupText}</small>}
                 {item.id === viewingVideo?.id && <Check size={15}/>}
               </button>

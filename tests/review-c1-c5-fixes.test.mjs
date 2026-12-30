@@ -1,3 +1,5 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
+process.env.VF_OPS_ADMIN_EMAILS = 'zhou@vf.local'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -94,6 +96,7 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
 
     const u1 = await uploadClip(fineStage.id, longName, Buffer.alloc(4096, 1))
     // V1 提交审核（同时验证 C3：未传过粗剪视频时允许直接提审精剪！）
+    await selfReview(post, fineStage.id, u1.videoId, cookieA)
     const sub1 = await post('review.submit', {
       stageId: fineStage.id, videoId: u1.videoId, requireChecks: true, selfChecks: reviewChecks.fine.map(([k]) => k),
     }, cookieA)
@@ -102,6 +105,8 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
     // V1 待审期间上传 V2 -> V1 自动变为 superseded，禁止再对 V1 下矛盾结论
     const u2 = await uploadClip(fineStage.id, 'fine-cut-2.mp4', Buffer.alloc(4096, 2))
     const stageAfterV2 = u2.workspace.stages.find(s => s.id === fineStage.id)
+    assert.deepEqual(stageAfterV2.videos[1].selfReviews, stageAfterV2.videos[0].selfReviews)
+    assert.equal(stageAfterV2.videos[1].review, undefined)
     assert.deepEqual(stageAfterV2.videos.map(v => v.version), [1, 2])
     assert.equal(stageAfterV2.videos[0].review.status, 'superseded')
 
@@ -198,18 +203,9 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
     await post('review.submit', {
       stageId: st.id, videoId: v4.id, requireChecks: true, selfChecks: reviewChecks.fine.map(([k]) => k),
     }, cookieA)
-    const pastReturn = await post('review.decide', {
-      stageId: st.id, videoId: v4.id, decision: 'changes_requested', reason: '测试过期截止日', dueDate: '2020-01-01', duePeriod: 'am',
-    }, cookieB)
-    assert.equal(pastReturn.status, 422)
-
-    // 存在未解决批注时，前端二次确认后后端允许弹性通过审核
-    const approved = await post('review.decide', {
-      stageId: st.id, videoId: v4.id, decision: 'approved', reason: '整体节奏很好，剩余细节发布前微调',
-      requireChecks: true, reviewerChecks: reviewChecks.fineDecision.map(([k]) => k),
-    }, cookieB)
-    assert.equal(approved.status, 200)
-
+    const blocked = await post('review.final', { stageId: st.id, videoId: v4.id }, cookieA)
+    assert.equal(blocked.status, 422)
+    assert.match(blocked.data.error, /待改批注/)
     // 把两条批注标为已修改，确保满足到期清理条件
     let latestNotes = (await get(`?comments=1&stage=${st.id}&video=${v4.id}`, cookieA)).data
     for (const item of latestNotes.items) {
@@ -219,6 +215,19 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
       assert.equal(r.status, 200)
       latestNotes = r.data
     }
+
+    await sendFinal(post, st.id, v4.id, cookieA)
+    const pastReturn = await post('review.decide', {
+      stageId: st.id, videoId: v4.id, decision: 'changes_requested', reason: '测试过期截止日', dueDate: '2020-01-01', duePeriod: 'am',
+    }, cookieB)
+    assert.equal(pastReturn.status, 422)
+
+    // 处理完待改批注后，超级管理员可终审通过
+    const approved = await post('review.decide', {
+      stageId: st.id, videoId: v4.id, decision: 'approved', reason: '整体节奏很好，剩余细节发布前微调',
+      requireChecks: true, reviewerChecks: reviewChecks.fineDecision.map(([k]) => k),
+    }, cookieB)
+    assert.equal(approved.status, 200)
 
     // 在清理前先验证安卓免 Cookie 单次令牌下载 CSV 可正常导出
     const csvTok = await post('review.issueCsvToken', { stageId: st.id, videoId: v4.id }, cookieA)
@@ -238,6 +247,8 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
     assert.ok(cleaned.reviewCleaned >= 1)
     await assert.rejects(() => stat(rawFile), { code: 'ENOENT' })
     assert.equal((await readJson(commentFile)).exists, false)
+    const archived = (await get('', cookieA)).data.stages.find(s => s.id === st.id).archivedVideos.find(v => v.id === v4.id)
+    assert.deepEqual(archived.selfReviews.map(r => r.note), ['核对片头字幕', '本轮检查无修改'])
 
     const afterCleanNotes = await get(`?comments=1&stage=${st.id}&video=${v4.id}`, cookieA)
     assert.equal(afterCleanNotes.status, 200)
@@ -311,6 +322,7 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
 
     try {
       feishuCalls.length = 0
+      await selfReview(post, fineStage.id, u5.videoId, cookieA)
       await post('review.submit', { stageId: fineStage.id, videoId: u5.videoId }, cookieA)
       await post('review.sync', { stageId: fineStage.id, videoId: u5.videoId }, cookieA)
       const submitCard = feishuCalls.find(c => c.url.includes('/im/v1/messages'))
@@ -319,14 +331,17 @@ test('C1～C5 全量核验：版本号永久递增、新版替代旧待审、过
 
       // 退回 u5 创建飞书任务，再上传 u6 审核通过 -> 自动 PATCH 关闭 task_guid_1
       feishuCalls.length = 0
+      await sendFinal(post, fineStage.id, u5.videoId, cookieA)
       await post('review.decide', { stageId: fineStage.id, videoId: u5.videoId, decision: 'changes_requested', reason: '测飞书任务闭环' }, cookieB)
       await post('review.sync', { stageId: fineStage.id, videoId: u5.videoId }, cookieB)
       assert.ok(feishuCalls.some(c => c.url.includes('/task/v2/tasks')))
 
       const u6 = await uploadClip(fineStage.id, 'fine-cut-6.mp4', Buffer.alloc(2048, 6))
+      await selfReview(post, fineStage.id, u6.videoId, cookieA)
       await post('review.submit', { stageId: fineStage.id, videoId: u6.videoId }, cookieA)
       await post('review.sync', { stageId: fineStage.id, videoId: u6.videoId }, cookieA)
       feishuCalls.length = 0
+      await sendFinal(post, fineStage.id, u6.videoId, cookieA)
       await post('review.decide', { stageId: fineStage.id, videoId: u6.videoId, decision: 'approved' }, cookieB)
       await post('review.sync', { stageId: fineStage.id, videoId: u6.videoId }, cookieB)
       const patchCall = feishuCalls.find(c => c.method === 'PATCH' && c.url.includes('/task/v2/tasks/task_guid_1'))

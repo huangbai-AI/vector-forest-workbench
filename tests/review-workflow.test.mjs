@@ -25,8 +25,18 @@ function fixture() {
   const next = { id: 'next', projectId: project.id, kind: '视频修改', videos: [video('v2', 100)] }
   const data = { projects: [project], members: [{ id: 'editor' }], stages: [first, next] }
   function act(stage, action, input = {}, offset = 0) {
-    updateReview(data, 'review.' + action, { stageId: stage.id, videoId: stage.videos.at(-1).id, ...input },
-      value => value || '', new Date(start + offset))
+    const latest = stage.videos.at(-1)
+    const apply = (name, fields, actor = { id: 'editor', name: '作者' }) =>
+      updateReview(data, 'review.' + name, { stageId: stage.id, videoId: latest.id, ...fields },
+        value => value || '', new Date(start + offset), actor)
+    if (action === 'submit' && !latest.selfReviews) {
+      for (const round of [1, 2]) apply('self', { round, note: '本轮检查无修改' })
+    }
+    if (action === 'decide') {
+      apply('final')
+      return apply(action, input, { id: 'admin', name: '黄白', isSuperAdmin: true })
+    }
+    return apply(action, input)
   }
   return { project, first, next, data, act }
 }

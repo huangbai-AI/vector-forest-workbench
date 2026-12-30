@@ -1240,8 +1240,8 @@ tbody tr:hover { background: var(--sidebar); }
   }
 }
 
-/* 手机与平板竖屏（<=860px）：开放顶栏 AI 助手按钮，分组功能抽屉，修复待审弹窗覆盖 */
-@media (max-width: 860px) {
+/* 手机横竖屏与窄窗口使用底栏和功能抽屉。 */
+@media (max-width: 860px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   html, body {
     overscroll-behavior-y: none;
     background: var(--canvas);
@@ -1284,11 +1284,6 @@ tbody tr:hover { background: var(--sidebar); }
   }
   .breadcrumbs h1 { font-size: 17px; font-weight: 670; letter-spacing: -0.02em; }
   .topbar-actions { gap: 6px; flex-shrink: 0; }
-  .topbar-agent-btn {
-    padding-inline: 8px !important;
-    height: 32px !important;
-  }
-  .topbar-agent-btn span { display: none; }
   .topbar-new-btn { border-radius: 999px; height: 32px !important; padding-inline: 11px !important; font-size: 12.5px; }
   .mobile-account-pill,
   .mobile-notify-pill {
@@ -1508,7 +1503,6 @@ tbody tr:hover { background: var(--sidebar); }
 
   .mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
     left: 0;
     right: 0;

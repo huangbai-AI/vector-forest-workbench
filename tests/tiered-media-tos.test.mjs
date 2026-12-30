@@ -1,3 +1,5 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
+process.env.VF_OPS_ADMIN_EMAILS = 'zhou@vf.sh'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
@@ -213,10 +215,12 @@ test('Step 3：审片视频直传 + 内网免流量转码删临时文件 + 过�
       stageId: fineStage.id, videoId: videoRec.id, operation: 'status', id: noteId, resolved: true, revision: addedNote.data.revision,
     }, cookieA)
 
+    await selfReview(post, fineStage.id, videoRec.id, cookieA)
     const sub = await post('review.submit', {
       stageId: fineStage.id, videoId: videoRec.id, requireChecks: true, selfChecks: reviewChecks.fine.map(([k]) => k),
     }, cookieA)
     assert.equal(sub.status, 200)
+    await sendFinal(post, fineStage.id, videoRec.id, cookieA)
     const dec = await post('review.decide', {
       stageId: fineStage.id, videoId: videoRec.id, decision: 'approved',
     }, cookieB)

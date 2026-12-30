@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isSuperAdmin } from './accounts.mjs'
 import { cloud, fail, readJson, storagePrefix, writeJson } from './storage.mjs'
 
 const path = storagePrefix + 'activity.json'
@@ -23,7 +24,8 @@ const labels = {
   'topics.add': '收集选题', 'topics.update': '更新选题', 'topics.favorite': '收藏选题',
   'topics.comment': '评论选题', 'topics.delete': '删除选题', 'topics.enrich': '解析参考视频',
   'video.begin': '开始上传视频', 'video.upload': '上传视频文件', 'video.commit': '保存视频版本', 'video.delete': '删除视频版本',
-  'review.submit': '提交审核', 'review.decide': '完成审核', 'review.sync': '同步审核结果', 'review.withdraw': '撤回审核',
+  'review.self': '完成一轮自审', 'review.submit': '提交全员审片', 'review.final': '提交终审',
+  'review.decide': '完成终审', 'review.sync': '同步审核结果', 'review.withdraw': '撤回审核',
   'content.read': '读取项目文档', 'content.assist': 'AI 辅助起草', 'content.package': 'AI 生成标题与文案',
   'cover.generate': '生成封面与文案', 'cover.finalize': '选定最终封面', 'cover.adaptHorizontal': '延展横版封面',
   'comments.add': '提交修改意见', 'comments.edit': '编辑修改意见', 'comments.delete': '删除修改意见',
@@ -67,6 +69,15 @@ export async function readActivity(query, actor) {
   const offset = Number(query.get('offset') || 0)
   if (!Number.isSafeInteger(offset) || offset < 0) fail('记录页码无效')
   const { data } = await readJson(path, empty)
-  const items = data.items.filter(item => query.get('mine') !== '1' || item.accountId === actor.id).reverse()
-  return { items: items.slice(offset, offset + 50), total: items.length, nextOffset: offset + 50 < items.length ? offset + 50 : null }
+  const admin = isSuperAdmin(actor)
+  const mine = !admin || query.get('mine') === '1'
+  const records = data.items.filter(item => !mine || item.accountId === actor.id).reverse()
+  const items = records.slice(offset, offset + 50)
+  if (!admin) {
+    // 旧版开放团队管理时记录的操作对象可能包含他人邮箱、邀请码或身份。
+    for (const item of items) {
+      if (['account.revokeInvite', 'account.setAccess', 'account.assignRole'].includes(item.action)) item.target = ''
+    }
+  }
+  return { items, total: records.length, nextOffset: offset + 50 < records.length ? offset + 50 : null }
 }

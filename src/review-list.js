@@ -15,13 +15,17 @@ export function stageDisplayLabel(stage) {
 }
 
 export const reviewStatusLabels = {
-  submitted: '待审核',
+  submitted: '全员审',
   approved: '已通过',
   changes_requested: '已退回',
   superseded: '已被新版替代',
 }
 
 export function reviewStatusLabel(video) {
+  if (video?.review?.status === 'submitted' && video.review.phase === 'final') return '待黄白终审'
+  if (!video?.review && video?.selfReviews?.length) {
+    return video.selfReviews.length >= 2 ? '待提交全员审' : '自审 1/2'
+  }
   return reviewStatusLabels[video?.review?.status] || '未提审'
 }
 

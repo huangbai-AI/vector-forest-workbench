@@ -14,6 +14,7 @@ import { maxVideosPerStage, projectOwnerIds, videoLimit, videoReplacementPrompt,
 import { runVideoUpload } from './review-transfer.js'
 import { formatStorageBytes, reviewDate, stageDisplayLabel, videoVersion } from './review-list.js'
 import ReviewWorkflow, { ReviewBadge } from './ReviewWorkflow.jsx'
+import { reviewAuthorId } from './review-roles.js'
 import './video-review.css'
 import { ReviewAttachmentPicker, ReviewAttachments } from './ReviewAttachments.jsx'
 import { reviewAttachmentError, reviewAttachmentType, reviewCommentText } from './review-attachments.js'
@@ -349,7 +350,7 @@ export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploa
       const ver = videoVersion(stage, item, videos.length - 1 - index)
       return <div className="uploaded-video" key={item.id}>
         <Clapperboard size={16}/><span title={item.name}>第 {ver} 版 · {item.name}</span>
-        <ReviewBadge review={item.review} openCommentCount={item.openCommentCount}/>
+        <ReviewBadge review={item.review} selfReviews={item.selfReviews} openCommentCount={item.openCommentCount}/>
         <OriginalDownload stage={stage} video={item}/>
         <Button size="sm" variant="outline" type="button" asChild><a href={videoReviewLink(stage.id, item.id)}>打开审片</a></Button>
       </div>
@@ -364,7 +365,6 @@ export default function VideoReview({
   localFile: propLocalFile = null,
   members = [],
   reworkOwner,
-  designatedReviewer = '',
   previousReturn = null,
   pendingRoughWarning = '',
   onJumpRough,
@@ -453,7 +453,6 @@ export default function VideoReview({
   const [proposalTimeDrafts, setProposalTimeDrafts] = useState({})
 
   const [filter, setFilter] = useState('all')
-  const author = user.name
 
   const [editing, setEditing] = useState(null)
   const [editText, setEditText] = useState('')
@@ -946,6 +945,7 @@ export default function VideoReview({
       onReviewUpdated(result)
     } catch (error) {
       if (error.status === 401 || error.status === 409) await refreshAuth().catch(() => {})
+      if (action === 'review.final') await refreshComments()
       throw error
     }
   }
@@ -1565,18 +1565,20 @@ export default function VideoReview({
     </div>
 
     <ReviewWorkflow
+      key={user.id}
       video={video}
+      user={user}
+      authorId={reviewAuthorId(video, stage, project)}
       kind={stage.kind}
       latest={!archivedOnly && stage.videos?.at(-1)?.id === video.id}
       reworkOwner={reworkOwner}
-      designatedReviewer={designatedReviewer}
       members={members}
       defaultReworkOwnerId={defaultReworkOwnerId}
-      openCommentCount={openItems.length}
+      openCommentCount={comments ? openItems.length : video.openCommentCount}
+      commentsPending={!comments || busy}
       previousReturn={previousReturn}
       pendingRoughWarning={pendingRoughWarning}
       onJumpRough={onJumpRough}
-      initialSubmitter={author}
       onAction={updateReview}
       onRefresh={refreshAuth}
       readOnlyArchived={archivedOnly}

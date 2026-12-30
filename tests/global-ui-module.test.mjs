@@ -57,7 +57,7 @@ test('全局UI模块：管理员权限边界、角色保留、资料修改、AI�
   let adminCookie, reviewerCookie, memberCookie
   let adminUser, reviewerUser, memberUser
 
-  await t.test('1. 团队平级共享（G1）：成员登录后平级可见团队信息、邀请码与作废过期码，保留防自锁保护', async () => {
+  await t.test('1. 仅超级管理员可管理团队、查看全部操作记录，普通成员保留协作姓名与本人记录', async () => {
     const rAdmin = await post('account.signIn', { email: 'admin@vf.test', password: 'admin-pass-2026' })
     const rRev = await post('account.signIn', { email: 'reviewer@vf.test', password: 'review-pass-2026' })
     const rMem = await post('account.signIn', { email: 'member@vf.test', password: 'member-pass-2026' })
@@ -75,18 +75,35 @@ test('全局UI模块：管理员权限边界、角色保留、资料修改、AI�
     assert.equal((await get('?account=1', adminCookie)).data.user.role, 'admin')
     assert.equal((await get('?account=1', reviewerCookie)).data.user.role, 'reviewer')
 
-    // 团队平级：所有在职登录成员均可查看团队名单并生成/作废邀请码，但不能误撤销自己
-    const memTeamView = await get('?teamAccess=1', memberCookie)
-    assert.equal(memTeamView.status, 200)
-    assert.equal(memTeamView.data.canManage, true)
-    assert.ok(memTeamView.data.users.some(u => u.username === 'admin@vf.test'))
-    assert.equal((await post('account.setAccess', { accountId: memberUser.id, disabled: true }, memberCookie)).status, 400)
-
-    // 生成邀请码、过滤已过期邀请码并支持作废
-    const inv1 = await post('account.createInvite', {}, memberCookie)
+    assert.equal((await get('?teamAccess=1')).status, 401)
+    assert.equal((await post('account.setAccess', { accountId: adminUser.id, disabled: true }, adminCookie)).status, 400)
+    const inv1 = await post('account.createInvite', {}, adminCookie)
     const inv2 = await post('account.createInvite', {}, adminCookie)
     assert.equal(inv1.status, 200)
     assert.equal(inv2.status, 200)
+    for (const { user, cookie } of [{ user: memberUser, cookie: memberCookie }, { user: reviewerUser, cookie: reviewerCookie }]) {
+      const team = await get('?teamAccess=1', cookie)
+      assert.equal(team.status, 403)
+      assert.ok(!team.data.users && !team.data.invites)
+      assert.equal((await get('?roleConfig=1', cookie)).status, 403)
+      assert.equal((await post('account.createInvite', {}, cookie)).status, 403)
+      assert.equal((await post('account.revokeInvite', { inviteId: inv2.data.invite.id }, cookie)).status, 403)
+      assert.equal((await post('account.setAccess', { accountId: adminUser.id, disabled: true }, cookie)).status, 403)
+      assert.equal((await post('account.setAccess', { accountId: user.id, role: 'admin' }, cookie)).status, 403)
+      assert.equal((await post('account.assignRole', { accountId: user.id, roleId: 'admin' }, cookie)).status, 403)
+      const home = (await get('', cookie)).data
+      assert.equal(home.currentAccount.username, user.username)
+      assert.deepEqual(home.members.find(m => m.id === adminUser.id), { id: adminUser.id, name: adminUser.name })
+      for (const query of ['?activity=1', '?activity=1&mine=0', '?activity=1&mine=1']) {
+        const log = (await get(query, cookie)).data
+        assert.deepEqual(log.items.map(i => i.accountId), [user.id])
+        assert.equal(log.total, 1)
+        assert.equal(log.nextOffset, null)
+      }
+    }
+    const teamLog = (await get('?activity=1', adminCookie)).data
+    assert.ok(teamLog.items.some(i => i.accountId === reviewerUser.id))
+    assert.ok((await get('?activity=1&mine=1', adminCookie)).data.items.every(i => i.accountId === adminUser.id))
 
     // 手动将 inv1 改为已过期，验证列表不再返回过期邀请码
     const accLoaded = await readJson('accounts.json', () => ({ users: [], sessions: [] }), true)
@@ -95,6 +112,7 @@ test('全局UI模块：管理员权限边界、角色保留、资料修改、AI�
 
     const adminTeamView = await get('?teamAccess=1', adminCookie)
     assert.equal(adminTeamView.data.canManage, true)
+    assert.ok(adminTeamView.data.users.some(u => u.username === memberUser.username))
     assert.deepEqual(adminTeamView.data.invites.map(i => i.id), [inv2.data.invite.id])
 
     // 作废 inv2 后无法用于注册
@@ -111,11 +129,18 @@ test('全局UI模块：管理员权限边界、角色保留、资料修改、AI�
     assert.equal(disableRes.status, 200)
     const wbDisabled = (await get('', adminCookie)).data
     assert.equal(wbDisabled.members.find(m => m.id === memberUser.id)?.disabled, true)
+    assert.equal((await get('', memberCookie)).status, 401)
+    assert.deepEqual((await get('', reviewerCookie)).data.members.find(m => m.id === memberUser.id),
+      { id: memberUser.id, name: memberUser.name, disabled: true })
 
     const enableRes = await post('account.setAccess', { accountId: memberUser.id, disabled: false }, adminCookie)
     assert.equal(enableRes.status, 200)
     const wbEnabled = (await get('', adminCookie)).data
     assert.equal(wbEnabled.members.find(m => m.id === memberUser.id)?.disabled, undefined)
+    assert.equal((await get('', memberCookie)).status, 401)
+    const newSession = await post('account.signIn', { email: 'member@vf.test', password: 'member-pass-2026' })
+    assert.equal(newSession.status, 200)
+    memberCookie = newSession.cookie
   })
 
   await t.test('2. 个人账号支持修改姓名（同步团队成员表）与修改密码', async () => {

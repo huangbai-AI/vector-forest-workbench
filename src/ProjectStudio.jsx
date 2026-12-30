@@ -60,7 +60,7 @@ function VideoLane({ stages, step, progress, stepState, onToggleSkip, busySkip }
     {active?.video.archivedAt ? <div className="studio-video-card">
       <Clapperboard size={20}/><span><strong>{active.video.name}</strong><small>{active.stage.kind} · 视频已自动清理，审核结果已保留</small></span><ReviewBadge review={active.video.review}/>
     </div> : active && <a className="studio-video-card" href={videoReviewLink(active.stage.id, active.video.id)}>
-      <Clapperboard size={20}/><span><strong>{active.video.name}</strong><small>{active.stage.kind} · 当前最新版本{active.video.uploadedBy?.name && ' · ' + active.video.uploadedBy.name}</small></span><ReviewBadge review={active.video.review}/><ArrowUpRight size={15}/>
+      <Clapperboard size={20}/><span><strong>{active.video.name}</strong><small>{active.stage.kind} · 当前最新版本{active.video.uploadedBy?.name && ' · ' + active.video.uploadedBy.name}</small></span><ReviewBadge review={active.video.review} selfReviews={active.video.selfReviews}/><ArrowUpRight size={15}/>
     </a>}
     {rounds >= 3 && <p className="studio-notice">已退回 {rounds} 轮。请先汇总剩余意见，再确定返修与最终验收安排。</p>}
     {comments && comments.id === active?.video.id && <small>共 {comments.total} 条批注 · {comments.open} 条待处理 · {comments.total - comments.open} 条已解决</small>}

@@ -164,7 +164,7 @@ test('团队下拉按真实审核状态标记并附带待改批注数，不再�
   const rows = teamReviewVideos(projects, stages)
   const labels = Object.fromEntries(rows.map(row => [row.video.id, reviewVideoLabel(row, 'a')]))
   assert.match(labels.first, /【未提审】日落\.mp4 · 待改 2 条 · 林青 · 可灵4\.5（当前项目） · 视频初稿 V1/)
-  assert.match(labels.next, /【待审核】日落二版\.mp4 · 可灵4\.5（当前项目） · 视频初稿 V2/)
+  assert.match(labels.next, /【全员审】日落二版\.mp4 · 可灵4\.5（当前项目） · 视频初稿 V2/)
   assert.match(labels.done, /【已通过】日落终版\.mp4 · 有批注 · 可灵4\.5（当前项目） · 视频初稿 V3/)
   assert.match(labels.last, /【已退回】日落\.mp4 · 陈晓 · 城市乐章 · 视频修改（客户二轮修改） V1/)
   assert.doesNotMatch(labels.last, /当前项目/)
