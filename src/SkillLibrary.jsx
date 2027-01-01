@@ -7,7 +7,7 @@ import { watchRefresh } from './background-refresh.js'
 import { DropdownMenu } from 'radix-ui'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
-  ArrowDownToLine, ArrowUpFromLine, Bell, Check, Copy, Download, ExternalLink, Eye,
+  AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Bell, Check, Copy, Download, ExternalLink, Eye,
   FolderUp, GitBranch, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X,
 } from 'lucide-react'
 import {
@@ -21,7 +21,10 @@ import {
   isMobileClient, markLocalSkillSynced, packLocalSkillAsBlob, refreshLocalSkills,
   setSkillLibraryVisible, subscribeLocalSkills, syncSkillToLocal,
 } from './local-skills-bridge.js'
-import { skillFileAction } from './skill-save.js'
+import {
+  checkGithubRepoMismatch, defaultGithubRepoUrl, nextUploadGithubDraftOnFileChange,
+  resolveOverwriteSubmitDraft, skillFileAction,
+} from './skill-save.js'
 import './skills.css'
 
 const MAX_PACKAGE_BYTES = 80 * 1024 * 1024
@@ -265,6 +268,7 @@ export default function SkillLibrary({ refreshAuth }) {
   const [dragging, setDragging] = useState(false)
   const [nameInput, setNameInput] = useState('')
   const [categoryInput, setCategoryInput] = useState('general')
+  const [categoryTouched, setCategoryTouched] = useState(false)
   const [descInput, setDescInput] = useState('')
   const [githubInput, setGithubInput] = useState('')
   const [githubTouched, setGithubTouched] = useState(false)
@@ -273,6 +277,12 @@ export default function SkillLibrary({ refreshAuth }) {
   const [submitting, setSubmitting] = useState(false)
   const [submitStatus, setSubmitStatus] = useState('')
   const [formError, setFormError] = useState('')
+
+  const [pushConfirmModal, setPushConfirmModal] = useState(null)
+  const [githubDiffModal, setGithubDiffModal] = useState(null)
+  const [selectedDiffIds, setSelectedDiffIds] = useState({})
+  const [applyingDiffIds, setApplyingDiffIds] = useState({})
+  const [applyingBatchDiffs, setApplyingBatchDiffs] = useState(false)
 
   const [tokenModalOpen, setTokenModalOpen] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
@@ -473,18 +483,12 @@ export default function SkillLibrary({ refreshAuth }) {
   }
 
   function defaultGithubRepoUrlForUpload(detectedSlug = '', detectedName = '', ownerOverride = '') {
-    const cleanSlug = String(detectedSlug || '').trim()
-    const cleanName = String(detectedName || '').trim().toLowerCase()
-    if (cleanSlug || cleanName) {
-      const existingMatch = items.find(s =>
-        (cleanSlug && (s.slug || '').toLowerCase() === cleanSlug.toLowerCase()) ||
-        (cleanName && (s.name || '').trim().toLowerCase() === cleanName)
-      )
-      if (existingMatch?.githubUrl) return existingMatch.githubUrl
-    }
-    if (!cleanSlug) return ''
-    const owner = ownerOverride || meta?.githubAuth?.owner || 'huangbai-AI'
-    return `https://github.com/${owner}/${cleanSlug}`
+    return defaultGithubRepoUrl({
+      detectedSlug,
+      detectedName,
+      items,
+      owner: ownerOverride || meta?.githubAuth?.owner || 'huangbai-AI',
+    })
   }
 
   function openCreateModal() {
@@ -498,6 +502,7 @@ export default function SkillLibrary({ refreshAuth }) {
     setNeedsGithubToken(false)
     setNameInput('')
     setCategoryInput(filter !== 'all' ? filter : 'general')
+    setCategoryTouched(false)
     setDescInput('')
     setGithubInput('')
     setGithubTouched(false)
@@ -518,6 +523,7 @@ export default function SkillLibrary({ refreshAuth }) {
     setNeedsGithubToken(false)
     setNameInput(skill.name || '')
     setCategoryInput(skill.category || 'general')
+    setCategoryTouched(false)
     setDescInput(skill.description || '')
     setGithubInput(skill.githubUrl || '')
     setGithubTouched(false)
@@ -613,6 +619,19 @@ export default function SkillLibrary({ refreshAuth }) {
     if (staged?.packageToken) discardServerStage(staged.packageToken)
     setStaged(null)
     setConflictSkill(null)
+    setMissingGithubRepo(false)
+    setNeedsGithubToken(false)
+    const nextDraft = nextUploadGithubDraftOnFileChange({
+      modalKind: modal?.kind || 'create',
+      skill: modal?.skill || null,
+      nextStage: null,
+      items,
+      owner: meta?.githubAuth?.owner || 'huangbai-AI',
+      prevGithubUrl: githubInput,
+      prevGithubTouched: githubTouched,
+    })
+    setGithubInput(nextDraft.githubUrl)
+    setGithubTouched(nextDraft.githubTouched)
   }
 
   async function uploadBlobAsStage(uploadBlob, uploadName, sessionSeq, extraFiltered = 0, extraMeta = {}) {
@@ -642,13 +661,17 @@ export default function SkillLibrary({ refreshAuth }) {
       label: uploadName,
     })
     if (modal?.kind === 'create') {
-      if (json.detectedCategory && filter === 'all') {
+      if (!categoryTouched && json.detectedCategory && filter === 'all') {
         setCategoryInput(json.detectedCategory)
       }
-      if (!githubTouched && !githubInput.trim() && json.detectedSlug) {
-        const autoUrl = defaultGithubRepoUrlForUpload(json.detectedSlug, json.detectedName)
-        if (autoUrl) setGithubInput(autoUrl)
-      }
+      const nextDraft = nextUploadGithubDraftOnFileChange({
+        modalKind: 'create',
+        nextStage: json,
+        items,
+        owner: meta?.githubAuth?.owner || 'huangbai-AI',
+      })
+      setGithubInput(nextDraft.githubUrl)
+      setGithubTouched(nextDraft.githubTouched)
     }
   }
 
@@ -658,7 +681,20 @@ export default function SkillLibrary({ refreshAuth }) {
       setStaged(null)
     }
     setConflictSkill(null)
+    setMissingGithubRepo(false)
+    setNeedsGithubToken(false)
     setFormError('')
+    const clearedDraft = nextUploadGithubDraftOnFileChange({
+      modalKind: modal?.kind || 'create',
+      skill: modal?.skill || null,
+      nextStage: null,
+      items,
+      owner: meta?.githubAuth?.owner || 'huangbai-AI',
+      prevGithubUrl: githubInput,
+      prevGithubTouched: githubTouched,
+    })
+    setGithubInput(clearedDraft.githubUrl)
+    setGithubTouched(clearedDraft.githubTouched)
 
     if (!fileEntries.length) {
       setUploadingPkg(false)
@@ -678,7 +714,15 @@ export default function SkillLibrary({ refreshAuth }) {
       let uploadName = ''
       let filteredSensitive = 0
 
-      if (fileEntries.length === 1 && /\.(zip|skill|md)$/i.test(fileEntries[0].file.name) && !fileEntries[0].file.webkitRelativePath) {
+      const firstEntryPath = String(fileEntries[0].path || fileEntries[0].file.webkitRelativePath || '')
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '')
+      if (
+        fileEntries.length === 1 &&
+        /\.(zip|skill|md)$/i.test(fileEntries[0].file.name) &&
+        !fileEntries[0].file.webkitRelativePath &&
+        !firstEntryPath.includes('/')
+      ) {
         uploadBlob = fileEntries[0].file
         uploadName = fileEntries[0].file.name
       } else {
@@ -746,7 +790,12 @@ export default function SkillLibrary({ refreshAuth }) {
   const selectedPackage = sourceMode === 'upload' ? staged : null
   const fileAction = skillFileAction({ mode: sourceMode, skill: modal?.skill, staged, githubUrl: githubInput, createRepo: autoCreateRepo })
 
-  async function submitSkillForm({ forceOverwriteId = '', createGithubRepo = false, overrideGithubUrl = '' } = {}) {
+  async function submitSkillForm({
+    forceOverwriteId = '',
+    createGithubRepo = false,
+    overrideGithubUrl = '',
+    confirmedPush = false,
+  } = {}) {
     if (!modal || submitting || uploadingPkg) return
     const sessionSeq = modalSessionRef.current
     submitCancelRef.current = false
@@ -769,10 +818,18 @@ export default function SkillLibrary({ refreshAuth }) {
       return
     }
 
-    // 新建时遇到重名改为覆盖，保留原仓库关联，解除关联只在编辑已有技能时执行。
-    const nextGithub = (forceOverwriteId && (!githubTouched || !currentGithubText) && targetSkill?.githubUrl)
-      ? targetSkill.githubUrl.trim()
-      : currentGithubText
+    // 决策 5.3：重名直接更新绝不偷偷篡改本次表单选择（仅存工作台绝不恢复旧仓库推送；新仓库地址按本次输入执行；未改分类保留原分类）
+    const overwriteDraft = forceOverwriteId
+      ? resolveOverwriteSubmitDraft({
+          githubInput: currentGithubText,
+          categoryInput,
+          categoryTouched,
+          targetSkill,
+        })
+      : null
+    const nextGithub = overwriteDraft ? overwriteDraft.githubUrl : currentGithubText
+    const submitCategory = overwriteDraft ? overwriteDraft.category : categoryInput
+
     const action = skillFileAction({
       mode: sourceMode, skill: targetSkill, staged, githubUrl: nextGithub, createRepo: createGithubRepo || autoCreateRepo,
     })
@@ -781,6 +838,9 @@ export default function SkillLibrary({ refreshAuth }) {
       return
     }
     const willPushGithub = Boolean(action.input.pushToGithub || (action.input.packageToken && action.input.githubUrl))
+    const isGithubImportRepoSwitch = Boolean(
+      forceOverwriteId && useGithub && nextGithub && overwriteDraft?.previousGithubUrl && overwriteDraft.repoChanged
+    )
     if (detailsOnly) {
       if (!nameInput.trim()) {
         setFormError('请填写技能名称')
@@ -795,6 +855,58 @@ export default function SkillLibrary({ refreshAuth }) {
         setFormError('尚未修改资料')
         return
       }
+    }
+
+    // 决策 5.4：凡是将推送到 GitHub（或重名换绑仓库覆盖）的提交，在正式发出写入请求前弹出自定义 Dialog 二次核对
+    if ((willPushGithub || isGithubImportRepoSwitch) && !confirmedPush) {
+      const effectiveTargetName = (forceOverwriteId && !nameInput.trim() ? targetSkill?.name : nameInput.trim())
+        || selectedPackage?.detectedName
+        || targetSkill?.name
+        || '未命名 Skill'
+      const isSingleFilePatch = Boolean(isUpdate && selectedPackage?.singleFileUpload)
+      const previousGithubUrl = (isUpdate && targetSkill?.githubUrl && targetSkill.githubUrl.trim() !== nextGithub)
+        ? targetSkill.githubUrl.trim()
+        : ''
+      const packageLabel = useGithub
+        ? `GitHub 导入源（${nextGithub}）`
+        : selectedPackage
+          ? (selectedPackage.label || selectedPackage.detectedName || '本地文件')
+          : `工作台已存安装包（${targetSkill?.slug || targetSkill?.name || '当前技能'}）`
+      const fileCountText = useGithub
+        ? '拉取远端仓库最新完整文件'
+        : isSingleFilePatch
+          ? '单个 SKILL.md 文件（保留包内与仓库其余原有脚本及资源）'
+          : selectedPackage?.fileCount
+            ? `共 ${selectedPackage.fileCount} 个文件`
+            : targetSkill?.fileCount
+              ? `共 ${targetSkill.fileCount} 个文件`
+              : ''
+      const mismatch = useGithub
+        ? { mismatch: false, packageName: '', repoTarget: '' }
+        : checkGithubRepoMismatch({ staged: selectedPackage, targetSkill, githubUrl: nextGithub })
+
+      setPushConfirmModal({
+        title: useGithub ? '确认更换仓库并同步覆盖' : '确认上传并推送到 GitHub',
+        confirmLabel: useGithub ? '确认同步覆盖' : '确认上传并推送',
+        packageLabel,
+        fileCountText,
+        targetSkillName: effectiveTargetName,
+        githubUrl: nextGithub,
+        previousGithubUrl,
+        mismatch,
+        isSingleFilePatch,
+        isGithubPullOverwrite: useGithub,
+        onConfirm: () => {
+          setPushConfirmModal(null)
+          void submitSkillForm({
+            forceOverwriteId,
+            createGithubRepo,
+            overrideGithubUrl,
+            confirmedPush: true,
+          })
+        },
+      })
+      return
     }
 
     const startedAt = Date.now()
@@ -847,7 +959,7 @@ export default function SkillLibrary({ refreshAuth }) {
         ...(forceOverwriteId ? { overwriteExisting: true } : {}),
         ...action.input,
         name: effectiveSubmitName,
-        category: categoryInput,
+        category: submitCategory,
         description: trimmedDesc,
         keepDescription,
         clientAiDescription,
@@ -992,8 +1104,34 @@ export default function SkillLibrary({ refreshAuth }) {
     }
   }
 
-  async function handlePushLocalToCloud(skill) {
+  async function handlePushLocalToCloud(skill, { confirmedPush = false } = {}) {
     if (!skill?.slug || !skill?.id || uploadingSlugs[skill.slug] || syncingSlugs[skill.slug]) return
+    if (skill.githubUrl && !confirmedPush) {
+      const localEntry = localSnap.skills?.[skill.slug]
+      const mismatch = checkGithubRepoMismatch({
+        staged: { detectedSlug: skill.slug, label: `${skill.slug}.zip` },
+        targetSkill: skill,
+        githubUrl: skill.githubUrl,
+      })
+      setPushConfirmModal({
+        title: '确认上传本机目录并推送到 GitHub',
+        confirmLabel: '确认上传并推送',
+        cancelLabel: '取消',
+        packageLabel: `${localSnap.baseDir || '~/.codex/skills'}/${skill.slug}`,
+        fileCountText: localEntry?.fileCount ? `共 ${localEntry.fileCount} 个文件` : '',
+        targetSkillName: skill.name,
+        githubUrl: skill.githubUrl,
+        previousGithubUrl: '',
+        mismatch,
+        isSingleFilePatch: false,
+        isGithubPullOverwrite: false,
+        onConfirm: () => {
+          setPushConfirmModal(null)
+          void handlePushLocalToCloud(skill, { confirmedPush: true })
+        },
+      })
+      return
+    }
     const startedAt = Date.now()
     setUploadingSlugs(prev => ({ ...prev, [skill.slug]: true }))
     let stagedToken = ''
@@ -1037,7 +1175,7 @@ export default function SkillLibrary({ refreshAuth }) {
           discardServerStage(stagedToken)
           stagedToken = ''
         }
-        openGithubTokenModal(saveJson.error || '请先配置团队 GitHub 访问令牌', () => handlePushLocalToCloud(skill))
+        openGithubTokenModal(saveJson.error || '请先配置团队 GitHub 访问令牌', () => handlePushLocalToCloud(skill, { confirmedPush: true }))
         return
       }
       if (saveRes.status === 404 && saveJson.code === 'GITHUB_REPO_NOT_FOUND') {
@@ -1092,8 +1230,33 @@ export default function SkillLibrary({ refreshAuth }) {
     }
   }
 
-  async function handlePushStoredToGithub(skill) {
+  async function handlePushStoredToGithub(skill, { confirmedPush = false } = {}) {
     if (!skill?.id || !skill?.slug || uploadingSlugs[skill.slug] || syncingSlugs[skill.slug]) return
+    if (skill.githubUrl && !confirmedPush) {
+      const mismatch = checkGithubRepoMismatch({
+        staged: { detectedSlug: skill.slug, label: `${skill.slug}.zip` },
+        targetSkill: skill,
+        githubUrl: skill.githubUrl,
+      })
+      setPushConfirmModal({
+        title: '确认推送工作台版本到 GitHub',
+        confirmLabel: '确认上传并推送',
+        cancelLabel: '取消',
+        packageLabel: `工作台已存安装包（${skill.slug}.zip）`,
+        fileCountText: skill.fileCount ? `共 ${skill.fileCount} 个文件` : '',
+        targetSkillName: skill.name,
+        githubUrl: skill.githubUrl,
+        previousGithubUrl: '',
+        mismatch,
+        isSingleFilePatch: false,
+        isGithubPullOverwrite: false,
+        onConfirm: () => {
+          setPushConfirmModal(null)
+          void handlePushStoredToGithub(skill, { confirmedPush: true })
+        },
+      })
+      return
+    }
     const startedAt = Date.now()
     setUploadingSlugs(prev => ({ ...prev, [skill.slug]: true }))
     try {
@@ -1112,7 +1275,7 @@ export default function SkillLibrary({ refreshAuth }) {
       const saveJson = await saveRes.json().catch(() => ({}))
       if (saveRes.status === 401) await refreshAuth?.()
       if (saveJson.code === 'GITHUB_TOKEN_MISSING' || saveJson.code === 'GITHUB_AUTH_FAILED') {
-        openGithubTokenModal(saveJson.error || '请先配置团队 GitHub 访问令牌', () => handlePushStoredToGithub(skill))
+        openGithubTokenModal(saveJson.error || '请先配置团队 GitHub 访问令牌', () => handlePushStoredToGithub(skill, { confirmedPush: true }))
         return
       }
       if (saveRes.status === 404 && saveJson.code === 'GITHUB_REPO_NOT_FOUND') {
@@ -1213,37 +1376,157 @@ export default function SkillLibrary({ refreshAuth }) {
       const checked = Number(json.checked ?? 0)
       const failedCount = Number(json.failedCount ?? 0)
       const staleCount = Number(json.staleCount ?? 0)
-      const pushedCount = Number(json.pushedCount ?? 0)
-      const pushedNames = Array.isArray(json.pushedNames) ? json.pushedNames : []
       const failedNames = Array.isArray(json.failedNames) ? json.failedNames : []
-      const changeParts = []
-      if (pushedCount > 0) changeParts.push(`已补推至 GitHub：${pushedNames.join('、')}`)
-      if (json.updatedCount > 0) changeParts.push(`已从 GitHub 同步更新：${json.updatedNames.join('、')}`)
+      const diffs = Array.isArray(json.diffs) ? json.diffs : []
+
       if (total === 0) {
         showToast('当前没有关联 GitHub 仓库的 Skill')
-      } else if (changeParts.length > 0 && failedCount > 0) {
-        showToast(`${changeParts.join('；')}，但有 ${failedCount} 个仓库失败（${failedNames.slice(0, 3).join('、')}）`, true)
-      } else if (changeParts.length > 0 && staleCount > 0) {
-        showToast(`${changeParts.join('；')}，另有 ${staleCount} 个仓库在同步期间变更，请重新核对`, true)
-      } else if (changeParts.length > 0) {
-        showToast(changeParts.join('；'))
+      } else if (diffs.length > 0) {
+        const defaultSelected = {}
+        for (const d of diffs) defaultSelected[d.id] = true
+        setSelectedDiffIds(defaultSelected)
+        setGithubDiffModal({
+          checked,
+          total,
+          diffs,
+          failedCount,
+          failedNames,
+          errors: Array.isArray(json.errors) ? json.errors : [],
+          staleCount,
+        })
       } else if (failedCount > 0 && checked === 0) {
         const detail = json.errors?.[0] ? `（${json.errors[0]}）` : '，请检查网络或代理后重试'
         showToast(`GitHub 同步检查失败：${failedCount} 个仓库均未成功核对${detail}`, true)
       } else if (failedCount > 0) {
-        showToast(`已核对 ${checked} 个仓库无更新，另有 ${failedCount} 个仓库检查失败（${failedNames.slice(0, 3).join('、')}）`, true)
+        showToast(`已只读核对 ${checked} 个仓库无差异，另有 ${failedCount} 个仓库检查失败（${failedNames.slice(0, 3).join('、')}）`, true)
       } else if (staleCount > 0) {
-        showToast(`同步期间有 ${staleCount} 个关联仓库发生变更，请重新点击检查`, true)
+        showToast(`检查期间有 ${staleCount} 个关联仓库发生变更，请重新点击检查`, true)
       } else if (json.skipped || checked < total) {
         showToast(`本次仅完成 ${checked}/${total} 个仓库核对，请稍后重新检查`, true)
       } else {
-        showToast('云端所有关联仓库已是最新版本')
+        showToast(`已只读核对 ${checked} 个关联仓库，均与工作台版本一致`)
       }
       void refreshLocalSkills()
     } catch (err) {
       showToast(err.message, true)
     } finally {
       setCheckingGithub(false)
+    }
+  }
+
+  async function applySingleGithubDiff(diff, actionDirection = diff.direction, { silent = false } = {}) {
+    if (!diff?.id || applyingDiffIds[diff.id]) return { ok: false }
+    setApplyingDiffIds(prev => ({ ...prev, [diff.id]: true }))
+    try {
+      const currentSkill = items.find(s => s.id === diff.id)
+      const payload = actionDirection === 'pull'
+        ? {
+            id: diff.id,
+            ...(currentSkill?.updatedAt ? { expectedUpdatedAt: currentSkill.updatedAt } : {}),
+            githubUrl: diff.githubUrl,
+            syncGithub: true,
+            keepDescription: currentSkill?.descriptionSource === 'manual',
+          }
+        : {
+            id: diff.id,
+            ...(currentSkill?.updatedAt ? { expectedUpdatedAt: currentSkill.updatedAt } : {}),
+            pushToGithub: true,
+          }
+
+      const res = await fetch('/api/workbench', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'skills.save', input: payload }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.status === 401) await refreshAuth?.()
+      if (json.code === 'GITHUB_TOKEN_MISSING' || json.code === 'GITHUB_AUTH_FAILED') {
+        openGithubTokenModal(json.error || '请先配置团队 GitHub 访问令牌', () => applySingleGithubDiff(diff, actionDirection))
+        return { ok: false, haltedForToken: true }
+      }
+      if (res.status === 404 && json.code === 'GITHUB_REPO_NOT_FOUND' && currentSkill) {
+        setGithubDiffModal(null)
+        openUpdateModal(currentSkill, 'upload')
+        setMissingGithubRepo(true)
+        setFormError(json.error || 'GitHub 上找不到该仓库，可点击创建该仓库并推送')
+        return { ok: false, haltedForRepoCreate: true }
+      }
+      if (!res.ok) throw new Error(json.error || (actionDirection === 'pull' ? '拉取 GitHub 更新失败' : '推送到 GitHub 失败'))
+
+      readVersion.current++
+      setLoading(false)
+      if (Array.isArray(json.items)) setItems(json.items)
+      else await loadSkills()
+      if (json.revision) setMeta(m => ({ ...(m || { canManage: true }), revision: json.revision }))
+      if (json.saved) {
+        setDetailSkill(curr => (curr?.id === diff.id ? json.saved : curr))
+      }
+
+      setGithubDiffModal(curr => {
+        if (!curr) return null
+        const remaining = curr.diffs.filter(item => item.id !== diff.id)
+        return remaining.length ? { ...curr, diffs: remaining } : null
+      })
+      setSelectedDiffIds(prev => {
+        const next = { ...prev }
+        delete next[diff.id]
+        return next
+      })
+
+      if (!silent) {
+        showToast(
+          actionDirection === 'pull'
+            ? `已从 GitHub 拉取更新「${diff.name}」`
+            : formatSaveToast({
+                unchanged: json.unchanged,
+                isUpdate: true,
+                savedName: json.saved?.name || diff.name,
+                githubSync: json.githubSync,
+              }),
+        )
+        void refreshLocalSkills()
+      }
+      return { ok: true, direction: actionDirection }
+    } catch (err) {
+      if (!silent) showToast(err.message || '执行同步操作失败', true)
+      return { ok: false, error: err.message || '执行同步操作失败' }
+    } finally {
+      setApplyingDiffIds(prev => ({ ...prev, [diff.id]: false }))
+    }
+  }
+
+  async function applySelectedGithubDiffs() {
+    if (!githubDiffModal || applyingBatchDiffs) return
+    const targets = githubDiffModal.diffs.filter(d => selectedDiffIds[d.id])
+    if (!targets.length) return
+    setApplyingBatchDiffs(true)
+    let pulled = 0
+    let pushed = 0
+    let lastError = ''
+    try {
+      for (const diff of targets) {
+        const outcome = await applySingleGithubDiff(diff, diff.direction, { silent: true })
+        if (outcome.haltedForToken || outcome.haltedForRepoCreate) return
+        if (outcome.ok) {
+          if (diff.direction === 'pull') pulled++
+          else pushed++
+        } else if (outcome.error) {
+          lastError = `${diff.name}：${outcome.error}`
+        }
+      }
+      const parts = []
+      if (pulled > 0) parts.push(`已拉取更新 ${pulled} 项`)
+      if (pushed > 0) parts.push(`已推送 GitHub ${pushed} 项`)
+      if (parts.length && !lastError) {
+        showToast(parts.join('，'))
+      } else if (parts.length && lastError) {
+        showToast(`${parts.join('，')}；部分失败（${lastError}）`, true)
+      } else if (lastError) {
+        showToast(lastError, true)
+      }
+      void refreshLocalSkills()
+    } finally {
+      setApplyingBatchDiffs(false)
     }
   }
 
@@ -1334,7 +1617,10 @@ export default function SkillLibrary({ refreshAuth }) {
             disabled={submitting || uploadingPkg}
             aria-pressed={categoryInput === val}
             className={'skill-cat-option' + (categoryInput === val ? ' is-selected' : '')}
-            onClick={() => setCategoryInput(val)}
+            onClick={() => {
+              setCategoryTouched(true)
+              setCategoryInput(val)
+            }}
           >
             {label}
           </button>
@@ -1450,7 +1736,7 @@ export default function SkillLibrary({ refreshAuth }) {
               className="skills-gh-check-btn"
               disabled={checkingGithub}
               onClick={handleCheckGithub}
-              title="检查关联 GitHub 仓库是否有新提交并更新云端库"
+              title="只读检查关联 GitHub 仓库与工作台的版本差异（不自动推送或覆盖）"
             >
               <RefreshCw size={14} className={checkingGithub ? 'is-spinning' : ''}/>
               <span>{checkingGithub ? '检查中…' : '检查 GitHub'}</span>
@@ -1996,7 +2282,9 @@ export default function SkillLibrary({ refreshAuth }) {
                         <div className="skill-staged-info">
                           <strong>{staged.detectedName || staged.label}</strong>
                           <small>
-                            共 {staged.fileCount || 1} 个文件
+                            {staged.singleFileUpload && modal?.kind === 'update'
+                              ? '单文件补交：仅更新 SKILL.md，完整保留包内与仓库其余原有脚本及资源'
+                              : `共 ${staged.fileCount || 1} 个文件`}
                             {staged.packageSize ? ` · ${formatBytes(staged.packageSize)}` : ''}
                             {staged.filteredCount > 0 ? `（已自动排除 ${staged.filteredCount} 个本地隐私/环境文件）` : ''}
                           </small>
@@ -2075,7 +2363,10 @@ export default function SkillLibrary({ refreshAuth }) {
                     disabled={submitting || uploadingPkg}
                     placeholder="https://github.com/owner/repo"
                     value={githubInput}
-                    onChange={event => setGithubInput(event.target.value)}
+                    onChange={event => {
+                      setGithubTouched(true)
+                      setGithubInput(event.target.value)
+                    }}
                   />
                 </div>
               )}
@@ -2190,6 +2481,7 @@ export default function SkillLibrary({ refreshAuth }) {
                         onClick={() => void submitSkillForm({
                           ...(conflictSkill?.id ? { forceOverwriteId: conflictSkill.id } : {}),
                           createGithubRepo: true,
+                          confirmedPush: true,
                         })}
                       >
                         创建该仓库并推送
@@ -2205,6 +2497,7 @@ export default function SkillLibrary({ refreshAuth }) {
                           ...(conflictSkill?.id ? { forceOverwriteId: conflictSkill.id } : {}),
                           ...(missingGithubRepo ? { createGithubRepo: true } : {}),
                           ...(typeof newAutoUrl === 'string' && newAutoUrl ? { overrideGithubUrl: newAutoUrl } : {}),
+                          confirmedPush: !(typeof newAutoUrl === 'string' && newAutoUrl && newAutoUrl !== githubInput.trim()),
                         }))}
                       >
                         配置 GitHub 令牌
@@ -2276,6 +2569,239 @@ export default function SkillLibrary({ refreshAuth }) {
                 {deleting ? '正在删除…' : '确认删除'}
               </Button>
             </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* GitHub Push Secondary Verification Dialog (Decision 5) */}
+      <Dialog.Root
+        open={Boolean(pushConfirmModal)}
+        onOpenChange={open => { if (!open) setPushConfirmModal(null) }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay skill-overlay skill-confirm-overlay"/>
+          <Dialog.Content className="dialog-content skill-dialog-content skill-confirm-dialog">
+            {pushConfirmModal && (
+              <>
+                <div className="dialog-head">
+                  <Dialog.Title>{pushConfirmModal.title || '确认上传并推送到 GitHub'}</Dialog.Title>
+                  <Dialog.Description className="skill-detail-desc">
+                    请核对本次将同步的目标 Skill 与 GitHub 仓库地址，确认无误后再提交。
+                  </Dialog.Description>
+                </div>
+                <Dialog.Close className="icon-button dialog-close" aria-label="关闭核对窗口">
+                  <X size={18}/>
+                </Dialog.Close>
+
+                {pushConfirmModal.mismatch?.mismatch && (
+                  <div className="skill-confirm-alert is-warning" role="alert">
+                    <AlertTriangle size={16}/>
+                    <div>
+                      <strong>包名与目标仓库不一致，请仔细核对！</strong>
+                      <p>
+                        当前所选包「<code>{pushConfirmModal.mismatch.packageName}</code>」与目标 GitHub 仓库
+                        「<code>{pushConfirmModal.mismatch.repoTarget}</code>」名称不一致，请确认是否选错文件或填错仓库地址。
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="skill-confirm-grid">
+                  <div className="skill-confirm-row">
+                    <span>{pushConfirmModal.isGithubPullOverwrite ? '导入源地址' : '本地所选包 / 文件'}</span>
+                    <strong>
+                      {pushConfirmModal.packageLabel}
+                      {pushConfirmModal.fileCountText ? <small>{pushConfirmModal.fileCountText}</small> : null}
+                    </strong>
+                  </div>
+                  <div className="skill-confirm-row">
+                    <span>目标 Skill 名称</span>
+                    <strong>{pushConfirmModal.targetSkillName}</strong>
+                  </div>
+                  {pushConfirmModal.previousGithubUrl && (
+                    <div className="skill-confirm-row">
+                      <span>原绑定 GitHub 仓库</span>
+                      <code>{pushConfirmModal.previousGithubUrl}</code>
+                    </div>
+                  )}
+                  <div className="skill-confirm-row">
+                    <span>{pushConfirmModal.isGithubPullOverwrite ? '本次目标绑定仓库' : '即将推送的 GitHub 仓库'}</span>
+                    <code className={pushConfirmModal.mismatch?.mismatch ? 'is-mismatch' : ''}>
+                      {pushConfirmModal.githubUrl}
+                    </code>
+                  </div>
+                </div>
+
+                <p className="skill-confirm-note">
+                  {pushConfirmModal.isGithubPullOverwrite
+                    ? '确认后将从本次填写的新 GitHub 仓库拉取文件更新该同名 Skill，并更新仓库绑定关系。'
+                    : pushConfirmModal.isSingleFilePatch
+                      ? '单文件补交模式：仅覆盖更新目标仓库对应路径下的 SKILL.md，工作台原包与 GitHub 仓库中的其余原有脚本和资源将完整保留。'
+                      : '整包同步提示：本次将按所选完整包同步更新，目标仓库对应路径下不在本包内的旧文件将被同步清理。'}
+                </p>
+
+                <div className="skill-dialog-foot">
+                  <Button type="button" variant="outline" onClick={() => setPushConfirmModal(null)}>
+                    {pushConfirmModal.cancelLabel || '返回修改'}
+                  </Button>
+                  <Button type="button" onClick={() => pushConfirmModal.onConfirm?.()}>
+                    {pushConfirmModal.confirmLabel || '确认上传并推送'}
+                  </Button>
+                </div>
+              </>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* Read-only GitHub Diff Inspection Dialog (Decision 7) */}
+      <Dialog.Root
+        open={Boolean(githubDiffModal)}
+        onOpenChange={open => {
+          if (!open && !applyingBatchDiffs) {
+            setGithubDiffModal(null)
+          }
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay skill-overlay"/>
+          <Dialog.Content className="dialog-content skill-dialog-content skill-gh-diff-dialog">
+            {githubDiffModal && (() => {
+              const diffs = githubDiffModal.diffs || []
+              const selectedCount = diffs.filter(d => selectedDiffIds[d.id]).length
+              const allSelected = diffs.length > 0 && selectedCount === diffs.length
+              const anyRowBusy = Object.values(applyingDiffIds).some(Boolean)
+              return (
+                <>
+                  <div className="dialog-head">
+                    <Dialog.Title>GitHub 版本差异检查结果</Dialog.Title>
+                    <Dialog.Description className="skill-detail-desc">
+                      已只读核对 {githubDiffModal.checked}/{githubDiffModal.total} 个关联仓库，发现 {diffs.length} 项版本差异（未自动覆盖或推送）。请勾选或点击对应项执行同步：
+                    </Dialog.Description>
+                  </div>
+                  <Dialog.Close className="icon-button dialog-close" aria-label="关闭差异列表" disabled={applyingBatchDiffs || anyRowBusy}>
+                    <X size={18}/>
+                  </Dialog.Close>
+
+                  {githubDiffModal.failedCount > 0 && (
+                    <div className="skills-error-banner" style={{ marginBottom: 10 }} role="alert">
+                      <span>
+                        另有 {githubDiffModal.failedCount} 个仓库连接或检查失败（{githubDiffModal.failedNames.slice(0, 3).join('、')}
+                        {githubDiffModal.errors?.[0] ? `：${githubDiffModal.errors[0]}` : ''}）
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="skill-gh-diff-toolbar">
+                    <label className="skill-checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        disabled={applyingBatchDiffs || anyRowBusy}
+                        onChange={event => {
+                          const checked = event.target.checked
+                          const next = {}
+                          if (checked) {
+                            for (const d of diffs) next[d.id] = true
+                          }
+                          setSelectedDiffIds(next)
+                        }}
+                      />
+                      <span>全选（已选 {selectedCount}/{diffs.length}）</span>
+                    </label>
+                  </div>
+
+                  <ul className="skill-gh-diff-list">
+                    {diffs.map(diff => {
+                      const isRowBusy = Boolean(applyingDiffIds[diff.id])
+                      const isChecked = Boolean(selectedDiffIds[diff.id])
+                      const isPull = diff.direction === 'pull'
+                      return (
+                        <li key={diff.id} className="skill-gh-diff-item">
+                          <label className="skill-gh-diff-check">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={applyingBatchDiffs || isRowBusy}
+                              onChange={event => {
+                                const checked = event.target.checked
+                                setSelectedDiffIds(prev => ({ ...prev, [diff.id]: checked }))
+                              }}
+                            />
+                          </label>
+                          <div className="skill-gh-diff-body">
+                            <div className="skill-gh-diff-title">
+                              <strong>{diff.name}</strong>
+                              <span className={`skill-gh-dir-badge ${isPull ? 'is-pull' : 'is-push'}`}>
+                                {isPull ? 'GitHub 有新版本可拉取' : '工作台版本尚未推送到 GitHub'}
+                              </span>
+                            </div>
+                            <p className="skill-gh-diff-summary">{diff.summary}</p>
+                            <code className="skill-gh-diff-repo">{diff.githubUrl}</code>
+                          </div>
+                          <div className="skill-gh-diff-actions">
+                            {isPull ? (
+                              <Button
+                                type="button"
+                                size="xs"
+                                disabled={applyingBatchDiffs || isRowBusy}
+                                onClick={() => void applySingleGithubDiff(diff, 'pull')}
+                              >
+                                {isRowBusy ? <RefreshCw size={12} className="is-spinning"/> : <ArrowDownToLine size={12}/>}
+                                {isRowBusy ? '拉取中…' : '拉取更新'}
+                              </Button>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  disabled={applyingBatchDiffs || isRowBusy}
+                                  onClick={() => void applySingleGithubDiff(diff, 'push')}
+                                >
+                                  {isRowBusy ? <RefreshCw size={12} className="is-spinning"/> : <ArrowUpFromLine size={12}/>}
+                                  {isRowBusy ? '推送中…' : '推送到 GitHub'}
+                                </Button>
+                                {diff.canPull && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={applyingBatchDiffs || isRowBusy}
+                                    onClick={() => void applySingleGithubDiff(diff, 'pull')}
+                                    title="放弃工作台未推版本，改用 GitHub 远端版本覆盖"
+                                  >
+                                    拉取远端
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+
+                  <div className="skill-dialog-foot">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={applyingBatchDiffs || anyRowBusy}
+                      onClick={() => setGithubDiffModal(null)}
+                    >
+                      关闭
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={applyingBatchDiffs || anyRowBusy || selectedCount === 0}
+                      onClick={() => void applySelectedGithubDiffs()}
+                    >
+                      {applyingBatchDiffs && <RefreshCw size={14} className="is-spinning"/>}
+                      {applyingBatchDiffs ? '正在执行…' : `执行已选操作 (${selectedCount})`}
+                    </Button>
+                  </div>
+                </>
+              )
+            })()}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

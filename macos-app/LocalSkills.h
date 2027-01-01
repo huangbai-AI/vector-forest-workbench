@@ -127,12 +127,14 @@ static NSDictionary *vfListLocalSkills(void) {
         if (!hasSkillMd) continue;
         NSString *contentHash = vfComputeEntriesContentHash(entries);
         NSString *syncedHash = @"";
+        NSString *localHash = @"";
         NSString *syncedAt = @"";
         NSData *metaData = [NSData dataWithContentsOfFile:[skillDir stringByAppendingPathComponent:@".vf-sync.json"]];
         if (metaData) {
             NSDictionary *meta = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
             if ([meta isKindOfClass:NSDictionary.class]) {
                 if ([meta[@"syncedHash"] isKindOfClass:NSString.class]) syncedHash = meta[@"syncedHash"];
+                if ([meta[@"localHash"] isKindOfClass:NSString.class]) localHash = meta[@"localHash"];
                 if ([meta[@"syncedAt"] isKindOfClass:NSString.class]) syncedAt = meta[@"syncedAt"];
             }
         }
@@ -141,6 +143,7 @@ static NSDictionary *vfListLocalSkills(void) {
             @"contentHash": contentHash,
             @"fileCount": @(entries.count),
             @"syncedHash": syncedHash,
+            @"localHash": localHash,
             @"syncedAt": syncedAt,
         };
     }
@@ -297,6 +300,7 @@ static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSS
         @"slug": slug,
         @"contentHash": actualHash,
         @"syncedHash": effectiveSyncedHash,
+        @"localHash": actualHash,
         @"syncedAt": nowStr,
         @"fileCount": @(entries.count),
     };

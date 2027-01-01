@@ -171,19 +171,70 @@ export function resetRememberedSyncedHashes() {
   } catch {}
 }
 
+function isSeedVersionToken(value) {
+  return typeof value === 'string' && /^seed-/i.test(value.trim())
+}
+
+function extractDiskSyncedVersion(local) {
+  const candidates = [
+    local?.syncedHash,
+    local?.version,
+    local?.syncedVersion,
+    local?.syncMeta?.syncedHash,
+    local?.syncRecord?.version,
+  ]
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  }
+  return ''
+}
+
+function extractInstalledContentHash(local) {
+  const candidates = [
+    local?.localHash,
+    local?.syncedContentHash,
+    local?.installedContentHash,
+    local?.installedHash,
+    local?.syncMeta?.localHash,
+    local?.syncMeta?.contentHash,
+    local?.syncRecord?.contentHash,
+  ]
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim() && !isSeedVersionToken(raw)) {
+      return raw.trim()
+    }
+  }
+  return ''
+}
+
 function resolveAuthoritativeSyncedHash(slug, local) {
-  const diskHash = typeof local?.syncedHash === 'string' ? local.syncedHash.trim() : ''
+  const rawDiskToken = extractDiskSyncedVersion(local)
+  const installedContentHash = extractInstalledContentHash(local)
+  const diskHash = (isSeedVersionToken(rawDiskToken) && installedContentHash)
+    ? installedContentHash
+    : (rawDiskToken || installedContentHash)
+  const seenToken = rawDiskToken || diskHash
   const diskAtMs = Date.parse(local?.syncedAt || '') || 0
   const mem = getRememberedSyncedRecord(slug)
   if (!mem) return diskHash
   if (!diskHash) return mem.hash
   if (diskHash === mem.hash) return diskHash
 
+  // 若磁盘仍停留在旧的 seed-* 版本标识而缺少 localHash，且内存已记住真实内容哈希，绝不用旧 seed-* 降级覆盖真实哈希
+  if (isSeedVersionToken(diskHash) && mem.hash && !isSeedVersionToken(mem.hash)) {
+    if (mem.diskSyncedSeen === null || mem.diskSyncedSeen === seenToken) {
+      if (mem.diskSyncedSeen === null && seenToken) {
+        rememberSyncedRecord(slug, mem.hash, { at: mem.at, diskSyncedSeen: seenToken })
+      }
+      return mem.hash
+    }
+  }
+
   const memAtMs = Date.parse(mem.at || '') || 0
-  const diskChangedFromKnownSeen = mem.diskSyncedSeen !== null && diskHash !== mem.diskSyncedSeen
+  const diskChangedFromKnownSeen = mem.diskSyncedSeen !== null && seenToken !== mem.diskSyncedSeen
   const diskChangedWhenUnseen = mem.diskSyncedSeen === null && !(memAtMs > 0 && diskAtMs > 0 && memAtMs > diskAtMs)
   if (diskChangedFromKnownSeen || (diskAtMs > 0 && memAtMs > 0 && diskAtMs >= memAtMs) || diskChangedWhenUnseen) {
-    rememberSyncedRecord(slug, diskHash, { at: local?.syncedAt || new Date().toISOString(), diskSyncedSeen: diskHash })
+    rememberSyncedRecord(slug, diskHash, { at: local?.syncedAt || new Date().toISOString(), diskSyncedSeen: seenToken })
     return diskHash
   }
   return mem.hash
@@ -221,7 +272,9 @@ export async function refreshLocalSkills(options = {}, depth = 0) {
       }
       const nextSkills = res.skills || {}
       for (const [slug, info] of Object.entries(nextSkills)) {
-        if (info?.syncedHash) resolveAuthoritativeSyncedHash(slug, info)
+        if (extractDiskSyncedVersion(info) || extractInstalledContentHash(info)) {
+          resolveAuthoritativeSyncedHash(slug, info)
+        }
       }
       localState = {
         ready: true,
@@ -272,31 +325,56 @@ export function compareSkillWithLocal(skill, snapshot = localState) {
   }
   const cloudContentHash = (skill.contentHash || '').trim()
   const cloudVersion = cloudContentHash || (skill.versionHash || '').trim()
+  const rawDiskToken = extractDiskSyncedVersion(local)
+  const installedContentHash = extractInstalledContentHash(local)
   const authoritativeSynced = resolveAuthoritativeSyncedHash(skill.slug, local)
 
   if (cloudContentHash) {
     if (local.contentHash === cloudContentHash) {
-      const diskHash = typeof local.syncedHash === 'string' ? local.syncedHash.trim() : ''
-      const syncAt = diskHash === cloudContentHash && typeof local.syncedAt === 'string' && local.syncedAt
+      const seenToken = rawDiskToken || installedContentHash
+      const syncAt = (seenToken === cloudContentHash || installedContentHash === cloudContentHash) &&
+        typeof local.syncedAt === 'string' && local.syncedAt
         ? local.syncedAt
         : ''
-      rememberSyncedRecord(skill.slug, cloudContentHash, { at: syncAt, diskSyncedSeen: diskHash })
+      rememberSyncedRecord(skill.slug, cloudContentHash, { at: syncAt, diskSyncedSeen: seenToken })
       return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }
     }
-    if (authoritativeSynced) {
-      if (authoritativeSynced === cloudContentHash) {
+
+    let baselineContentHash = ''
+    if (authoritativeSynced && !isSeedVersionToken(authoritativeSynced)) {
+      baselineContentHash = authoritativeSynced
+    } else if (installedContentHash) {
+      baselineContentHash = installedContentHash
+    } else if (isSeedVersionToken(authoritativeSynced)) {
+      const legacySeed = typeof skill.legacyVersionHash === 'string' ? skill.legacyVersionHash.trim() : ''
+      if (legacySeed && legacySeed === authoritativeSynced) {
+        baselineContentHash = cloudContentHash
+      }
+    }
+
+    if (baselineContentHash) {
+      if (baselineContentHash === cloudContentHash) {
         return { status: 'local_modified', needsSync: false, isUpdate: false, label: '本机有未上传改动' }
       }
-      if (local.contentHash !== authoritativeSynced) {
+      if (local.contentHash && local.contentHash !== baselineContentHash) {
         return { status: 'conflict', needsSync: true, isUpdate: true, label: '云端已更新（本机也有改动）' }
       }
+      return { status: 'outdated', needsSync: true, isUpdate: true, label: '云端已更新' }
+    }
+
+    if (authoritativeSynced && local.contentHash !== authoritativeSynced) {
+      return { status: 'conflict', needsSync: true, isUpdate: true, label: '云端已更新（本机也有改动）' }
     }
     return { status: 'outdated', needsSync: true, isUpdate: true, label: '云端已更新' }
   }
 
   // Fallback before cloud package contentHash is hydrated
-  if (authoritativeSynced && local.contentHash && local.contentHash !== authoritativeSynced) {
+  const fallbackBaseline = installedContentHash || authoritativeSynced
+  if (fallbackBaseline && local.contentHash && local.contentHash !== fallbackBaseline) {
     return { status: 'local_modified', needsSync: false, isUpdate: false, label: '本机有未上传改动' }
+  }
+  if (rawDiskToken && rawDiskToken === cloudVersion) {
+    return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }
   }
   if (authoritativeSynced && authoritativeSynced === cloudVersion) {
     return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }

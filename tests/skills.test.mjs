@@ -1,5 +1,9 @@
 import './team-fixture.mjs'
-import { skillFileAction } from '../src/skill-save.js'
+import {
+  checkGithubRepoMismatch, defaultGithubRepoUrl, nextUploadGithubDraftOnFileChange,
+  resolveOverwriteSubmitDraft, skillFileAction,
+} from '../src/skill-save.js'
+import { compareSkillWithLocal, resetRememberedSyncedHashes } from '../src/local-skills-bridge.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -20,6 +24,9 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     checkGithubSkillUpdates, computeGitBlobSha1, createZipBuffer, getActiveSkillEntryText,
     getActiveSkillMarkdown, parseGithubRepoUrl, parseSkillFrontmatter, parseZipBuffer,
   } = await import('../skills.mjs')
+  const {
+    installSkillZipToLocal, listLocalInstalledSkills, resolveLocalSkillRoots,
+  } = await import('../local-skills.mjs')
   const { readJson: rawReadJson, writeJson: rawWriteJson } = await import('../storage.mjs')
 
   const server = createServer(api)
@@ -346,15 +353,33 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         'huangbai-script/references/style-guide.md',
       ])
 
-      // 2. 模拟黄白向 GitHub 推送了新 commit，触发 checkGithub 自动更新云端并联动写稿模块
+      // 2. 模拟黄白向 GitHub 推送了新 commit，触发 checkGithub 严格只读检测差异（绝不静默覆盖），确认拉取后更新云端并联动写稿模块
       remoteCommit = '9999999888888877777776666666555555544444'
       scriptDocContent = '---\nname: huangbai-script\ndescription: v2 最新 GitHub 写稿规范\n---\n# 黄白写稿\n\n第二版实时联动写稿指令。\n'
 
       const ghCheck = await post('skills.checkGithub', {}, adminCookie)
       assert.equal(ghCheck.status, 200)
-      assert.ok(ghCheck.data.updatedNames.includes('写稿'))
-      const updatedScript = ghCheck.data.items.find(i => i.id === 'builtin-huangbai-script')
-      assert.equal(updatedScript.githubCommit, '9999999')
+      assert.equal(ghCheck.data.readOnly, true)
+      assert.equal(ghCheck.data.updatedCount, 0, '只读检查不得直接改写数据库')
+      assert.ok(ghCheck.data.pullableNames.includes('写稿'))
+      const scriptDiff = ghCheck.data.diffs.find(d => d.id === 'builtin-huangbai-script')
+      assert.ok(scriptDiff)
+      assert.equal(scriptDiff.direction, 'pull')
+      assert.equal(scriptDiff.remoteCommit, '9999999')
+
+      // 用户确认前，工作台在线内容保持第一版未变
+      const beforePullMd = await getActiveSkillMarkdown('huangbai-script')
+      assert.match(beforePullMd, /第一版完整写稿指令/)
+
+      // 用户确认点击「拉取更新」后才真正同步写入
+      const pullSave = await post('skills.save', {
+        id: 'builtin-huangbai-script',
+        githubUrl: scriptDiff.githubUrl,
+        syncGithub: true,
+        keepDescription: true,
+      }, adminCookie)
+      assert.equal(pullSave.status, 200)
+      assert.equal(pullSave.data.saved.githubCommit, '9999999')
 
       // 写稿与在线包文件读取应立即拿到最新 v2 内容
       const liveMd = await getActiveSkillMarkdown('huangbai-script')
@@ -1102,25 +1127,559 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
       assert.equal(bgShort.contentHash, origShortHash)
       assert.equal(bgShort.githubCommit, '')
 
-      // B. 手动点击「检查 GitHub」（skills.checkGithub -> force: true）：自动将两个历史未推包补推至 GitHub！
-      const manualSync = await post('skills.checkGithub', {}, adminCookie)
-      assert.equal(manualSync.status, 200)
-      assert.equal(manualSync.data.pushedCount, 2)
-      assert.ok(manualSync.data.pushedNames.includes('封面设计与文案'))
-      assert.ok(manualSync.data.pushedNames.includes('短视频独立创意封面'))
+      // B. 手动点击「检查 GitHub」（skills.checkGithub -> force: true）：严格只读列出两个未推送差异项，绝不自动反向推包！
+      const manualCheck = await post('skills.checkGithub', {}, adminCookie)
+      assert.equal(manualCheck.status, 200)
+      assert.equal(manualCheck.data.readOnly, true)
+      assert.equal(manualCheck.data.pushedCount, 0, '只读检查绝不能反向自动推送到 GitHub')
+      assert.equal(manualCheck.data.updatedCount, 0, '只读检查绝不能静默覆盖工作台包')
+      assert.equal(shortBootstrapped, false, '确认前远端空仓不得被写入任何提交')
+      assert.equal(coverRemoteHead, '606df4e000000000000000000000000000009999', '确认前远端分支指针不得被修改')
+      assert.ok(manualCheck.data.unpushedNames.includes('封面设计与文案'))
+      assert.ok(manualCheck.data.unpushedNames.includes('短视频独立创意封面'))
+      assert.equal(
+        manualCheck.data.diffs.find(d => d.id === 'builtin-huangbai-cover-and-copy')?.direction,
+        'push',
+      )
+      assert.equal(
+        manualCheck.data.diffs.find(d => d.id === 'builtin-short-video-cover-generator')?.direction,
+        'push',
+      )
+
+      // C. 用户在差异清单确认点击「推送到 GitHub」后，才真正执行推送写入
+      const pushCoverRes = await post('skills.save', {
+        id: 'builtin-huangbai-cover-and-copy',
+        pushToGithub: true,
+      }, adminCookie)
+      assert.equal(pushCoverRes.status, 200)
+      assert.equal(pushCoverRes.data.saved.githubCommit, 'f1e2d3c')
+      assert.equal(pushCoverRes.data.saved.contentHash, origCoverHash)
+
+      const pushShortRes = await post('skills.save', {
+        id: 'builtin-short-video-cover-generator',
+        pushToGithub: true,
+      }, adminCookie)
+      assert.equal(pushShortRes.status, 200)
       assert.equal(sawForceRejected, true, '应命中空仓禁止 force push 分支并自动回退为快进子提交')
       assert.equal(largeBlobUploaded, true, '超过 2MB 的二进制大文件应走分批大文件通道成功上传')
       assert.equal(shortCommitParents.length, 2)
       assert.deepEqual(shortCommitParents[1], ['2222222000000000000000000000000000000222'])
+      assert.equal(pushShortRes.data.saved.githubCommit, 'd9c8b7a')
+      assert.equal(pushShortRes.data.saved.contentHash, origShortHash)
 
-      const pushedCover = manualSync.data.items.find(i => i.id === 'builtin-huangbai-cover-and-copy')
-      const pushedShort = manualSync.data.items.find(i => i.id === 'builtin-short-video-cover-generator')
-      assert.equal(pushedCover.githubCommit, 'f1e2d3c')
-      assert.equal(pushedShort.githubCommit, 'd9c8b7a')
-      assert.equal(pushedCover.contentHash, origCoverHash)
-      assert.equal(pushedShort.contentHash, origShortHash)
+      // 推送完成后再次只读检查这两个仓库：已无待推送差异
+      const verifyAfterPush = await post('skills.checkGithub', {}, adminCookie)
+      assert.ok(!verifyAfterPush.data.diffs.some(d => d.id === 'builtin-huangbai-cover-and-copy'))
+      assert.ok(!verifyAfterPush.data.diffs.some(d => d.id === 'builtin-short-video-cover-generator'))
     } finally {
       globalThis.fetch = realFetch
     }
+  })
+
+  await t.test('决策 5 专项：换文件强制清空残留旧仓库地址、仅存工作台重名更新不偷偷恢复旧仓库推送、重名换仓保留原分类与包名不一致核对', async () => {
+    const mockCatalog = [
+      { id: 's-sub', slug: 'subtitle-helper', name: '字幕校准', category: 'operations', githubUrl: 'https://github.com/huangbai-AI/subtitle-helper' },
+    ]
+
+    // 1. 先选 subtitle 包自动填入 /subtitle-helper；移除或更换为 cover 包时强制清空旧地址并重新匹配 /cover-maker
+    const firstSelect = nextUploadGithubDraftOnFileChange({
+      modalKind: 'create',
+      nextStage: { detectedSlug: 'subtitle-helper', detectedName: '字幕校准' },
+      items: mockCatalog,
+      owner: 'huangbai-AI',
+    })
+    assert.equal(firstSelect.githubUrl, 'https://github.com/huangbai-AI/subtitle-helper')
+
+    const afterRemove = nextUploadGithubDraftOnFileChange({
+      modalKind: 'create',
+      nextStage: null,
+      items: mockCatalog,
+      owner: 'huangbai-AI',
+      prevGithubUrl: firstSelect.githubUrl,
+      prevGithubTouched: true,
+    })
+    assert.equal(afterRemove.githubUrl, '', '移除已选文件时必须强制清空残留的旧 GitHub 仓库地址')
+    assert.equal(afterRemove.githubTouched, false)
+
+    const switchedToCover = nextUploadGithubDraftOnFileChange({
+      modalKind: 'create',
+      nextStage: { detectedSlug: 'cover-maker', detectedName: '封面生成' },
+      items: mockCatalog,
+      owner: 'huangbai-AI',
+      prevGithubUrl: 'https://github.com/huangbai-AI/subtitle-helper',
+      prevGithubTouched: true,
+    })
+    assert.equal(switchedToCover.githubUrl, 'https://github.com/huangbai-AI/cover-maker', '换选 cover 包后不得残留 /subtitle-helper 旧地址')
+
+    // 二次核对弹窗包名与仓库不一致检测：若用户把 cover-maker 包推向 /subtitle-helper，必须给出 mismatch 告警
+    const badMatch = checkGithubRepoMismatch({
+      staged: { detectedSlug: 'cover-maker', label: 'cover-maker.zip' },
+      githubUrl: 'https://github.com/huangbai-AI/subtitle-helper',
+    })
+    assert.equal(badMatch.mismatch, true)
+    assert.equal(badMatch.packageName, 'cover-maker')
+    assert.equal(badMatch.repoTarget, 'subtitle-helper')
+
+    const goodMatch = checkGithubRepoMismatch({
+      staged: { detectedSlug: 'cover-maker', label: 'cover-maker.zip' },
+      githubUrl: 'https://github.com/huangbai-AI/cover-maker',
+    })
+    assert.equal(goodMatch.mismatch, false)
+    assert.equal(
+      defaultGithubRepoUrl({ detectedSlug: 'new-tool', items: mockCatalog, owner: 'huangbai-AI' }),
+      'https://github.com/huangbai-AI/new-tool',
+      '新建上传默认保持开启推送 GitHub',
+    )
+
+    // 2. 真实前后端闭环：已有绑定 GitHub 的 Skill（分类为 operations），新建上传选「仅存工作台」遇到重名点「直接更新」绝不偷偷恢复旧仓库推送，且保留原分类
+    const realFetch = globalThis.fetch
+    let ghApiHits = 0
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url)
+      if (target.startsWith('http://127.0.0.1:')) return realFetch(url, init)
+      ghApiHits++
+      return new Response(JSON.stringify({ message: 'unexpected external github call: ' + target }), { status: 500 })
+    }
+
+    try {
+      // 先创建一个绑定了仓库的 operations 技能（仅绑定仓库或先建好再绑地址）
+      const initZip = createZipBuffer([
+        { path: 'safe-overwrite-skill/SKILL.md', data: Buffer.from('---\nname: safe-overwrite-skill\ndescription: 初始测试说明文本\n---\n# 安全覆盖测试技能 v1\n') },
+      ])
+      const stInit = await realFetch(endpoint + '?skillPackage=1&name=init.zip', {
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: initZip,
+      })
+      const created = await post('skills.save', {
+        packageToken: (await stInit.json()).packageToken,
+        category: 'operations',
+      }, adminCookie)
+      assert.equal(created.status, 200)
+      const existingId = created.data.saved.id
+
+      const bound = await post('skills.save', {
+        id: existingId,
+        name: created.data.saved.name,
+        category: 'operations',
+        githubUrl: 'https://github.com/huangbai-AI/safe-overwrite-old-repo',
+      }, adminCookie)
+      assert.equal(bound.status, 200)
+      assert.equal(bound.data.saved.githubUrl, 'https://github.com/huangbai-AI/safe-overwrite-old-repo')
+      assert.equal(bound.data.saved.category, 'operations')
+
+      // 用户在新建弹窗选了 v2 包，并点击「仅存工作台」（githubInput=''），未手动改分类（categoryTouched=false，表单默认 general）
+      const v2Zip = createZipBuffer([
+        { path: 'safe-overwrite-skill/SKILL.md', data: Buffer.from('---\nname: safe-overwrite-skill\ndescription: 仅存工作台更新版说明\n---\n# 安全覆盖测试技能 v2\n') },
+      ])
+      const stV2 = await realFetch(endpoint + '?skillPackage=1&name=v2.zip', {
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: v2Zip,
+      })
+      const stV2Json = await stV2.json()
+
+      // 首次提交命中 409 重名保护
+      const conflictRes = await post('skills.save', {
+        packageToken: stV2Json.packageToken,
+        category: 'general',
+      }, adminCookie)
+      assert.equal(conflictRes.status, 409)
+      assert.equal(conflictRes.data.code, 'SKILL_EXISTS')
+
+      // 前端重名直接更新草稿计算：绝不恢复旧仓库地址，且未点过分类时自动保留原 operations 分类
+      const overwriteDraft = resolveOverwriteSubmitDraft({
+        githubInput: '',
+        categoryInput: 'general',
+        categoryTouched: false,
+        targetSkill: conflictRes.data.existingSkill,
+      })
+      assert.equal(overwriteDraft.githubUrl, '', '仅存工作台重名更新严禁偷偷恢复旧 githubUrl')
+      assert.equal(overwriteDraft.category, 'operations', '未明确修改分类时应默认保留已有 Skill 的原分类')
+
+      const action = skillFileAction({
+        mode: 'upload',
+        skill: conflictRes.data.existingSkill,
+        staged: stV2Json,
+        githubUrl: overwriteDraft.githubUrl,
+      })
+      const overwriteSave = await post('skills.save', {
+        id: existingId,
+        overwriteExisting: true,
+        ...action.input,
+        category: overwriteDraft.category,
+      }, adminCookie)
+      assert.equal(overwriteSave.status, 200)
+      assert.equal(ghApiHits, 0, '仅存工作台重名更新绝不能向旧 GitHub 仓库发起任何推送请求')
+      assert.equal(overwriteSave.data.githubSync, undefined)
+      assert.equal(overwriteSave.data.saved.githubUrl, '')
+      assert.equal(overwriteSave.data.saved.category, 'operations')
+      assert.match(overwriteSave.data.saved.skillMarkdown, /安全覆盖测试技能 v2/)
+
+      // 再验证后端直接收到无 id 无 githubUrl 的 { packageToken, overwriteExisting: true } 时同样绝不恢复旧绑定的仓库去推送
+      await post('skills.save', {
+        id: existingId,
+        name: overwriteSave.data.saved.name,
+        category: 'operations',
+        githubUrl: 'https://github.com/huangbai-AI/safe-overwrite-old-repo',
+      }, adminCookie)
+      const v3Zip = createZipBuffer([
+        { path: 'safe-overwrite-skill/SKILL.md', data: Buffer.from('---\nname: safe-overwrite-skill\ndescription: 后端直传覆盖测试\n---\n# 安全覆盖测试技能 v3\n') },
+      ])
+      const stV3 = await realFetch(endpoint + '?skillPackage=1&name=v3.zip', {
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: v3Zip,
+      })
+      const directOverwrite = await post('skills.save', {
+        packageToken: (await stV3.json()).packageToken,
+        overwriteExisting: true,
+      }, adminCookie)
+      assert.equal(directOverwrite.status, 200)
+      assert.equal(ghApiHits, 0, '后端直接 overwriteExisting 且未传 githubUrl 时同样严禁偷偷推送旧仓库')
+      assert.equal(directOverwrite.data.saved.category, 'operations', '未传 category 时保留原分类')
+      assert.match(directOverwrite.data.saved.skillMarkdown, /安全覆盖测试技能 v3/)
+
+      // 3. 从 GitHub 导入时若填写了新仓库地址，遇到重名直接更新按新仓库地址执行并保留原分类
+      const newRepoZip = createZipBuffer([
+        { path: 'safe-overwrite-new-repo-main/SKILL.md', data: Buffer.from('---\nname: safe-overwrite-skill\ndescription: 新仓库导入版\n---\n# 来自新仓库的 v4\n') },
+      ])
+      globalThis.fetch = async (url, init = {}) => {
+        const target = String(url)
+        if (target.startsWith('http://127.0.0.1:')) return realFetch(url, init)
+        if (target === 'https://github.com/huangbai-AI/safe-overwrite-new-repo.git/info/refs?service=git-upload-pack') {
+          return new Response('001e# service=git-upload-pack\n00000060abcdef0123456789abcdef0123456789abcdef01 HEAD\0symref=HEAD:refs/heads/main\n003fabcdef0123456789abcdef0123456789abcdef01 refs/heads/main\n0000', { status: 200 })
+        }
+        if (target === 'https://codeload.github.com/huangbai-AI/safe-overwrite-new-repo/zip/main') {
+          return new Response(newRepoZip, { status: 200, headers: { 'Content-Type': 'application/zip' } })
+        }
+        return new Response('unexpected ' + target, { status: 500 })
+      }
+      const importDraft = resolveOverwriteSubmitDraft({
+        githubInput: 'https://github.com/huangbai-AI/safe-overwrite-new-repo',
+        categoryInput: 'general',
+        categoryTouched: false,
+        targetSkill: directOverwrite.data.saved,
+      })
+      assert.equal(importDraft.githubUrl, 'https://github.com/huangbai-AI/safe-overwrite-new-repo')
+      assert.equal(importDraft.previousGithubUrl, 'https://github.com/huangbai-AI/safe-overwrite-old-repo')
+      assert.equal(importDraft.repoChanged, true)
+      assert.equal(importDraft.category, 'operations')
+
+      const importOverwrite = await post('skills.save', {
+        id: existingId,
+        overwriteExisting: true,
+        githubUrl: importDraft.githubUrl,
+        syncGithub: true,
+        category: importDraft.category,
+      }, adminCookie)
+      assert.equal(importOverwrite.status, 200)
+      assert.equal(importOverwrite.data.saved.githubUrl, 'https://github.com/huangbai-AI/safe-overwrite-new-repo')
+      assert.equal(importOverwrite.data.saved.category, 'operations')
+      assert.match(importOverwrite.data.saved.skillMarkdown, /来自新仓库的 v4/)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  await t.test('决策 7 专项：对已有含多个脚本与资源的 Skill 单独补传 SKILL.md 时，工作台包内与 GitHub 推送均 100% 保留其余文件不被删除', async () => {
+    const realFetch = globalThis.fetch
+    let remoteHeadSha = '1000000000000000000000000000000000000001'
+    let remoteTreeSha = 'multi_tree_v1'
+    const remoteTrees = new Map([['multi_tree_v1', []]])
+    let lastTreePostPayload = null
+    let treeCounter = 1
+
+    globalThis.fetch = async (url, init = {}) => {
+      const target = String(url)
+      const method = String(init.method || 'GET').toUpperCase()
+      if (target.startsWith('http://127.0.0.1:')) return realFetch(url, init)
+
+      if (target === 'https://api.github.com/user') {
+        return new Response(JSON.stringify({ login: 'huangbai-AI' }), { status: 200 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill' && method === 'GET') {
+        return new Response(JSON.stringify({
+          full_name: 'huangbai-AI/multi-script-skill',
+          default_branch: 'main',
+          permissions: { push: true },
+        }), { status: 200 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill/git/ref/heads/main' && method === 'GET') {
+        return new Response(JSON.stringify({ ref: 'refs/heads/main', object: { sha: remoteHeadSha } }), { status: 200 })
+      }
+      if (target === `https://api.github.com/repos/huangbai-AI/multi-script-skill/git/commits/${remoteHeadSha}` && method === 'GET') {
+        return new Response(JSON.stringify({ sha: remoteHeadSha, tree: { sha: remoteTreeSha } }), { status: 200 })
+      }
+      if (target === `https://api.github.com/repos/huangbai-AI/multi-script-skill/git/trees/${remoteTreeSha}?recursive=1` && method === 'GET') {
+        return new Response(JSON.stringify({
+          sha: remoteTreeSha,
+          truncated: false,
+          tree: remoteTrees.get(remoteTreeSha) || [],
+        }), { status: 200 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill/git/blobs' && method === 'POST') {
+        const raw = Buffer.from(JSON.parse(init.body).content, 'base64')
+        return new Response(JSON.stringify({ sha: computeGitBlobSha1(raw) }), { status: 201 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill/git/trees' && method === 'POST') {
+        const body = JSON.parse(init.body)
+        lastTreePostPayload = body
+        const nextTreeSha = `multi_tree_v${++treeCounter}`
+        const baseNodes = body.base_tree ? (remoteTrees.get(body.base_tree) || []) : []
+        const nodeMap = new Map(baseNodes.map(n => [n.path, n]))
+        for (const n of body.tree) {
+          if (n.sha === null) nodeMap.delete(n.path)
+          else nodeMap.set(n.path, { path: n.path, mode: n.mode, type: 'blob', sha: n.sha })
+        }
+        remoteTrees.set(nextTreeSha, [...nodeMap.values()])
+        return new Response(JSON.stringify({ sha: nextTreeSha }), { status: 201 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill/git/commits' && method === 'POST') {
+        const body = JSON.parse(init.body)
+        const nextCommit = `${treeCounter}22222200000000000000000000000000000000${treeCounter}`
+        remoteTreeSha = body.tree
+        return new Response(JSON.stringify({ sha: nextCommit }), { status: 201 })
+      }
+      if (target === 'https://api.github.com/repos/huangbai-AI/multi-script-skill/git/refs/heads/main' && method === 'PATCH') {
+        remoteHeadSha = JSON.parse(init.body).sha
+        return new Response(JSON.stringify({ ref: 'refs/heads/main', object: { sha: remoteHeadSha } }), { status: 200 })
+      }
+      return new Response('unexpected ' + method + ' ' + target, { status: 500 })
+    }
+
+    try {
+      // 1) 初始上传包含 SKILL.md + scripts/run.sh + scripts/parse.py + references/spec.md 的完整多文件包并推送到 GitHub
+      const fullZip = createZipBuffer([
+        { path: 'multi-script-skill/SKILL.md', data: Buffer.from('---\nname: multi-script-skill\ndescription: 多脚本技能初始版\n---\n# 多脚本技能 v1\n', 'utf8') },
+        { path: 'multi-script-skill/scripts/run.sh', data: Buffer.from('#!/bin/sh\necho "run v1"\n', 'utf8') },
+        { path: 'multi-script-skill/scripts/parse.py', data: Buffer.from('#!/usr/bin/env python3\nprint("parse v1")\n', 'utf8') },
+        { path: 'multi-script-skill/references/spec.md', data: Buffer.from('# 参考规范文档\n保留测试\n', 'utf8') },
+      ])
+      const stFull = await realFetch(endpoint + '?skillPackage=1&name=multi-script-skill.zip', {
+        method: 'PUT',
+        headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' },
+        body: fullZip,
+      })
+      const stFullJson = await stFull.json()
+      assert.equal(stFullJson.singleFileUpload, false)
+
+      const createdRes = await post('skills.save', {
+        packageToken: stFullJson.packageToken,
+        githubUrl: 'https://github.com/huangbai-AI/multi-script-skill',
+      }, adminCookie)
+      assert.equal(createdRes.status, 200)
+      const skillId = createdRes.data.saved.id
+      assert.equal(createdRes.data.saved.fileCount, 4)
+
+      // 模拟远端仓库里甚至还有一个远端独有的资源文件 assets/remote-only.json
+      const currentRemoteTree = remoteTrees.get(remoteTreeSha) || []
+      currentRemoteTree.push({
+        path: 'assets/remote-only.json',
+        mode: '100644',
+        type: 'blob',
+        sha: computeGitBlobSha1(Buffer.from('{"keep":true}\n', 'utf8')),
+      })
+      remoteTrees.set(remoteTreeSha, currentRemoteTree)
+
+      // 2) 现在仅单独上传一个 SKILL.md 单文件更新该已有 Skill！
+      const updatedDocOnly = Buffer.from(
+        '---\nname: multi-script-skill\ndescription: 多脚本技能仅改说明 v2\n---\n# 多脚本技能 v2（单文件补交说明）\n',
+        'utf8',
+      )
+      const stSingleMd = await realFetch(endpoint + '?skillPackage=1&name=SKILL.md', {
+        method: 'PUT',
+        headers: { cookie: adminCookie, 'Content-Type': 'text/markdown' },
+        body: updatedDocOnly,
+      })
+      assert.equal(stSingleMd.status, 201)
+      const stSingleJson = await stSingleMd.json()
+      assert.equal(stSingleJson.singleFileUpload, true, '单独上传 SKILL.md 必须识别为 singleFileUpload=true')
+
+      const patchSave = await post('skills.save', {
+        id: skillId,
+        packageToken: stSingleJson.packageToken,
+        githubUrl: 'https://github.com/huangbai-AI/multi-script-skill',
+      }, adminCookie)
+      assert.equal(patchSave.status, 200)
+      assert.equal(patchSave.data.githubSync?.pushed, true)
+
+      // 3) 核验工作台记录与下载的 zip 安装包：4 个原有文件 100% 完整保留，仅 SKILL.md 更新为 v2，且脚本可执行权限保留
+      assert.equal(patchSave.data.saved.fileCount, 4)
+      assert.deepEqual(patchSave.data.saved.files.sort(), [
+        'SKILL.md',
+        'references/spec.md',
+        'scripts/parse.py',
+        'scripts/run.sh',
+      ])
+      assert.match(patchSave.data.saved.skillMarkdown, /单文件补交说明/)
+
+      const dlRes = await realFetch(`${endpoint}?skillDownload=${encodeURIComponent(skillId)}`, {
+        headers: { cookie: adminCookie },
+      })
+      assert.equal(dlRes.status, 200)
+      const dlEntries = parseZipBuffer(Buffer.from(await dlRes.arrayBuffer()))
+      assert.deepEqual(dlEntries.map(e => e.path).sort(), [
+        'multi-script-skill/SKILL.md',
+        'multi-script-skill/references/spec.md',
+        'multi-script-skill/scripts/parse.py',
+        'multi-script-skill/scripts/run.sh',
+      ])
+      const dlMd = dlEntries.find(e => e.path.endsWith('/SKILL.md')).data.toString('utf8')
+      const dlRunSh = dlEntries.find(e => e.path.endsWith('/scripts/run.sh'))
+      assert.match(dlMd, /单文件补交说明/)
+      assert.equal(dlRunSh.data.toString('utf8'), '#!/bin/sh\necho "run v1"\n')
+      assert.ok(((dlRunSh.mode || 0) & 0o111) !== 0, '保留的原有脚本仍应具备可执行权限')
+
+      // 4) 核验 GitHub 树更新请求与远端最终目录树：严禁发出任何 sha: null 删除项，原有脚本与远端独有资源均 100% 保留
+      assert.ok(lastTreePostPayload?.base_tree, '单文件补交必须基于远端 base_tree 增量提交')
+      assert.equal(lastTreePostPayload.tree.some(n => n.sha === null), false, '单文件补交严禁在 Git tree 中生成任何删除项')
+      assert.deepEqual(lastTreePostPayload.tree.map(n => n.path), ['SKILL.md'])
+
+      const finalRemotePaths = (remoteTrees.get(remoteTreeSha) || []).map(n => n.path).sort()
+      assert.deepEqual(finalRemotePaths, [
+        'SKILL.md',
+        'assets/remote-only.json',
+        'references/spec.md',
+        'scripts/parse.py',
+        'scripts/run.sh',
+      ])
+
+      // 5) 新建模式下单独上传 SKILL.md 遇到重名点「直接更新」（overwriteExisting: true 无 id）同样保留原包与远端全部脚本
+      const stOverwriteMd = await realFetch(endpoint + '?skillPackage=1&name=SKILL.md', {
+        method: 'PUT',
+        headers: { cookie: adminCookie, 'Content-Type': 'text/markdown' },
+        body: Buffer.from('---\nname: multi-script-skill\ndescription: 重名直接更新单文件说明 v3\n---\n# 多脚本技能 v3\n', 'utf8'),
+      })
+      const stOverwriteJson = await stOverwriteMd.json()
+      const overwriteMdSave = await post('skills.save', {
+        overwriteExisting: true,
+        packageToken: stOverwriteJson.packageToken,
+        githubUrl: 'https://github.com/huangbai-AI/multi-script-skill',
+      }, adminCookie)
+      assert.equal(overwriteMdSave.status, 200)
+      assert.equal(overwriteMdSave.data.saved.fileCount, 4)
+      assert.equal(lastTreePostPayload.tree.some(n => n.sha === null), false)
+      assert.deepEqual((remoteTrees.get(remoteTreeSha) || []).map(n => n.path).sort(), [
+        'SKILL.md',
+        'assets/remote-only.json',
+        'references/spec.md',
+        'scripts/parse.py',
+        'scripts/run.sh',
+      ])
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  await t.test('seed-* 旧同步版本号修复专项：contentHash 未变时本机修改准确判定为单向本机改动而非双向冲突', async () => {
+    resetRememberedSyncedHashes()
+
+    // 场景 1：本机 .vf-sync.json 记录了旧 seed-* 版本号与上次安装内容哈希 localHash（与当前云端 contentHash 一致），本机修改后应为 local_modified
+    const cmpWithLocalHash = compareSkillWithLocal(
+      {
+        slug: 'short-video-cover-generator',
+        contentHash: 'f7a1486d9a176449',
+        versionHash: 'f7a1486d9a176449',
+      },
+      {
+        supported: true,
+        skills: {
+          'short-video-cover-generator': {
+            slug: 'short-video-cover-generator',
+            contentHash: 'e5db744b5fee15af',
+            syncedHash: 'seed-5482c5935556',
+            localHash: 'f7a1486d9a176449',
+            syncedAt: '2026-12-21T09:07:41.658Z',
+            fileCount: 75,
+          },
+        },
+      },
+    )
+    assert.equal(cmpWithLocalHash.status, 'local_modified')
+    assert.equal(cmpWithLocalHash.needsSync, false)
+
+    // 场景 2：兼容 version + syncedContentHash 结构的同步记录
+    resetRememberedSyncedHashes()
+    const cmpWithSyncedContentHash = compareSkillWithLocal(
+      {
+        slug: 'huangbai-broll-maker',
+        contentHash: '0518bf569ac6d7cc',
+        versionHash: '0518bf569ac6d7cc',
+      },
+      {
+        supported: true,
+        skills: {
+          'huangbai-broll-maker': {
+            slug: 'huangbai-broll-maker',
+            contentHash: '9999aaaa8888bbbb',
+            version: 'seed-legacy-broll',
+            syncedContentHash: '0518bf569ac6d7cc',
+            fileCount: 34,
+          },
+        },
+      },
+    )
+    assert.equal(cmpWithSyncedContentHash.status, 'local_modified')
+    assert.equal(cmpWithSyncedContentHash.needsSync, false)
+
+    // 场景 3：旧桌面桥接器未传 localHash（仅传 syncedHash: 'seed-*'），但服务端回填 contentHash 后带 legacyVersionHash 对齐，同样准确识别为 local_modified
+    resetRememberedSyncedHashes()
+    const listRes = await get('?skills=1', adminCookie)
+    const hydratedShort = listRes.data.items.find(i => i.slug === 'short-video-cover-generator')
+    assert.equal(hydratedShort.legacyVersionHash, 'seed-5482c5935556')
+
+    const cmpLegacyBridge = compareSkillWithLocal(
+      hydratedShort,
+      {
+        supported: true,
+        skills: {
+          'short-video-cover-generator': {
+            slug: 'short-video-cover-generator',
+            contentHash: 'edited-on-local-mac',
+            syncedHash: 'seed-5482c5935556',
+            fileCount: 2,
+          },
+        },
+      },
+    )
+    assert.equal(cmpLegacyBridge.status, 'local_modified')
+    assert.equal(cmpLegacyBridge.needsSync, false)
+
+    // 场景 4（BLK-SKILLS-01 真实落盘回归）：通过 installSkillZipToLocal 落盘 seed-* 版本号，单方改本机文件后经 listLocalInstalledSkills 真实读盘（无 legacyVersionHash 兜底），必须透传 localHash 并识别为 local_modified
+    resetRememberedSyncedHashes()
+    const seedZip = createZipBuffer([
+      { path: 'qa-legacy-seed-disk/SKILL.md', data: Buffer.from('---\nname: qa-legacy-seed-disk\ndescription: 初始安装版本\n---\n# 初始版本\n') },
+      { path: 'qa-legacy-seed-disk/scripts/tool.py', data: Buffer.from('print("v1")\n') },
+    ])
+    const installed = await installSkillZipToLocal({
+      slug: 'qa-legacy-seed-disk',
+      versionHash: 'seed-old-001',
+      zipBuffer: seedZip,
+    })
+    assert.equal(installed.ok, true)
+    assert.equal(installed.syncedHash, 'seed-old-001')
+    assert.equal(installed.localHash, installed.contentHash)
+
+    const { codexDir } = resolveLocalSkillRoots()
+    await writeFile(
+      join(codexDir, 'qa-legacy-seed-disk', 'SKILL.md'),
+      '---\nname: qa-legacy-seed-disk\ndescription: 本机单方微调版本\n---\n# 本机单方微调\n',
+      'utf8',
+    )
+    const diskSnapshot = await listLocalInstalledSkills()
+    const diskItem = diskSnapshot.skills['qa-legacy-seed-disk']
+    assert.ok(diskItem)
+    assert.equal(diskItem.syncedHash, 'seed-old-001')
+    assert.equal(diskItem.localHash, installed.contentHash)
+    assert.notEqual(diskItem.contentHash, installed.contentHash)
+
+    const cmpRealDisk = compareSkillWithLocal(
+      {
+        slug: 'qa-legacy-seed-disk',
+        contentHash: installed.contentHash,
+        versionHash: installed.contentHash,
+      },
+      {
+        supported: true,
+        skills: diskSnapshot.skills,
+      },
+    )
+    assert.equal(cmpRealDisk.status, 'local_modified')
+    assert.equal(cmpRealDisk.needsSync, false)
   })
 })
