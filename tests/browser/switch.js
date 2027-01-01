@@ -22,7 +22,7 @@ async function until(ready) {
 await until(() => active() === 'overview' && find('.navitem[href^="#monitor"]'))
 const order = selector => Array.from(document.querySelectorAll(selector), link => link.hash.split('/')[0].slice(1)).join(',')
 for (const selector of ['.navitem', '.mobile-app-tile']) {
-  if (order(selector) !== 'overview,studio,timeline,review,topics,cover,skills,analytics,expenses,attendance,feedback,monitor') issues.push(selector + ' order')
+  if (order(selector) !== 'overview,studio,timeline,review,topics,hotboard,cover,skills,analytics,expenses,attendance,feedback,monitor') issues.push(selector + ' order')
 }
 if (find('a[href^="#deals"]') || find('a[href^="#tasks"]')) issues.push('hidden modules still visible')
 if (order('.mobile-tab[href]') !== 'overview,studio,review,topics') issues.push('mobile tabs')

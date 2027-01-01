@@ -153,7 +153,7 @@ if (!webModal) {
   await sleep(30)
   const dispatchBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('同步到参考库'))
   dispatchBtn?.click()
-  await sleep(60)
+  for (let i = 0; i < 80 && !webModal.querySelector('.vf-alert[data-tone="error"]'); i++) await sleep(25)
   if (!webModal.querySelector('.vf-alert[data-tone="error"]')) {
     issues.push('dispatch error should render Alert[data-tone=error] inside modal')
   }
@@ -164,7 +164,7 @@ if (!webModal) {
   skipCheck?.click()
   await sleep(30)
   dispatchBtn?.click()
-  await sleep(60)
+  for (let i = 0; i < 80 && !document.querySelector('.favorite-report'); i++) await sleep(25)
   if (document.querySelector('.vf-modal[role="dialog"]')) {
     issues.push('modal should close after successful YouTube remote dispatch')
   }
@@ -351,7 +351,7 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
       issues.push('member with topics access should have enabled 同步到参考库 button')
     }
     dispatchBtn?.click()
-    await sleep(60)
+    for (let i = 0; i < 80 && !document.querySelector('.favorite-report'); i++) await sleep(25)
     if (document.querySelector('.vf-modal[role="dialog"]')) {
       issues.push('member YouTube dispatch should close modal on 200')
     }
