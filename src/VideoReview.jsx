@@ -158,7 +158,7 @@ export const resumeLabel = pending => pending?.ready ? '重试同步' : '继续�
 
 function productionSynced(stage, message) {
   if (!stage?.projectId) return
-  window.dispatchEvent(new CustomEvent('vf-production-sync', { detail: { projectId: stage.projectId, message } }))
+  window.dispatchEvent(new CustomEvent('vf-production-sync', { detail: { projectId: stage.projectId, stageKind: stage.kind, message } }))
 }
 
 export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
@@ -311,7 +311,7 @@ export function OriginalDownload({ stage, video }) {
   </Button>
 }
 
-export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploader }) {
+export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploader, displayedVideoId }) {
   const picker = useRef(null)
   const local = useVideoUpload({ stage: uploader ? null : stage, onUploaded, onBusy })
   const {
@@ -353,6 +353,7 @@ export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploa
     {busy && estimate && <small className="video-transfer-rate" role="status">{estimate}</small>}
     {problem && <p className={paused ? 'video-paused' : 'form-error'} role={paused ? 'status' : 'alert'}>{problem}</p>}
     {[...videos].reverse().map((item, index) => {
+      if (item.id === displayedVideoId) return null
       const ver = videoVersion(stage, item, videos.length - 1 - index)
       return <div className="uploaded-video" key={item.id}>
         <Clapperboard size={16}/><span title={item.name}>第 {ver} 版 · {item.name}</span>

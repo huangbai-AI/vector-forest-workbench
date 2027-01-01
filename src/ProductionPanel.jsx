@@ -1,13 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Bot, Check, ChevronDown, Circle, CircleCheck, Clipboard, Clapperboard, History, Network, Play, Send, UserRound, X } from 'lucide-react'
+import { ArrowUpRight, Bot, Check, ChevronDown, Clipboard, History, Network, Send, X } from 'lucide-react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button } from './components/ui/button.jsx'
 import { watchRefresh } from './background-refresh.js'
 import { getLocalDeviceSnapshot, hasLocalDeviceBridge, syncLocalDeviceNow, acceptAndLaunchLocalDispatch } from './local-device-bridge.js'
-import { videoReviewLink } from './model.js'
 import { reviewDate } from './review-list.js'
-import { deliverables, productionGroups } from './production-model.js'
-import { isProjectClosed, workflowSteps } from './studio-model.js'
+import { deliverables } from './production-model.js'
+import { workflowSteps } from './studio-model.js'
 import './production.css'
 
 const assistantNames = {
@@ -18,11 +17,11 @@ const assistantNames = {
 
 const dispatchLabels = { pending: '等待接单', running: '正在执行', succeeded: '已交回', failed: '执行失败', canceled: '已取消', rejected: '已拒绝' }
 
-function useDispatches(projectId) {
-  const [list, setList] = useState([])
-  const [error, setError] = useState('')
+export function useDispatches(projectId) {
+  const [result, setResult] = useState(null)
   const [revision, setRevision] = useState(0)
   useEffect(() => {
+    if (!projectId) return
     let controller
     async function load() {
       controller?.abort()
@@ -33,17 +32,19 @@ function useDispatches(projectId) {
         if (!res.ok) throw new Error()
         const data = await res.json()
         if (!signal.aborted) {
-          setList(data.dispatches)
-          setError('')
+          setResult({ projectId, list: data.dispatches })
         }
       } catch {
-        if (!signal.aborted) setError('暂时无法刷新本机任务')
+        if (!signal.aborted) setResult(previous => ({
+          projectId, list: previous?.projectId === projectId ? previous.list : [], error: '暂时无法刷新本机任务',
+        }))
       }
     }
     load()
     const stop = watchRefresh(load, 8000)
     return () => { stop(); controller?.abort() }
   }, [projectId, revision])
+  const { list = [], error } = result?.projectId === projectId ? result : {}
   return { list, error, refresh: () => setRevision(r => r+1) }
 }
 
@@ -85,7 +86,7 @@ async function copyTask(text) {
   }
 }
 
-function LocalTask({ project, step, snapshot, request, dispatches }) {
+export function LocalTask({ project, step, snapshot, request, dispatches }) {
   const [brief, setBrief] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -205,9 +206,9 @@ export function DeliveryList({ items, onUse }) {
 }
 
 // The diagram is a reference inside the project, not another workspace or source of status.
-function ProcessMap() {
+export function ProcessMap() {
   return <Dialog.Root>
-    <Dialog.Trigger asChild><Button size="sm" variant="outline"><Network/>查看流程图</Button></Dialog.Trigger>
+    <Dialog.Trigger asChild><Button variant="outline"><Network/>查看流程图</Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="prod-overlay"/>
       <Dialog.Content className="prod-map" aria-describedby={undefined}>
@@ -231,83 +232,20 @@ function ProcessMap() {
   </Dialog.Root>
 }
 
-export default function ProductionPanel({ initialStep, project, snapshot, onStep, request, canViewReview }) {
-  const { actions, events, steps } = snapshot
-  const [selection, setSelection] = useState(initialStep || '')
-  const nodes = useRef(null)
-  const dispatches = useDispatches(project.id)
-  const byKey = Object.fromEntries(steps.map(s => [s.key, s]))
-  const current = (Object.hasOwn(byKey, selection) && byKey[selection]) || byKey[actions[0]?.stepKey] || byKey[events[0]?.stepKey] || steps[0]
-  React.useLayoutEffect(() => {
-    const rail = nodes.current
-    function centerStep() {
-      if (rail.scrollWidth <= rail.clientWidth) return
-      const selected = rail.querySelector('[aria-pressed=true]').getBoundingClientRect()
-      rail.scrollLeft += selected.left - rail.getBoundingClientRect().left + (selected.width - rail.clientWidth) / 2
-    }
-    centerStep()
-    const observer = new ResizeObserver(centerStep)
-    observer.observe(rail)
-    return () => observer.disconnect()
-  }, [current.key])
-  const currentAction = actions.find(a => a.stepKey === current.key)
-  const entry = project.workflow?.steps?.[current.key]
-  const reviewLink = canViewReview && current.videoId && !current.archived && videoReviewLink(current.stageId, current.videoId)
-  const activeTask = key => dispatches.list.find(d => d.stepKey === key && ['pending','running'].includes(d.status))
-  return <section className="production" aria-label="项目生产进度">
-    <div className="prod-head">
-      <div><h3>当前待办</h3>
-        {actions.length ? actions.map(a => <button type="button" key={a.stepKey} onClick={() => setSelection(a.stepKey)}>
-          <b>{a.who}</b> · {a.what}{a.when && a.when !== '待排期' ? ' · ' + a.when : ''} <ArrowRight size={14}/>
-        </button>) : <small>暂无待办</small>}
-      </div>
-      <ProcessMap/>
-    </div>
-    <div className="prod-layout">
-      <div ref={nodes} className="prod-nodes">
-        {productionGroups.map(([title, keys]) => <div key={title}><h4>{title}</h4>
-          {keys.map(key => {
-            const s = byKey[key]
-            const job = activeTask(key)
-            return <button type="button" key={key} aria-pressed={current.key === key} onClick={() => setSelection(key)}>
-              {s.status === 'done' ? <CircleCheck size={15}/> : <Circle size={13}/>}
-              <span>{s.label}</span>
-              <small data-state={s.status}>{job ? dispatchLabels[job.status] : s.statusLabel}</small>
-            </button>
-          })}
-        </div>)}
-      </div>
-      <div className="prod-side">
-        <article className="prod-card">
-          <div className="prod-row"><h3>{current.label}</h3><small data-state={current.status}>{current.statusLabel}</small></div>
-          <div className="prod-row"><span><UserRound size={15}/>{currentAction?.who || current.owner}</span>
-            {current.updates.length > 0 && <small>上游已更新，待核对</small>}
-          </div>
-          <p>{deliverables[current.key]}</p>
-          {current.videoId && <div className="prod-video">
-            <Clapperboard size={18}/><div><strong>{current.kind} · 第 {current.version} 版</strong>
-              <p>{current.videoName}{current.archived ? ' · 已归档' : ''}{current.open > 0 ? ' · ' + current.open + ' 条待改' : ''}</p>
-            </div>
-            {reviewLink && <Button asChild variant="outline" size="sm"><a href={reviewLink}><Play/>打开审片</a></Button>}
-          </div>}
-          {current.reason && <p>退回原因 · {current.reason}</p>}
-          {entry?.text && <details><summary>已保存的工作稿</summary><p className="prod-text">{entry.text}</p></details>}
-          <div className="prod-row">
-            <Button size="sm" onClick={() => onStep(current.key)}>{workflowSteps[current.key].video ? '管理版本' : '打开工作稿'} <ArrowRight/></Button>
-            {entry?.link && <a href={entry.link} target="_blank" rel="noreferrer">查看资料 <ArrowUpRight size={13}/></a>}
-          </div>
-          {current.skill && !isProjectClosed(project) && current.status !== 'skipped' &&
-            <LocalTask key={current.key + '/' + (current.videoId || '')} project={project} step={current} snapshot={snapshot} request={request} dispatches={dispatches}/>}
-          <DeliveryList items={current.received}/>
-        </article>
-        <article className="prod-card">
-          <h3><History size={17}/> 同步记录</h3>
-          {events.length ? <div className="prod-events">{events.map((event,i) => <button key={i} type="button" onClick={() => setSelection(event.stepKey)}>
-            <span><Check size={14}/>{event.title}</span>
-            <small>{event.actorName} · {reviewDate(event.at)}</small>
-          </button>)}</div> : <p>项目交付、视频上传和审核结果会显示在这里。</p>}
-        </article>
-      </div>
+export function SyncHistory({ events, onStep }) {
+  if (!events.length) return null
+  return <section className="prod-history" aria-label="同步记录">
+    <h3><History size={16}/>同步记录</h3>
+    <div className="prod-events">
+      {events.map((event,i) => <button type="button" key={i} onClick={() => onStep(event.stepKey)}>
+        <span><Check size={14}/>{event.title}</span>
+        <small>{event.actorName} · {reviewDate(event.at)}</small>
+      </button>)}
     </div>
   </section>
+}
+
+export function dispatchStatus(dispatches, key) {
+  const job = dispatches.list.find(d => d.stepKey === key && ['pending', 'running'].includes(d.status))
+  return job && dispatchLabels[job.status]
 }

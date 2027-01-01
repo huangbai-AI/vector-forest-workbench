@@ -142,7 +142,7 @@ export function PersistentToastStack({ items, onOpenItem, onDismiss, onDismissAl
 
           <div className="persistent-toast-actions">
             <Button size="sm" variant="ghost" onClick={() => onDismiss(item.key)}>知道了</Button>
-            <Button size="sm" onClick={() => onOpenItem(item)}>{item.productionOnly ? '查看项目生产' : '立即去查看'}</Button>
+            <Button size="sm" onClick={() => onOpenItem(item)}>{item.productionOnly ? '查看项目任务' : '立即去查看'}</Button>
           </div>
         </article>
       ))}
@@ -321,7 +321,7 @@ export function NotificationCenter({
                         className="notify-jump-link"
                         onClick={() => onOpenItem(item)}
                       >
-                        <span>{item.videoAvailable ? '定位到审片版本' : item.productionOnly ? '查看项目生产' : '打开项目协作'}</span>
+                        <span>{item.videoAvailable ? '定位到审片版本' : item.productionOnly ? '查看项目任务' : '打开项目协作'}</span>
                         <ArrowUpRight size={13}/>
                       </button>
                       {item.videoAvailable && onOpenStudio && (
@@ -330,7 +330,7 @@ export function NotificationCenter({
                           className="notify-secondary-btn"
                           onClick={() => onOpenStudio(item)}
                         >
-                          {item.studioStep === 'production' ? '项目生产' : '项目协作'}
+                          项目协作
                         </button>
                       )}
                       {unread && (

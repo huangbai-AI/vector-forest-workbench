@@ -223,14 +223,15 @@ async function main() {
       })
       stageId = ws.stages?.filter(s => s.projectId === matched.project.id && s.kind === (matched.inferredStageKind || '视频初稿')).at(-1)?.id
     }
+    const stageKind = matched.stage?.kind || matched.inferredStageKind || '视频初稿'
     const uploaded = await uploadVideoToStage(stageId, abs, matched.willReplaceOldest?.id)
     console.log(JSON.stringify({
       ok: true,
       project: matched.project,
-      stage: { id: stageId, kind: matched.stage?.kind || matched.inferredStageKind },
+      stage: { id: stageId, kind: stageKind },
       nextVersion: matched.nextVersion,
       video: uploaded,
-      productionUrl: `${origin}/#studio/${matched.project.id}/production`,
+      productionUrl: `${origin}/#studio/${matched.project.id}/${stageKind === '口播粗剪' ? 'aroll' : 'fine'}`,
       syncNote: '视频版本已同步至项目生产进度，仍需自检和提审。',
       reviewUrl: `${origin}/#review/${stageId}/${uploaded.videoId}`,
     }, null, 2))
