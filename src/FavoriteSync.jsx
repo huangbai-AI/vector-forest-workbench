@@ -3,13 +3,10 @@ import { FolderSync, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Alert, Checkbox, Modal } from './components/ui/controls.jsx'
 import { canonicalPostKey, favoriteKey, favoriteStart } from './favorite-rules.js'
-import { canUserViewModule } from './modules.js'
 import { shanghaiDate } from './topic-week.js'
 
 const PLATFORM_CHOICES = [
-  ['all', '抖音 + 小红书 + YouTube'],
   ['both', '抖音 + 小红书'],
-  ['youtube', '仅 YouTube（点赞+稍后观看）'],
   ['douyin', '仅抖音'],
   ['xiaohongshu', '仅小红书'],
 ]
@@ -116,9 +113,10 @@ function start(user, items, syncOptions = {}) {
   const hostBridge = bridge()
   if (!hostBridge) return false
 
-  const platforms = Array.isArray(syncOptions.platforms) && syncOptions.platforms.length
-    ? syncOptions.platforms
-    : ['douyin', 'xiaohongshu']
+  const requested = Array.isArray(syncOptions.platforms)
+    ? syncOptions.platforms.filter(p => p === 'douyin' || p === 'xiaohongshu')
+    : []
+  const platforms = requested.length ? [...new Set(requested)] : ['douyin', 'xiaohongshu']
   const skipThemeFilter = Boolean(syncOptions.skipThemeFilter)
   const clearCache = Boolean(syncOptions.clearCache)
 
@@ -160,7 +158,7 @@ function start(user, items, syncOptions = {}) {
     .filter(Boolean))]
   const known = [...new Set((items || [])
     .map(i => favoriteKey(i) || canonicalPostKey(i))
-    .filter(k => /^(?:douyin:\d{15,21}|xiaohongshu:[\da-f]{24}|youtube:[A-Za-z0-9_-]{11})$/.test(k)))]
+    .filter(k => /^(?:douyin:\d{15,21}|xiaohongshu:[\da-f]{24})$/.test(k)))]
   hostBridge.postMessage({
     repair,
     accountId: user.id,
@@ -178,85 +176,34 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const sync = useSyncExternalStore(subscribe, () => state)
   const own = sync?.accountId === user.id ? sync : null
   const [modalOpen, setModalOpen] = useState(false)
-  const [platformScope, setPlatformScope] = useState('all')
+  const [platformScope, setPlatformScope] = useState('both')
   const [skipThemeFilter, setSkipThemeFilter] = useState(false)
   const [clearCache, setClearCache] = useState(false)
-  const [remoteDispatching, setRemoteDispatching] = useState(false)
-  const [remoteSuccess, setRemoteSuccess] = useState('')
-  const [remoteError, setRemoteError] = useState('')
   const radioRefs = useRef([])
 
   const selectedPlatforms = platformScope === 'douyin'
     ? ['douyin']
     : platformScope === 'xiaohongshu'
       ? ['xiaohongshu']
-      : platformScope === 'youtube'
-        ? ['youtube']
-        : platformScope === 'both'
-          ? ['douyin', 'xiaohongshu']
-          : ['douyin', 'xiaohongshu', 'youtube']
+      : ['douyin', 'xiaohongshu']
 
   useEffect(() => {
     if ((own?.saved || own?.repaired) && !own.running) refresh()
   }, [own?.running])
 
-  const rows = [own?.douyin, own?.xiaohongshu, own?.youtube].filter(Boolean)
+  const rows = [own?.douyin, own?.xiaohongshu].filter(Boolean)
   const sum = key => rows.reduce((total, row) => total + (row[key] || 0), 0)
   const partial = rows.some(row => row.message !== '已读完')
   const since = favoriteStart(shanghaiDate())
   const hasBridge = Boolean(bridge())
-  const canDispatchYoutubeNode = canUserViewModule(user, 'topics')
-  const canRemoteYoutubeSync = !hasBridge && platformScope === 'youtube' && canDispatchYoutubeNode
-  const skipThemeCheckboxLabel = platformScope === 'youtube'
-    ? '不过滤主题关键词（同步点赞达标的全部 YouTube 收藏视频）'
-    : platformScope === 'douyin'
-      ? '不过滤主题关键词（同步近 3 个月点赞达标的全部抖音视频）'
-      : platformScope === 'xiaohongshu'
-        ? '不过滤主题关键词（同步近 3 个月点赞达标的全部小红书视频与图文）'
-        : platformScope === 'both'
-          ? '不过滤主题关键词（同步近 3 个月点赞达标的全部视频与小红书图文）'
-          : '不过滤主题关键词（同步全部点赞达标的收藏视频与小红书图文）'
-
-  async function triggerRemoteYoutubeSync() {
-    if (remoteDispatching) return
-    setRemoteDispatching(true)
-    setRemoteError('')
-    try {
-      const res = await fetch('/api/workbench', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'ops.enqueueTask',
-          input: {
-            kind: 'youtube_favorites',
-            ruleMode: 'favorites',
-            platforms: ['youtube'],
-            title: 'YouTube 点赞与稍后观看同步',
-            overseas: { skipThemeFilter: Boolean(skipThemeFilter) },
-          },
-        }),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error || '派发 YouTube 收藏同步失败')
-      setRemoteError('')
-      setRemoteSuccess('已派发 Mac mini 读取 YouTube「赞过的视频」与「稍后观看」，抓取完成后将自动归入参考库。')
-      setModalOpen(false)
-    } catch (err) {
-      setRemoteSuccess('')
-      setRemoteError(err?.message || '派发 YouTube 收藏同步失败，请稍后重试')
-    } finally {
-      setRemoteDispatching(false)
-    }
-  }
+  const skipThemeCheckboxLabel = platformScope === 'douyin'
+    ? '不过滤主题关键词（同步近 3 个月全部抖音收藏视频）'
+    : platformScope === 'xiaohongshu'
+      ? '不过滤主题关键词（同步近 3 个月全部小红书收藏视频与图文）'
+      : '不过滤主题关键词（同步近 3 个月全部收藏视频与小红书图文）'
 
   function triggerSync() {
-    if (canRemoteYoutubeSync) {
-      void triggerRemoteYoutubeSync()
-      return
-    }
     if (!hasBridge || sync?.running || !library) return
-    setRemoteError('')
-    setRemoteSuccess('')
     setModalOpen(false)
     start(user, library.items, {
       platforms: selectedPlatforms,
@@ -275,7 +222,6 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
     }
     if (nextIdx >= 0) {
       event.preventDefault()
-      setRemoteError('')
       setPlatformScope(PLATFORM_CHOICES[nextIdx][0])
       radioRefs.current[nextIdx]?.focus()
     }
@@ -284,27 +230,21 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   return <>
     <Button type="button" variant="outline" className="favorite-sync-btn"
       disabled={!library}
-      onClick={() => {
-        setRemoteError('')
-        setModalOpen(true)
-      }}>
+      onClick={() => setModalOpen(true)}>
       <FolderSync size={15}/>{own?.running ? (own.stopping ? '正在停止…' : '同步中…') : '一键读取收藏夹'}
     </Button>
 
     <Modal
       open={modalOpen}
-      onOpenChange={open => {
-        if (open) setRemoteError('')
-        setModalOpen(open)
-      }}
+      onOpenChange={setModalOpen}
       title="一键读取收藏夹"
       description={hasBridge
-        ? `读取本机 Ego Lite 中符合 AI 六大分类的小红书（${since} 起发布 · ≥2000 赞）、抖音（${since} 起发布 · ≥2000 赞）与 YouTube（赞过的视频 / 稍后观看 · ≥500 赞，不限原视频上传时间），自动去重并在追平上次同步位置后停止。`
-        : `同步符合 AI 六大分类的小红书（${since} 起发布 · ≥2000 赞）、抖音（${since} 起发布 · ≥2000 赞）与 YouTube（赞过的视频 / 稍后观看 · ≥500 赞，不限原视频上传时间），自动去重并在追平上次同步位置后停止。`}
+        ? `读取本机 Ego Lite 中 ${since} 起发布且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`
+        : `同步 ${since} 起发布且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`}
       footer={<>
         <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>取消</Button>
-        <Button type="button" size="sm" disabled={(!hasBridge && !canRemoteYoutubeSync) || Boolean(sync?.running) || remoteDispatching || !library} onClick={triggerSync}>
-          <FolderSync size={14}/>{remoteDispatching ? '正在派发…' : sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : canRemoteYoutubeSync ? '派发节点同步 YouTube' : '开始读取'}
+        <Button type="button" size="sm" disabled={!hasBridge || Boolean(sync?.running) || !library} onClick={triggerSync}>
+          <FolderSync size={14}/>{sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : '开始读取'}
         </Button>
       </>}
     >
@@ -323,10 +263,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
                   aria-checked={checked}
                   tabIndex={checked ? 0 : -1}
                   onKeyDown={e => handlePlatformKeyDown(e, idx)}
-                  onClick={() => {
-                    setRemoteError('')
-                    setPlatformScope(val)
-                  }}
+                  onClick={() => setPlatformScope(val)}
                 >
                   {label}
                 </button>
@@ -357,31 +294,12 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         )}
 
         {!hasBridge && (
-          <Alert tone="info" title={canRemoteYoutubeSync ? '将通过 Mac mini 抓取节点同步 YouTube 点赞与稍后观看' : !canDispatchYoutubeNode ? '当前账号无选题中台同步权限' : '当前网页环境无法直接读取本机抖音/小红书收藏'}>
-            {canRemoteYoutubeSync
-              ? '请确认节点已登录对应 YouTube 账号，读取完成后将自动去重归入参考库。'
-              : !canDispatchYoutubeNode
-                ? '请联系管理员开启选题中台权限后再发起收藏同步。'
-                : '抖音与小红书收藏请在桌面端工作台中读取；若只需同步 YouTube，可在上方切换为「仅 YouTube（点赞+稍后观看）」。'}
-          </Alert>
-        )}
-        {remoteError && !hasBridge && (
-          <Alert tone="error" title="派发失败">
-            {remoteError}
+          <Alert tone="info" title="请在 Mac 桌面端同步收藏夹">
+            网页端无法直接读取本机浏览器收藏，请在 Mac 桌面端打开向量森林工作台，并确认 Ego Lite 已登录对应的小红书或抖音账号。
           </Alert>
         )}
       </div>
     </Modal>
-
-    {remoteSuccess && !own && !modalOpen && (
-      <div className="favorite-report" role="status">
-        <div>
-          <strong>YouTube 点赞与稍后观看同步</strong>
-          <p>{remoteSuccess}</p>
-        </div>
-        <button type="button" aria-label="关闭同步结果" onClick={() => setRemoteSuccess('')}><X size={16}/></button>
-      </div>
-    )}
 
     {own && <div className="favorite-report" role="status">
       <div>
@@ -391,8 +309,8 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         {!!own.saved && <button type="button" onClick={() => { refresh(); showWeek() }}>去参考库查看</button>}
         {own.error && <p>{own.error}</p>}
         {own.install && <a href="https://lite.ego.app/" target="_blank" rel="noreferrer">下载 Ego Lite</a>}
-        {!own.error && <p>抖音/小红书 {since} 起发布 ≥2000 赞 · YouTube ≥500 赞（不限上传时间） · {own.skipThemeFilter ? '不限主题关键词' : 'AIGC教程、设计教程、VibeCoding教程、AI办公教程、AI内容与其他AI灵感'} · 自动去重归入参考库</p>}
-        {rows.map(row => <p key={row.platform}>{row.platform === 'douyin' ? '抖音' : row.platform === 'youtube' ? 'YouTube' : '小红书'} · 已读 {row.read} 条 · {row.message}</p>)}
+        {!own.error && <p>抖音/小红书 {since} 起发布 · 不限点赞数 · {own.skipThemeFilter ? '不限主题关键词' : 'AIGC教程、设计教程、VibeCoding教程、AI办公教程、AI内容与其他AI灵感'} · 自动去重归入参考库</p>}
+        {rows.map(row => <p key={row.platform}>{row.platform === 'douyin' ? '抖音' : '小红书'} · 已读 {row.read} 条 · {row.message}</p>)}
         {!!rows.length && <p>已收录 {sum('duplicates') + own.repeated} 条 · 已筛除 {sum('filtered') + own.rejected} 条 · 信息不全 {sum('unknown')} 条</p>}
       </div>
       {own.running

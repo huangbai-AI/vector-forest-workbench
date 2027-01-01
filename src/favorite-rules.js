@@ -399,9 +399,8 @@ export function isOwnAuthor(author, authorId, platform) {
 }
 
 export const FAVORITE_MIN_LIKES = {
-  douyin: 2000,
-  xiaohongshu: 2000,
-  youtube: 500,
+  douyin: 0,
+  xiaohongshu: 0,
 }
 
 export function parseFavoriteLikes(raw) {
@@ -451,7 +450,7 @@ export function screenFavorite(row, today, options = {}) {
   const allowedTypes = platform === 'xiaohongshu' ? ['video', 'normal', 'image'] : ['video']
   if (!allowedTypes.includes(row.type)) return { skip: 'invalid' }
   if (isOwnAuthor(row.author, row.authorId, platform)) return { skip: 'own' }
-  const minLikes = Number.isFinite(options?.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 2000)
+  const minLikes = Number.isFinite(options?.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 0)
   const parsedLikes = parseFavoriteLikes(row.likes)
   if (minLikes > 0) {
     if (parsedLikes === null) return { skip: 'unknown' }
