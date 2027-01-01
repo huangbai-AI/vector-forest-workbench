@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Archive, Bell, Check, ChevronDown, Clapperboard, FileText, HardDrive, Plus, Trash2, Upload, X } from 'lucide-react'
+import { Archive, Ellipsis, Search, Check, ChevronDown, Clapperboard, FileText, HardDrive, Plus, Trash2, Upload, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
-import { MemberAvatar } from './components/MemberAvatar.jsx'
+import { Popover } from 'radix-ui'
+import { Tooltip } from './components/ui/controls.jsx'
+import './review-focus.css'
 import VideoReview, { OriginalDownload, VideoDropButton, useVideoUpload, VideoUpload } from './VideoReview.jsx'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { useAccount } from './Account.jsx'
@@ -39,6 +41,7 @@ export default function ReviewWorkspace({
   const [creatingKind, setCreatingKind] = useState('')
   const [syncError, setSyncError] = useState('')
   const [dismissedNotice, setDismissedNotice] = useState('')
+  const [finding, setFinding] = useState(false)
   const [teamScope, setTeamScope] = useState('all')
   const [teamQuery, setTeamQuery] = useState('')
   const [storageStats, setStorageStats] = useState(null)
@@ -272,11 +275,6 @@ export default function ReviewWorkspace({
     : teamScope === 'returned' ? '暂无已退回视频'
     : teamScope === 'project' ? '当前项目暂无视频' : '上传成功后全员可见'
 
-  const projectLatest = useMemo(() =>
-    project ? teamVideos.find(row => row.project.id === project.id) : null,
-    [teamVideos, project?.id]
-  )
-
   const isTosMode = storageStats?.mode === 'volc-tos' || Boolean(storageStats?.tosEnabled)
   const isDiskLow = Number.isFinite(storageStats?.freeBytes) && (
     isTosMode
@@ -284,6 +282,125 @@ export default function ReviewWorkspace({
       : (storageStats?.mode === 'local' && storageStats.freeBytes < 20 * (1024 ** 3))
   )
   const visibleMissingNotice = missingNotice && missingNotice !== dismissedNotice ? missingNotice : ''
+
+  const storageText = (isTosMode || storageStats?.mode === 'local') && [
+    isTosMode
+      ? `火山云上海存储桶（${storageStats.bucket || '已启用'}） · 审片占用 ${formatStorageBytes(storageStats.tosReviewBytes ?? storageStats.reviewBytes)} · 全桶纳管 ${formatStorageBytes(storageStats.tosTotalBytes || 0)}`
+      : `审片占用 ${formatStorageBytes(storageStats.reviewBytes)}`,
+    Number.isFinite(storageStats.freeBytes) && `服务器磁盘剩余 ${formatStorageBytes(storageStats.freeBytes)}`,
+    isDiskLow && '空间不足，请及时清理',
+  ].filter(Boolean).join(' · ')
+  const latest = teamVideos.find(row => row.project.id === project?.id)
+  const pendingCount = teamVideos.filter(row => row.video.review?.status === 'submitted').length
+
+  function renderToolbar(versionPicker, copyButton) {
+    return <div className="review-workspace-toolbar review-focus">
+      <Dialog.Root open={finding} onOpenChange={setFinding}>
+        <Dialog.Trigger asChild>
+          <Button variant="outline" className="review-find" aria-label={pendingCount ? `找视频，待审 ${pendingCount}` : '找视频'} title="找视频">
+            <Search size={16}/><span>找视频</span>{pendingCount > 0 && <strong>待审 {pendingCount}</strong>}
+          </Button>
+        </Dialog.Trigger>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay"/>
+          <Dialog.Content className="dialog-content review-finder" aria-describedby={undefined}>
+            <header><Dialog.Title>找视频</Dialog.Title>
+              <Dialog.Close asChild><Button variant="ghost" aria-label="关闭"><X size={16}/></Button></Dialog.Close>
+            </header>
+            <div className="review-search-tools">
+              {(teamVideos.length > 0 || teamQuery) && (
+                <input
+                  className="review-team-search"
+                  type="search"
+                  value={teamQuery}
+                  onChange={e => setTeamQuery(e.target.value)}
+                  placeholder="搜项目 / 文件名 / 上传人…"
+                  aria-label="搜索团队审片视频"
+                />
+              )}
+              <div className="review-team-filter-group" role="group" aria-label="快速筛选视频">
+                {[
+                  ['all', `全部 ${allCount}`],
+                  ...(project ? [['project', '当前项目']] : []),
+                  ['submitted', `待审 ${submittedCount}`],
+                  ['returned', '已退回'],
+                ].map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={teamScope === key} onClick={() => setTeamScope(key)}>{label}</button>
+                ))}
+              </div>
+              {hasTeamFilter && <Button type="button" variant="outline" onClick={() => {
+                setTeamScope('all')
+                setTeamQuery('')
+              }}>{filteredTeamVideos.length || !teamVideos.length ? '清空筛选' : `查看全部 ${teamVideos.length} 条`}</Button>}
+            </div>
+            <div className="review-matches" key={teamScope + ':' + teamQuery}>
+              {!filteredTeamVideos.length && <p role="status">{emptyResults}</p>}
+              {(teamScope === 'submitted' ? pendingReviews : filteredTeamVideos).map(row => (
+                <button key={row.video.id} type="button" aria-label={reviewVideoLabel(row, project?.id)} aria-current={selectedId === row.video.id} disabled={uploading}
+                  onClick={() => { selectVideo(row.video.id, row.stage); setFinding(false) }}>
+                  <span><b>{row.project.name}</b>{row === latest && row.video.id !== video?.id && '（本项目最新）'} · {stageDisplayLabel(row.stage)} · 第 {row.version} 版
+                    <small>{[row.video.name, row.video.uploadedBy?.name, row.video.review?.submitter, reviewDate(row.video.createdAt),
+                      row.video.openCommentCount > 0 ? `待改 ${row.video.openCommentCount} 条` : row.video.hasComments && '有批注'].filter(Boolean).filter((v,i,a) => a.indexOf(v) === i).join(' · ')}</small>
+                  </span>
+                  <span>{reviewStatusLabel(row.video)}{selectedId === row.video.id && <Check size={14}/>}</span>
+                </button>
+              ))}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+      {(project || missingProject) && <>
+        <label className="review-project-select" title={project?.name}>
+          <select disabled={uploading} aria-label="选择审片项目" value={project?.id || ''} onChange={event => {
+            setDismissedNotice('')
+            setSelection({ projectId: event.target.value })
+          }}>
+            {!project && <option value="" disabled>选择在用项目…</option>}
+            {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select><ChevronDown size={14}/>
+        </label>
+        {project && reviewStages.length > 0 && (
+          <label className="review-stage-select" title={stageDisplayLabel(stage)}>
+            <select disabled={uploading} aria-label="选择审片阶段" value={stage?.id || ''} onChange={event => {
+              setDismissedNotice('')
+              setSelection({ projectId: project.id, stageId: event.target.value })
+            }}>
+              {reviewStages.map(item => <option key={item.id} value={item.id}>{stageDisplayLabel(item)}</option>)}
+            </select><ChevronDown size={14}/>
+          </label>
+        )}
+      </>}
+      {versionPicker}
+      <div className="review-focus-actions">
+        {storageText && <Popover.Root>
+          <Tooltip label={storageText} side="bottom">
+            <Popover.Trigger asChild>
+              <Button variant="ghost" aria-label="存储空间" className={isDiskLow ? 'storage-low' : ''}>
+                <HardDrive size={16}/>{isDiskLow && '空间不足'}
+              </Button>
+            </Popover.Trigger>
+          </Tooltip>
+          <Popover.Portal><Popover.Content sideOffset={6} collisionPadding={12} className="review-info" aria-label="存储空间">{storageText}</Popover.Content></Popover.Portal>
+        </Popover.Root>}
+        {project && <Popover.Root>
+          <Popover.Trigger asChild><Button variant="ghost" aria-label="更多操作" title="更多操作"><Ellipsis size={18}/></Button></Popover.Trigger>
+          <Popover.Portal><Popover.Content align="end" sideOffset={6} collisionPadding={12} className="review-info" aria-label="更多操作">
+            <strong>{project.name}</strong>
+            {owners.length > 0 && <span>负责人 · {owners.map(person => person.name).join('、')}</span>}
+            {viewingVideo && <span>{viewingVideo.name} · {reviewStatusLabel(viewingVideo)}</span>}
+            {project?.link && <Button variant="outline" size="sm" asChild><a href={project.link} target="_blank" rel="noopener noreferrer"><FileText size={15}/>项目文档</a></Button>}
+            {stage?.link && <Button variant="outline" size="sm" asChild><a href={stage.link} target="_blank" rel="noopener noreferrer">阶段资料</a></Button>}
+            {stage?.reviewUrl && <Button variant="outline" size="sm" asChild><a href={stage.reviewUrl} target="_blank" rel="noopener noreferrer">外部审片</a></Button>}
+            {video && !isViewingArchived && <OriginalDownload stage={stage} video={video}/>}
+          </Popover.Content></Popover.Portal>
+        </Popover.Root>}
+        {copyButton}
+        {project && stage && (video || archivedVideo) && (
+          <VideoDropButton key={stage.id} version stage={stage} uploader={sharedUploader} onClick={openUploadModal} disabled={uploading} onBusy={setUploading} onUploaded={uploaded}/>
+        )}
+      </div>
+    </div>
+  }
 
   return <section className="review-workspace">
     {(syncError || refreshProblem) && <p className="form-error" role="alert">{syncError || refreshProblem}</p>}
@@ -293,115 +410,7 @@ export default function ReviewWorkspace({
       <Button type="button" size="xs" variant="ghost" onClick={() => setDismissedNotice(missingNotice)}>知道了</Button>
     </div>}
 
-    <div className="review-top-row">
-      <div className="review-team-list">
-        <div className="review-team-filter-group" role="group" aria-label="快速筛选视频">
-          {[
-            ['all', `全部 ${allCount}`],
-            ...(project ? [['project', '当前项目']] : []),
-            ['submitted', `待审 ${submittedCount}`],
-            ['returned', '已退回'],
-          ].map(([key, label]) => (
-            <button key={key} type="button" aria-pressed={teamScope === key} onClick={() => setTeamScope(key)}>{label}</button>
-          ))}
-        </div>
-        {(teamVideos.length > 0 || teamQuery) && (
-          <input
-            className="review-team-search"
-            type="search"
-            value={teamQuery}
-            onChange={e => setTeamQuery(e.target.value)}
-            placeholder="搜项目 / 文件名 / 上传人…"
-            aria-label="搜索团队审片视频"
-          />
-        )}
-        {hasTeamFilter && <Button type="button" variant="outline" onClick={() => {
-          setTeamScope('all')
-          setTeamQuery('')
-        }}>{filteredTeamVideos.length || !teamVideos.length ? '清空筛选' : `查看全部 ${teamVideos.length} 条`}</Button>}
-        <label className="review-team-select">
-          <Clapperboard size={16}/><strong>视频</strong><span>{filteredTeamVideos.length}</span>
-          <select aria-label="团队视频" disabled={uploading || !filteredTeamVideos.length} value={selectedId} onChange={event => {
-            const row = filteredTeamVideos.find(item => item.video.id === event.target.value)
-            if (row) selectVideo(row.video.id, row.stage)
-          }}>
-            {!selectedId && <option value="" disabled hidden>{filteredTeamVideos.length ? '选择匹配的视频' : emptyResults}</option>}
-            {filteredTeamVideos.map(row => <option key={row.video.id} value={row.video.id}>{reviewVideoLabel(row, project?.id)}</option>)}
-          </select><ChevronDown size={14}/>
-        </label>
-        {video && !selectedId && <span className="review-team-current" role="status">
-          当前播放不受影响 · {video.name} · {reviewStatusLabel(video)}
-        </span>}
-        {projectLatest && projectLatest.video.id !== video?.id && filteredTeamVideos.includes(projectLatest) && (
-          <div className="review-latest" role="status">
-            <button type="button" disabled={uploading} onClick={() => selectVideo(projectLatest.video.id, projectLatest.stage)}>
-              本项目最新 · V{projectLatest.version} {projectLatest.video.name}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {(isTosMode || storageStats?.mode === 'local') && (
-        <div
-          className={'review-storage-pill' + (isDiskLow ? ' is-low' : '')}
-          title={
-            isTosMode
-              ? `火山云上海存储桶（${storageStats.bucket || '已启用'}）审片占用 ${formatStorageBytes(storageStats.tosReviewBytes ?? storageStats.reviewBytes)}，全桶累计纳管 ${formatStorageBytes(storageStats.tosTotalBytes || 0)}`
-              : (isDiskLow ? '服务器剩余磁盘不足 20 GB，建议清理大文件或切换火山云 TOS 对象存储' : '当前服务器审片视频目录占用与所在磁盘剩余可用容量')
-          }
-          role="status"
-        >
-          <HardDrive size={13}/>
-          <span>{isTosMode ? `火山云桶审片 ${formatStorageBytes(storageStats.tosReviewBytes ?? storageStats.reviewBytes)}` : `审片占用 ${formatStorageBytes(storageStats.reviewBytes)}`}</span>
-          {Number.isFinite(storageStats.freeBytes) && <span>· {isTosMode ? '服务器盘剩余' : '磁盘剩余'} {formatStorageBytes(storageStats.freeBytes)}</span>}
-        </div>
-      )}
-    </div>
-
-    {(project || missingProject) && <div className="review-workspace-toolbar">
-      <label className="review-project-select">
-        <select disabled={uploading} aria-label="选择审片项目" value={project?.id || ''} onChange={event => {
-          setDismissedNotice('')
-          setSelection({ projectId: event.target.value })
-        }}>
-          {!project && <option value="" disabled>选择在用项目…</option>}
-          {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select><ChevronDown size={14}/>
-      </label>
-      {project && reviewStages.length > 0 && (
-        <label className="review-stage-select">
-          <select disabled={uploading} aria-label="选择审片阶段" value={stage?.id || ''} onChange={event => {
-            setDismissedNotice('')
-            setSelection({ projectId: project.id, stageId: event.target.value })
-          }}>
-            {reviewStages.map(item => <option key={item.id} value={item.id}>{stageDisplayLabel(item)}</option>)}
-          </select><ChevronDown size={14}/>
-        </label>
-      )}
-      {project && <span className="review-workspace-owner">
-        {owners.map(person => <MemberAvatar key={person.id} name={person.name} avatarClassName="topic-avatar"/>)}
-      </span>}
-      {project?.link && <Button variant="outline" size="sm" asChild><a href={project.link} target="_blank" rel="noopener noreferrer"><FileText size={15}/>项目文档</a></Button>}
-      {stage?.link && <Button variant="outline" size="sm" asChild><a href={stage.link} target="_blank" rel="noopener noreferrer">阶段资料</a></Button>}
-      {stage?.reviewUrl && <Button variant="outline" size="sm" asChild><a href={stage.reviewUrl} target="_blank" rel="noopener noreferrer">外部审片</a></Button>}
-      {project && stage && (video || archivedVideo) && (
-        <VideoDropButton key={stage.id} version stage={stage} uploader={sharedUploader} onClick={openUploadModal} disabled={uploading} onBusy={setUploading} onUploaded={uploaded}/>
-      )}
-    </div>}
-
-    {pendingReviews.length > 0 && <div className="review-pending-bar" aria-label="待审片列表">
-      <div className="review-pending-title"><Bell size={14}/><strong>待审片</strong><span>{pendingReviews.length}</span></div>
-      <div className="review-pending-list">
-        {pendingReviews.map(({ project: p, stage: s, video: v, version: ver }) => {
-          const active = p.id === project?.id && s.id === stage?.id && v.id === viewingVideo?.id
-          return <button key={v.id} disabled={uploading} type="button" className={'review-pending-chip' + (active ? ' is-active' : '')}
-            onClick={() => selectVideo(v.id, s)}>
-            <strong>{p.name}</strong>
-            <span>{reviewStatusLabel(v)} · {stageDisplayLabel(s)} V{ver} · {v.name}{v.review?.submitter && ` · ${v.review.submitter}`}</span>
-          </button>
-        })}
-      </div>
-    </div>}
+    {!(viewingVideo && project && stage) && renderToolbar()}
 
     {missingProject ? (
       <section className="review-drop-area">
@@ -414,6 +423,7 @@ export default function ReviewWorkspace({
         key={`${viewingVideo.id}:${isViewingArchived ? 'archived' : 'active'}`}
         localFile={!isViewingArchived ? (localFilesRef.current.get(viewingVideo.id) || null) : null}
         embedded
+        renderToolbar={renderToolbar}
         stage={stage}
         project={project}
         video={viewingVideo}

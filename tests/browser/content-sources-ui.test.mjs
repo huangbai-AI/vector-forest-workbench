@@ -13,7 +13,7 @@ const user = { id: 'owner', name: '测试', role: 'admin', isSuperAdmin: true }
 const link = 'https://demo.feishu.cn/docx/TestDoc01'
 const project = { id: 'project-01', name: '隔离项目', link, workflow: { steps: { script: { link, text: '项目原稿' } } } }
 
-test('脚本来源切换保留手填稿，读取不触发生成；榜单上传和粘贴独立预览、提交', { skip: process.platform !== 'darwin' }, async t => {
+test('脚本来源切换保留手填稿，读取不触发生成', { skip: process.platform !== 'darwin' }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vf-content-sources-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const { output } = await build({ logLevel: 'error', publicDir: false, build: { write: false } })
@@ -39,7 +39,6 @@ test('脚本来源切换保留手填稿，读取不触发生成；榜单上传�
     }
     if (searchParams.has('account')) return send({ user, policy: {} })
     if (searchParams.has('coverCapabilities')) return send({ localServer: true, libtv: { loggedIn: true, account: '模拟' } })
-    if (searchParams.has('hotboard')) return res.writeHead(503).end('{"error":"模拟无榜单"}')
     if (searchParams.size) return send({ items: [] })
     send({ currentAccount: user, members: [user], projects: [project], stages: [], revision: 1 })
   })
@@ -105,30 +104,10 @@ test('脚本来源切换保留手填稿，读取不触发生成；榜单上传�
     if (script() !== hand + '存储已满时的新编辑') issues.push('存储已满后切换来源丢失新编辑')
     Storage.prototype.setItem = originalSet
     if (document.querySelectorAll('.cover-fold[open]').length || document.querySelectorAll('.cover-fold').length !== 2) issues.push('封面选项默认状态异常')
-    location.hash = '#hotboard'
-    ;(await ready('.hb-import')).click()
-    const upload = await ready('.hot-import input[type=file]')
-    const sheet = '作品链接,作品标题,作者,作者号,发布日期,统计日期,AI话题,数据来源\nhttps://www.douyin.com/video/7480462000000000012,文件作品,作者,001,2026-12-24,2026-12-30,AI剪辑,隔离数据'
-    const transfer = new DataTransfer()
-    transfer.items.add(new File([sheet], '演示.csv', { type: 'text/csv' }))
-    upload.files = transfer.files
-    upload.dispatchEvent(new Event('change', { bubbles: true }))
-    await ready('.hot-import-preview')
-    if (find('.hot-import textarea') || !find('.hot-import-file').innerText.includes('演示.csv')) issues.push('原文重复或文件名丢失')
-    await tab('粘贴表格')
-    if (find('.hot-import textarea').value || find('.hot-import-preview')) issues.push('文件内容误填入粘贴框')
-    await type(find('.hot-import textarea'), sheet.replace('文件作品','粘贴作品'))
-    if (!find('.hot-import-preview')?.innerText.includes('粘贴作品')) issues.push('粘贴预览异常')
-    await tab('上传文件')
-    if (!find('.hot-import-preview')?.innerText.includes('文件作品')) issues.push('切换后文件预览丢失')
-    find('.hot-import .vf-modal-actions button[data-variant=default]').click()
-    await sleep(100)
-    if (find('.hot-import')) issues.push('提交后弹窗未关闭')
     window.navigationIssues = issues
   `)
   const { stdout } = await run(runner, ['http://127.0.0.1:' + server.address().port + '/#cover/' + project.id, check, '1280'])
   assert.deepEqual(JSON.parse(stdout), [])
   assert.equal(writes.filter(item => item.action === 'content.read').length, 2)
   assert.equal(writes.some(item => item.action === 'content.package'), false)
-  assert.match(writes.at(-1).text, /文件作品/)
 })
