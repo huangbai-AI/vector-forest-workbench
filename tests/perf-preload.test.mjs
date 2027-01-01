@@ -37,12 +37,18 @@ test('preloadPage 合并并发请求，并对已有缓存快照自动走 sinceRe
   assert.equal(store('topics').read().revision, 9)
   assert.equal(store('topics').preloaded, true)
 
-  // 已有缓存数据时再次预加载自动附带 sinceRevision 与 sinceConfigRevision，unchanged 时不丢失原列表
+  // 旧快照没有周总结版本时从 0 对账，unchanged 时不丢失原列表。
   await preloadPage(store, 'topics')
   assert.equal(urls.length, 2)
-  assert.equal(urls[1], '/api/workbench?topics=1&sinceRevision=9&sinceConfigRevision=3')
+  assert.equal(urls[1], '/api/workbench?topics=1&sinceRevision=9&sinceConfigRevision=3&sinceSummariesRevision=0')
   assert.equal(store('topics').read().items[0].id, 't1')
   assert.equal(store('topics').preloaded, true)
+
+  store('topics').write({ ...store('topics').read(), summariesRevision: 7 })
+  await preloadPage(store, 'topics')
+  assert.equal(urls.length, 3)
+  assert.equal(urls[2], '/api/workbench?topics=1&sinceRevision=9&sinceConfigRevision=3&sinceSummariesRevision=7')
+  assert.equal(store('topics').read().summariesRevision, 7)
 })
 
 test('scheduleIdlePreload 优先在后台预加载选题中台及后续冷栏目', async t => {

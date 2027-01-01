@@ -81,6 +81,7 @@ test('海外巡航 QA 专项离线回归（P0 #1-3 / P1 #4-14 / P2 #15-16）：�
   assert.deepEqual(savedCfg.data.config.keywords, [])
   assert.deepEqual(savedCfg.data.config.overseas, {
     autoBookmark: false,
+    skipThemeFilter: false,
     feedStepsPerPlatform: 5,
     xSearchKeywords: [],
   })
@@ -159,6 +160,7 @@ test('海外巡航 QA 专项离线回归（P0 #1-3 / P1 #4-14 / P2 #15-16）：�
   assert.equal(enqX.status, 200)
   assert.deepEqual(enqX.data.task.overseas, {
     autoBookmark: false,
+    skipThemeFilter: false,
     feedStepsPerPlatform: 60,
     xSearchKeywords: ['AI'],
   })
@@ -738,13 +740,14 @@ def run_isolated(platforms, responder, limit=50, prev=None, ingest_fail=False, d
             "VF_AUTOMATION_API_KEY": "fake-key",
             "VF_TASK_ID": "qtask-qa-1",
             "VF_INGEST_ACTION": "simIngest",
+            "VF_YOUTUBE_KNOWN_IDS_FILE": str(Path(tmp) / "youtube-known-ids.cache"),
         }
         sys.argv = ["vf_macmini_scraper.py"] + (["--dry-run"] if dry else [])
         scope = dict(
             argparse=argparse, json=json, timedelta=timedelta, datetime=datetime, random=random,
             SH_TZ=ZoneInfo("Asia/Shanghai"), sys=sys, os=types.SimpleNamespace(environ=env),
             time=types.SimpleNamespace(sleep=lambda x: None, time=lambda: 1700000000),
-            RUNS_DIR=Path(tmp), BACKUP_EGO_SERVER="none", XHS_ACCOUNT_SLOTS=[],
+            Path=Path, RUNS_DIR=Path(tmp), BACKUP_EGO_SERVER="none", XHS_ACCOUNT_SLOTS=[],
             load_xhs_slot_state=lambda: {}, load_platform_state=lambda: states,
             update_platform_state=lambda k, v: states.update({k: v}),
             post_workbench=post, resolve_douyin_ego_slot=lambda *a: "noop",

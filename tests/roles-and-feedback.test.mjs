@@ -449,6 +449,13 @@ test('身份与模块权限隔离（运维按身份授权、团队管理仅超�
 test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见模块 -> 普通成员侧边栏隐藏且 #monitor 自动重定向 -> 问题反馈提交与超管结单', { skip: process.platform !== 'darwin' }, async t => {
   const uiDir = await mkdtemp(join(tmpdir(), 'vf-roles-ui-'))
   const dataDir = join(uiDir, 'data')
+  // 登录会触发 Skill 自动检查，权限和反馈测试无需访问外部仓库。
+  const prevSkipCli = process.env.WORKBENCH_SKIP_AI_CLI
+  process.env.WORKBENCH_SKIP_AI_CLI = '1'
+  t.after(() => {
+    if (prevSkipCli === undefined) delete process.env.WORKBENCH_SKIP_AI_CLI
+    else process.env.WORKBENCH_SKIP_AI_CLI = prevSkipCli
+  })
   const prevData = process.env.WORKBENCH_DATA
   const prevTeam = process.env.WORKBENCH_TEAM_ACCOUNTS
   const prevInvite = process.env.WORKBENCH_INVITE_ONLY
@@ -463,7 +470,8 @@ test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见
   ])
 
   const { api, serveStaticAsset } = await import('../server.mjs')
-  const distDir = join(process.cwd(), 'dist')
+  // 使用本次源码生成的页面，避免依赖工作区已有的 dist 或测到旧版界面。
+  const distDir = join(uiDir, 'dist')
   const server = createServer((req, res) => {
     if (req.url?.startsWith('/api/')) return api(req, res)
     return serveStaticAsset(distDir, req, res)
@@ -481,6 +489,8 @@ test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见
     await rm(uiDir, { recursive: true, force: true }).catch(() => {})
   })
 
+  const { build } = await import('vite')
+  await build({ logLevel: 'error', publicDir: false, build: { outDir: distDir } })
   const runner = join(uiDir, 'runner')
   const runnerSrc = join(uiDir, 'WebKitRunner.m')
   const scriptFile = join(uiDir, 'verify-roles-feedback.js')
