@@ -1,11 +1,11 @@
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
+import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronDown, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { assignableMembers, dateRange, halfLabel, stagePoint, isProjectClosed, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
-import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, releaseDeliverables, syncedOwner, stageTypesFor, upstreamUpdates, workflowBlockers, workflowGroups, workflowSteps } from './studio-model.js'
+import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, releaseDeliverables, stageTypesFor, workflowSteps } from './studio-model.js'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
-import { VideoUpload } from './VideoReview.jsx'
+import { OriginalDownload, VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, readMaterial } from './project-material.js'
 import { ProjectLinks } from './ProjectPlans.jsx'
 import { StudioInputs, WritingTools, WritingTable, reply as resolveAssistReply } from './StudioTools.jsx'
@@ -13,8 +13,8 @@ import { StudioSources, useStudioProgress } from './StudioProgress.jsx'
 import { hasNativeCliBridge } from './local-cli-bridge.js'
 import './studio.css'
 import './project-handover.css'
-import ProductionPanel, { DeliveryList } from './ProductionPanel.jsx'
-import { productionLabels, productionSnapshot } from './production-model.js'
+import { DeliveryList, LocalTask, ProcessMap, SyncHistory, dispatchStatus, useDispatches } from './ProductionPanel.jsx'
+import { productionGroups, productionLabels, productionSnapshot } from './production-model.js'
 
 const editingSopUrl = import.meta.env.VITE_WORKBENCH_EDITING_SOP_URL?.trim()
 
@@ -38,7 +38,7 @@ function RelatedLinks({ project, stages, step }) {
   </div>
 }
 
-function VideoLane({ stages, step, progress, stepState, onToggleSkip, busySkip }) {
+function VideoLane({ stages, step, node, canViewReview, progress, onToggleSkip, busySkip }) {
   const active = latestStageVideo(stages, step.key)
   const targetStage = active?.stage || stages.find(stage => stageTypesFor(step.key).includes(stage.kind))
   const review = active?.video.review
@@ -46,7 +46,7 @@ function VideoLane({ stages, step, progress, stepState, onToggleSkip, busySkip }
   const rounds = stages.filter(stage => stageTypesFor(step.key).includes(stage.kind))
     .flatMap(stage => stage.videos || []).filter(video => video.review?.status === 'changes_requested').length
 
-  if (stepState === 'skipped' && !active) {
+  if (node.status === 'skipped' && !active) {
     return <div className="studio-video-lane">
       <div className="studio-notice studio-skip-banner">
         <span>本期已跳过「{step.label}」，不阻塞下游制作环节。</span>
@@ -56,29 +56,37 @@ function VideoLane({ stages, step, progress, stepState, onToggleSkip, busySkip }
   }
 
   return <div className="studio-video-lane">
-    {!active && <p className="studio-step-help">可直接在此上传{step.key === 'aroll' ? '口播粗剪' : '精剪视频（初稿与修改版均在此多版本流转）'}，或前往审片中台查看。</p>}
-    {active?.video.archivedAt ? <div className="studio-video-card">
-      <Clapperboard size={20}/><span><strong>{active.video.name}</strong><small>{active.stage.kind} · 视频已自动清理，审核结果已保留</small></span><ReviewBadge review={active.video.review}/>
-    </div> : active && <a className="studio-video-card" href={videoReviewLink(active.stage.id, active.video.id)}>
-      <Clapperboard size={20}/><span><strong>{active.video.name}</strong><small>{active.stage.kind} · 当前最新版本{active.video.uploadedBy?.name && ' · ' + active.video.uploadedBy.name}</small></span><ReviewBadge review={active.video.review} selfReviews={active.video.selfReviews}/><ArrowUpRight size={15}/>
-    </a>}
+    {!active && canViewReview && !targetStage && <p className="studio-step-help">请前往审片中台为本项目上传{step.key === 'aroll' ? '口播粗剪' : '视频初稿'}。</p>}
+    {active && <div className="studio-video-card">
+      <Clapperboard size={20}/>
+      <div>
+        <strong>{active.video.name}</strong>
+        <small>{active.stage.kind} · 第 {node.version} 版{active.video.uploadedBy?.name && ' · ' + active.video.uploadedBy.name}
+          {node.archived && ' · 视频已自动清理，审核结果已保留'}</small>
+      </div>
+      <ReviewBadge review={review} selfReviews={active.video.selfReviews} openCommentCount={node.open}/>
+      {canViewReview && !node.archived && <>
+        <OriginalDownload stage={active.stage} video={active.video}/>
+        <Button size="sm" variant="outline" asChild><a href={videoReviewLink(active.stage.id, active.video.id)}>打开审片<ArrowUpRight size={13}/></a></Button>
+      </>}
+    </div>}
     {rounds >= 3 && <p className="studio-notice">已退回 {rounds} 轮。请先汇总剩余意见，再确定返修与最终验收安排。</p>}
     {comments && comments.id === active?.video.id && <small>共 {comments.total} 条批注 · {comments.open} 条待处理 · {comments.total - comments.open} 条已解决</small>}
     {review?.status === 'changes_requested' && <p className="studio-notice">退回原因　{review.reason}
       {review.rework?.dueDate && <small>　请于 {review.rework.dueDate} {periodName(review.rework.duePeriod)} 前修改</small>}</p>}
-    {targetStage && <VideoUpload stage={targetStage} dropzone onUploaded={() => window.dispatchEvent(new Event('focus'))}/>}
-    <div className="studio-AI-tools">
-      <Button asChild size="sm" variant="outline"><a href="#review"><Clapperboard size={14}/>打开审片中台<ArrowUpRight size={13}/></a></Button>
+    {canViewReview && targetStage && <VideoUpload stage={targetStage} displayedVideoId={active?.video.id} dropzone onUploaded={() => window.dispatchEvent(new Event('focus'))}/>}
+    {(!active || node.archived) && <div className="studio-AI-tools">
+      {canViewReview && <Button asChild size="sm" variant="outline"><a href="#review"><Clapperboard size={14}/>打开审片中台<ArrowUpRight size={13}/></a></Button>}
       {canSkipStep(step.key) && !active && onToggleSkip && (
         <Button type="button" size="sm" variant="ghost" disabled={busySkip} onClick={() => onToggleSkip(true)}>
           <SkipForward size={14}/>本期跳过（无口播）
         </Button>
       )}
-    </div>
+    </div>}
   </div>
 }
 
-function StepEditor({ step, project, members, current, draft, hasLocalDraft, onDraft, onDiscardDraft, blockers, request, save, expanded, linkedTopics, stepState }) {
+function StepEditor({ step, project, members, current, draft, hasLocalDraft, onDraft, onDiscardDraft, blockers, request, save, linkedTopics, stepState }) {
   const [work, setWork] = useState('')
   const [derived, setDerived] = useState('')
   const [problem, setProblem] = useState('')
@@ -204,48 +212,77 @@ function StepEditor({ step, project, members, current, draft, hasLocalDraft, onD
       </>}
     </div>
   </fieldset>
-  if (!extra) return form
-  const brief = step.key === 'brief'
-  return <details className="studio-extra" data-extra={step.key} open={expanded} {...(brief ? fileDrop(pickBrief, Boolean(work)) : {})}>
-    <summary>{extra.label}{brief ? '（可拖入文件）' : '（可选）'}</summary>
-    {form}
-  </details>
+  return step.key === 'brief' ? <div {...fileDrop(pickBrief, Boolean(work))}>{form}</div> : form
 }
 
-export default function ProjectStudio({ productionStep, project, projects, stages, members, stepKey, onProject, onStep: selectStep, editProject, request, save, newProject, canViewReview }) {
+function StepRail({ project, snapshot, selected, stages, dispatches, onStep, metricsCount }) {
+  const rail = useRef(null)
+  useLayoutEffect(() => {
+    const el = rail.current
+    function center() {
+      const button = el.querySelector('[aria-pressed=true]')
+      if (button && el.scrollWidth > el.clientWidth) {
+        const box = button.getBoundingClientRect()
+        el.scrollLeft += box.left - el.getBoundingClientRect().left + (box.width - el.clientWidth) / 2
+      }
+    }
+    center()
+    const observer = new ResizeObserver(center)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [selected])
+  const byKey = Object.fromEntries(snapshot.steps.map(node => [node.key, node]))
+  return <nav className="studio-steps" ref={rail} aria-label="生产流程">
+    {productionGroups.map(([title, keys]) => {
+      const mainSteps = keys.filter(key => !extras[key])
+      const done = mainSteps.filter(key => ['done', 'skipped'].includes(byKey[key].status)).length
+      return <div key={title}>
+        <h4>{title}<span title="已完成或跳过的步骤，不含可选资料">{done} / {mainSteps.length}</span></h4>
+        {keys.map(key => {
+          const node = byKey[key]
+          const job = dispatchStatus(dispatches, key)
+          const deadlines = stages.filter(stage => stageTypesFor(key).includes(stage.kind) && stage.status !== '已跳过')
+            .map(stage => ({ stage, slot: stagePoint(stage, project) })).filter(item => item.slot !== null)
+          return <button key={key} type="button" aria-pressed={selected === key} onClick={() => onStep(key)}>
+            <span>{node.label}
+              {node.updates.length > 0 && <em className="studio-stale-dot">待核对</em>}
+              {deadlines.map(({ stage, slot }) => <small key={stage.id} className="studio-step-deadline">{deadlines.length > 1 ? stage.name || stage.kind : '计划'} {halfLabel(slot, true)}</small>)}
+              {node.open > 0 && <small className="studio-step-deadline">{node.open} 条待处理</small>}
+              {key === 'retrospective' && metricsCount > 0 && <small className="studio-step-deadline">{metricsCount} 条作品</small>}
+            </span>
+            <Status label={job || (extras[key] && node.status === 'todo' ? '可选' : node.statusLabel)} value={job ? 'draft' : node.status} step={key}/>
+          </button>
+        })}
+      </div>
+    })}
+  </nav>
+}
+
+export default function ProjectStudio({ project, projects, stages, members, stepKey, onProject, onStep: selectStep, editProject, request, save, newProject, canViewReview }) {
   const detail = useRef(null)
-  const previousTop = useRef(null)
   const handoverTarget = useRef(null)
   function focusTask() {
-    const extra = Object.hasOwn(extras, stepKey) ? detail.current?.querySelector('[data-extra="' + stepKey + '"]') : null
-    if (extra) extra.open = true
-    const card = extra?.querySelector('summary') || detail.current?.querySelector('.studio-step-card')
+    const card = detail.current?.querySelector('.studio-step-card')
     card?.focus({ preventScroll: true })
     card?.scrollIntoView({ block: 'start' })
   }
   useLayoutEffect(() => {
-    if (Object.hasOwn(extras, stepKey) || (handoverTarget.current && handoverTarget.current === stepKey)) {
-      previousTop.current = null
-      handoverTarget.current = null
-      focusTask()
-      return
-    }
-    if (previousTop.current === null || !detail.current) return
-    // WebKit can shift the pane during layout. Restore its position before paint.
-    const offset = detail.current.getBoundingClientRect().top - previousTop.current
-    if (offset) window.scrollBy(0, offset)
-    previousTop.current = null
-  }, [stepKey])
+    if (handoverTarget.current === stepKey || (stepKey && detail.current?.getBoundingClientRect().top < 0)) focusTask()
+    handoverTarget.current = null
+  }, [project?.id, stepKey])
   const [drafts, setDrafts] = useState({})
   const [projectQuery, setProjectQuery] = useState('')
   const [busyAction, setBusyAction] = useState('')
   const progress = useStudioProgress(project)
-  const production = stepKey === 'production'
-  const previousSteps = useRef(new Map())
-  React.useEffect(() => {
-    if (project && !production) previousSteps.current.set(project.id, stepKey || 'topic')
-  }, [project?.id, stepKey, production])
+  const dispatches = useDispatches(project?.id)
   const snapshot = useMemo(() => project && productionSnapshot(project, stages, members, progress), [project, stages, members, progress])
+
+  // Freeze the entry task while the editor is open, even when background updates change the queue.
+  const defaultStep = snapshot?.actions[0]?.stepKey || snapshot?.events[0]?.stepKey || 'topic'
+  const [landing, setLanding] = useState(() => ({ projectId: project?.id, route: stepKey, key: defaultStep }))
+  if (landing.projectId !== project?.id || landing.route !== stepKey) {
+    setLanding({ projectId: project?.id, route: stepKey, key: defaultStep })
+  }
 
   const groupedProjects = useMemo(() => {
     const q = projectQuery.trim().toLowerCase()
@@ -264,41 +301,33 @@ export default function ProjectStudio({ productionStep, project, projects, stage
   if (!project) return <div className="panel studio-blank"><FolderKanban size={28}/><h2>开始一个内容项目</h2><Button onClick={newProject}>新建项目</Button></div>
 
   const projectStages = stages.filter(stage => stage.projectId === project.id)
-  const selected = mergedSteps[stepKey] || stepKey || 'topic'
-  const group = workflowGroups.find(entry => entry.items.some(item => item.key === selected)) || workflowGroups[0]
-  const step = group.items.find(item => item.key === selected) || group.items[0]
+  const selected = stepKey || landing.key
+  const node = snapshot.steps.find(item => item.key === selected) || snapshot.steps[0]
+  const step = workflowSteps[node.key]
   const status = key => snapshot.steps.find(item => item.key === key)?.status
-  const count = items => items.filter(item => ['done', 'skipped'].includes(status(item.key))).length
   const scheduleNode = linkedStage(projectStages, step.key)
   const current = project.workflow?.steps?.[step.key] || { ownerId: scheduleNode?.ownerId || '', link: scheduleNode?.link || '' }
   const draftKey = project.id + '/' + step.key
   const hasLocalDraft = Object.hasOwn(drafts, draftKey)
   const draft = hasLocalDraft ? drafts[draftKey] : current
-  const blockers = workflowBlockers(project, projectStages, step.key, progress)
-  const staleUpstreams = upstreamUpdates(project, step.key)
+  const staleUpstreams = node.updates
   const artifacts = project.workflow?.artifacts
-  const extra = step.key === 'topic' ? extras.brief : step.key === 'publish' ? extras.share : null
+  const related = step.key === 'topic' ? 'brief' : step.key === 'publish' ? 'share' : null
+  const relatedSteps = [...new Set([...(step.deps || []), ...(step.sources || []), related].filter(Boolean))]
   const projectOwners = projectOwnerIds(project).map(id => members.find(member => member.id === id)).filter(Boolean)
   const owner = projectOwners[0] || null
   const ownerNames = projectOwners.map(member => member.name).join('、')
-  const stepOwner = syncedOwner(project, projectStages, members, step.key, progress)
   const overdue = isProjectOverdue(project)
 
   const handovers = snapshot.actions
   function openHandover(key) {
-    if (key === stepKey || (key === step.key && !extras[stepKey])) return focusTask()
+    if (key === step.key) return focusTask()
     handoverTarget.current = key
     selectStep(key)
   }
 
   function onStep(key) {
-    if (!production && key === step.key && !extras[key]) return
-    if (production) handoverTarget.current = key
-    if (detail.current) {
-      const top = detail.current.getBoundingClientRect().top
-      detail.current.style.minHeight = window.scrollY ? Math.ceil(window.innerHeight - top) + 'px' : ''
-      previousTop.current = top
-    }
+    if (key === step.key) return
     selectStep(key)
   }
 
@@ -366,21 +395,6 @@ export default function ProjectStudio({ productionStep, project, projects, stage
     }
   }
 
-  function editor(item, entry, value, localFlag, blocked) {
-    const id = project.id + '/' + item.key
-    const autoOpenExtra = item.key === 'brief' && (stepKey === 'brief' || Boolean(project.dealId) || Boolean(entry?.text?.trim() || entry?.link?.trim()))
-    return <StepEditor key={id} expanded={stepKey === item.key || autoOpenExtra} linkedTopics={Boolean(progress?.topics?.length)}
-      step={item} stepState={item === extra ? 'todo' : status(item.key)} project={project} members={members}
-      current={entry} draft={value} hasLocalDraft={localFlag}
-      onDraft={next => setDrafts(previous => ({ ...previous, [id]: next }))}
-      onDiscardDraft={() => discardDraft(item.key)}
-      blockers={blocked} request={request} save={async (...args) => {
-        const saved = await save(...args)
-        discardDraft(item.key)
-        return saved
-      }}/>
-  }
-
   const formatOptionLabel = row => `${row.name} · ${monthLabel(row.month)}${isProjectOverdue(row) ? ' · 已逾期' : row.status ? ' · ' + row.status : ''}`
 
   return <section className="studio">
@@ -410,22 +424,11 @@ export default function ProjectStudio({ productionStep, project, projects, stage
             </label>
           )}
         </div>
-        <Button variant="outline" onClick={() => editProject(project)}>编辑项目</Button>
+        <div className="studio-project-actions">
+          <ProcessMap/>
+          <Button variant="outline" onClick={() => editProject(project)}>编辑项目</Button>
+        </div>
       </div>
-      {!production && handovers.length > 0 && <div className="studio-handovers" aria-label="当前接棒任务">
-        {handovers.map(({ stepKey: key, who, what, when, kind }, index) =>
-          <div className="studio-handover" key={key}>
-            <div>
-              <span>当前轮到</span>
-              <strong>{who} · {kind === 'work' && what.startsWith('交付「') ? workflowSteps[key].label : what}</strong>
-              <span>{when}</span>
-            </div>
-            <Button type="button" variant={index === 0 ? 'default' : 'outline'} onClick={() => openHandover(key)}>
-              {kind === 'review' ? '查看视频' : kind === 'rework' ? '查看退回意见' : handoverLabels[key] || '打开任务'}
-            </Button>
-          </div>
-        )}
-      </div>}
       <div className="studio-project-meta"><span><UserRound size={14}/>{ownerNames || '负责人待分配'}</span>
         {project.reviewerId && <span>审核：{members.find(m => m.id === project.reviewerId)?.name || '已指定'}</span>}
         {(project.start || project.end) && <span><CalendarDays size={14}/>{dateRange(project.start, project.end, project.startPeriod, project.endPeriod)}</span>}
@@ -433,101 +436,98 @@ export default function ProjectStudio({ productionStep, project, projects, stage
         {project.sourceTopicId && <a href="#topics"><Link2 size={14}/>来源选题<ArrowUpRight size={12}/></a>}
         {project.link && <a href={project.link} target="_blank" rel="noreferrer"><Link2 size={14}/>内部写稿飞书文档<ArrowUpRight size={12}/></a>}
       </div>
-      <div className="prod-tabs" role="group" aria-label="项目视图">
-        <button type="button" aria-pressed={!production} onClick={() => production && selectStep(previousSteps.current.get(project.id) || 'topic')}>项目工作区</button>
-        <button type="button" aria-pressed={production} onClick={() => !production && selectStep('production')}>生产进度</button>
-      </div>
-      {!production && <>
-      <ProjectLinks key={project.id} project={project} drafts={inputs} syncSource={syncSource} progress={progress}/>
-      <div className="studio-track" aria-label="项目进度">
-        {['aroll', 'fine', 'retrospective'].map(key => <button key={key} type="button" onClick={() => onStep(key)}>
-          {workflowSteps[key].label}<Status label={snapshot.steps.find(s => s.key === key)?.statusLabel} value={status(key)} step={key}/>
-          {key === 'retrospective' && progress?.metrics?.rows.length > 0 && <small>{progress.metrics.rows.length} 条作品</small>}
-          {progress?.reviews?.[key]?.open > 0 && <small>{progress.reviews[key].open} 条待处理</small>}
-        </button>)}
-      </div>
-      </>}
-      {progress?.problem && <small role="alert">{progress.problem}</small>}
-    </header>
-    {production ? <ProductionPanel key={project.id + '/' + (productionStep || '')} initialStep={productionStep} project={project} snapshot={snapshot} onStep={onStep} request={request} canViewReview={canViewReview}/> : <>
-    <div className="studio-phases" aria-label="制作阶段">{workflowGroups.map(item => <button key={item.key} type="button" aria-pressed={item.key === group.key} onClick={() => onStep((item.items.find(candidate => !['done', 'skipped'].includes(status(candidate.key))) || item.items[0]).key)}>
-      <strong>{item.label}</strong><span>{count(item.items)}/{item.items.length}</span><progress value={count(item.items)} max={item.items.length} aria-label={item.label + '完成进度'}/>
-    </button>)}</div>
-    <div className="studio-detail" key={project.id} ref={detail}>
-      <div className="studio-steps" aria-label={group.label + '节点'}>{group.items.map(item => {
-        const hasStale = upstreamUpdates(project, item.key).length > 0
-        const deadlines = projectStages.filter(stage => stageTypesFor(item.key).includes(stage.kind) && stage.status !== '已跳过')
-          .map(stage => ({ stage, slot: stagePoint(stage, project) })).filter(item => item.slot !== null)
-        return <button type="button" key={item.key} aria-pressed={item.key === step.key} onClick={() => onStep(item.key)}>
-          <span>{item.label}{hasStale && <em className="studio-stale-dot" title="上游内容有更新，待核对">待核对</em>}
-            {deadlines.map(({ stage, slot }) => <small key={stage.id} className="studio-step-deadline">{deadlines.length > 1 ? stage.name || stage.kind : '计划'} {halfLabel(slot, true)}</small>)}
-          </span>
-          <Status label={snapshot.steps.find(s => s.key === item.key)?.statusLabel} value={status(item.key)} step={item.key}/><ChevronRight size={14}/>
-        </button>
-      })}</div>
-      <article className="studio-step-card" tabIndex={-1} aria-label={step.label}>
-        <div className="studio-step-title"><h3>{step.label}</h3><Status label={snapshot.steps.find(s => s.key === step.key)?.statusLabel} value={status(step.key)} step={step.key}/></div>
-        {staleUpstreams.length > 0 && (
-          <div role="status" className="studio-notice studio-upstream-banner">
-            <span><AlertTriangle size={14}/> 上游「{staleUpstreams.map(u => u.label).join('、')}」有更新，请核对当前内容是否需要同步调整。</span>
-            <Button type="button" size="xs" variant="outline" disabled={busyAction === 'ack-' + step.key} onClick={acknowledgeUpstream}>
-              <Check size={13}/>已核对无误
+      {handovers.length > 0 && <div className="studio-handovers" aria-label="当前接棒任务">
+        {handovers.map(({ stepKey: key, who, what, when, kind }) =>
+          <div className="studio-handover" key={key}>
+            <div>
+              <span>当前待办</span>
+              <strong>{who} · {kind === 'work' && what.startsWith('交付「') ? workflowSteps[key].label : what}</strong>
+              <span>{when}</span>
+            </div>
+            <Button type="button" variant="outline" onClick={() => openHandover(key)}>
+              {kind === 'review' ? '查看视频' : kind === 'rework' ? '查看退回意见' : handoverLabels[key] || '打开任务'}
             </Button>
           </div>
         )}
-        {step.sync ? <div className="studio-sync-meta">
-          <span><UserRound size={14}/>负责人　{stepOwner}</span>
-          <span>{step.sync} · 支持联动与手动确认</span>
-        </div> : <p className="studio-step-help">{step.help}</p>}
-        {step.sync && <p className="studio-step-help">{step.help}</p>}
-        {(step.deps?.length || step.sources?.length) > 0 && <div className="studio-deps" aria-label="上游节点">{[...new Set([...(step.deps || []), ...(step.sources || [])])].map(key =>
-          <button key={key} type="button" onClick={() => onStep(key)}>{['done', 'skipped'].includes(status(key)) && <Check size={13}/>} {workflowSteps[key].label}</button>)}</div>}
-        <RelatedLinks project={project} stages={projectStages} step={step}/>
-        {step.video && editingSopUrl?.startsWith('https://') && <div className="studio-related"><a href={editingSopUrl} target="_blank" rel="noreferrer">剪辑与审核标准<ArrowUpRight size={12}/></a></div>}
-        {step.sync && <StudioSources step={step.key} progress={progress} artifacts={artifacts} onRemoveTopic={busyAction ? null : detachLinkedTopic}/>}
-        {step.key === 'cover' && <div className="studio-related">
-          <a href={'#cover/' + project.id}>打开封面与文案工具<ArrowUpRight size={14}/></a>
-          {progress && !progress.cover && !artifacts && <small>可在封面与文案工具中生成定稿，也可在下方登记外部封面链接后手动确认交付。</small>}
-        </div>}
-        {step.key === 'publish' && <div className="studio-sources" aria-label="发布前四项定稿清单">
-          <div style={{ fontSize: '13px' }}>
-            <strong>发布前四项核对提醒（仅供发布前自检，不强制锁死发布）：</strong>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '6px' }}>
-              {releaseDeliverables(project, projectStages, progress).map(d => <span key={d.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: d.ready ? 'var(--foreground)' : 'var(--muted-foreground)' }}>
-                {d.ready ? <Check size={14}/> : '○'} {d.label}
-              </span>)}
+      </div>}
+      <details className="studio-links" key={project.id}>
+        <summary>选题与封面联动<ChevronDown size={14}/></summary>
+        <ProjectLinks project={project} drafts={inputs} syncSource={syncSource} progress={progress}/>
+      </details>
+      {progress?.problem && <small role="alert">{progress.problem}</small>}
+    </header>
+    <div className="studio-detail" key={project.id} ref={detail}>
+      <StepRail project={project} snapshot={snapshot} selected={step.key} stages={projectStages}
+        dispatches={dispatches} onStep={onStep} metricsCount={progress?.metrics?.rows.length}/>
+      <div className="studio-work">
+        <article className="studio-step-card" tabIndex={-1} aria-label={step.label}>
+          <div className="studio-step-title"><h3>{step.label}</h3><Status label={node.statusLabel} value={node.status} step={step.key}/></div>
+          {staleUpstreams.length > 0 && (
+            <div role="status" className="studio-notice studio-upstream-banner">
+              <span><AlertTriangle size={14}/> 上游「{staleUpstreams.map(u => u.label).join('、')}」有更新，请核对当前内容是否需要同步调整。</span>
+              <Button type="button" size="xs" variant="outline" disabled={busyAction === 'ack-' + step.key} onClick={acknowledgeUpstream}>
+                <Check size={13}/>已核对无误
+              </Button>
             </div>
-          </div>
-        </div>}
-        {Object.keys(mergedSteps).filter(key => !extras[key] && mergedSteps[key] === step.key && project.workflow?.steps?.[key]).map(key => {
-          const old = project.workflow.steps[key]
-          return <details key={key} className="studio-extra"><summary>原{{ collect: '收集选题', record: '录制素材', copy: '标题与文案', community: '社群维护' }[key]}记录 · {members.find(m => m.id === old.ownerId)?.name || owner?.name}</summary>
-            <p>{old.text}</p>{old.link && <a href={old.link} target="_blank" rel="noreferrer">{old.link}</a>}
-            {!step.video && <Button type="button" variant="outline" size="sm" onClick={() => setDrafts(previous => ({
-              ...previous,
-              [draftKey]: {
-                ...draft,
-                baseUpdatedAt: hasLocalDraft && draft.baseUpdatedAt !== undefined ? draft.baseUpdatedAt : (current.updatedAt || ''),
-                text: [draft.text, old.text].filter(Boolean).join('\n'),
-                link: draft.link || old.link,
-                ownerId: draft.ownerId || old.ownerId,
-              },
-            }))}>并入工作稿</Button>}
-          </details>
-        })}
-        {step.video && <DeliveryList items={(project.workflow?.returns || []).filter(d => d.stepKey === step.key)}/>}
-        {step.video
-          ? <VideoLane stages={projectStages} step={step} progress={progress} stepState={status(step.key)} onToggleSkip={toggleVideoStepSkip} busySkip={busyAction === 'skip-' + step.key}/>
-          : editor(step, current, draft, hasLocalDraft, blockers)}
-        {extra && editor(
-          extra,
-          project.workflow?.steps?.[extra.key] || {},
-          Object.hasOwn(drafts, project.id + '/' + extra.key) ? drafts[project.id + '/' + extra.key] : (project.workflow?.steps?.[extra.key] || {}),
-          Object.hasOwn(drafts, project.id + '/' + extra.key),
-          []
-        )}
-      </article>
+          )}
+          {step.sync && <div className="studio-sync-meta">
+            <span><UserRound size={14}/>负责人　{node.owner}</span>
+            <span>{step.sync}</span>
+          </div>}
+          <p className="studio-step-help">{step.help}</p>
+          {relatedSteps.length > 0 && <div className="studio-deps" aria-label="相关步骤">{relatedSteps.map(key =>
+            <button key={key} type="button" onClick={() => onStep(key)}>{['done', 'skipped'].includes(status(key)) && <Check size={13}/>} {workflowSteps[key].label}</button>)}</div>}
+          {node.skill && !isProjectClosed(project) && node.status !== 'skipped' &&
+            <LocalTask key={node.key + '/' + (node.videoId || '')} project={project} step={node} snapshot={snapshot} request={request} dispatches={dispatches}/>}
+          <RelatedLinks project={project} stages={projectStages} step={step}/>
+          {step.video && editingSopUrl?.startsWith('https://') && <div className="studio-related"><a href={editingSopUrl} target="_blank" rel="noreferrer">剪辑与审核标准<ArrowUpRight size={12}/></a></div>}
+          {step.sync && <StudioSources step={step.key} progress={progress} artifacts={artifacts} onRemoveTopic={busyAction ? null : detachLinkedTopic}/>}
+          {step.key === 'cover' && <div className="studio-related">
+            <a href={'#cover/' + project.id}>打开封面与文案工具<ArrowUpRight size={14}/></a>
+            {progress && !progress.cover && !artifacts && <small>可在封面与文案工具中生成定稿，也可在下方登记外部封面链接后手动确认交付。</small>}
+          </div>}
+          {step.key === 'publish' && <div className="studio-sources" aria-label="发布前四项定稿清单">
+            <div style={{ fontSize: '13px' }}>
+              <strong>发布前四项核对提醒（仅供发布前自检，不强制锁死发布）：</strong>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '6px' }}>
+                {releaseDeliverables(project, projectStages, progress).map(d => <span key={d.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: d.ready ? 'var(--foreground)' : 'var(--muted-foreground)' }}>
+                  {d.ready ? <Check size={14}/> : '○'} {d.label}
+                </span>)}
+              </div>
+            </div>
+          </div>}
+          {Object.keys(mergedSteps).filter(key => !extras[key] && mergedSteps[key] === step.key && project.workflow?.steps?.[key]).map(key => {
+            const old = project.workflow.steps[key]
+            return <details key={key} className="studio-extra"><summary>原{{ collect: '收集选题', record: '录制素材', copy: '标题与文案', community: '社群维护' }[key]}记录 · {members.find(m => m.id === old.ownerId)?.name || owner?.name}</summary>
+              <p>{old.text}</p>{old.link && <a href={old.link} target="_blank" rel="noreferrer">{old.link}</a>}
+              {!step.video && <Button type="button" variant="outline" size="sm" onClick={() => setDrafts(previous => ({
+                ...previous,
+                [draftKey]: {
+                  ...draft,
+                  baseUpdatedAt: hasLocalDraft && draft.baseUpdatedAt !== undefined ? draft.baseUpdatedAt : (current.updatedAt || ''),
+                  text: [draft.text, old.text].filter(Boolean).join('\n'),
+                  link: draft.link || old.link,
+                  ownerId: draft.ownerId || old.ownerId,
+                },
+              }))}>并入工作稿</Button>}
+            </details>
+          })}
+          {step.video ? <>
+            <DeliveryList items={node.received}/>
+            <VideoLane key={draftKey} stages={projectStages} step={step} node={node} canViewReview={canViewReview} progress={progress}
+              onToggleSkip={toggleVideoStepSkip} busySkip={busyAction === 'skip-' + step.key}/>
+          </> : <StepEditor key={draftKey} step={step} stepState={node.status} project={project} members={members}
+            current={current} draft={draft} hasLocalDraft={hasLocalDraft} linkedTopics={Boolean(progress?.topics?.length)}
+            onDraft={next => setDrafts(previous => ({ ...previous, [draftKey]: next }))}
+            onDiscardDraft={() => discardDraft(step.key)}
+            blockers={node.blockers} request={request} save={async (...args) => {
+              const saved = await save(...args)
+              discardDraft(step.key)
+              return saved
+            }}/>}
+        </article>
+        <SyncHistory events={snapshot.events} onStep={openHandover}/>
+      </div>
     </div>
-    </>}
   </section>
 }

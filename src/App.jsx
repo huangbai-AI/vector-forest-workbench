@@ -28,8 +28,8 @@ import ReviewWorkspace from './ReviewWorkspace.jsx'
 import { AccountControl, AccountProvider, ThemeQuickToggle, consumeInitialWorkbenchPrefetch, useAccount } from './Account.jsx'
 import Analytics from './Analytics.jsx'
 import ProjectStudio from './ProjectStudio.jsx'
-import { isStudioStepChange } from './studio-navigation.js'
-import { latestStageVideo, stageTypesFor } from './studio-model.js'
+import { isStudioStepChange, notificationStudioRoute, studioProjectForRoute, studioRoute, studioStepKey } from './studio-navigation.js'
+import { latestStageVideo, linkedStepKey, stageTypesFor } from './studio-model.js'
 import { runLocalPlan } from './ProjectPlans.jsx'
 import { hasNativeCliBridge, setPreferredLocalCli } from './local-cli-bridge.js'
 import AgentDock from './AgentDock.jsx'
@@ -168,7 +168,8 @@ function App() {
   const [data, setData] = useState(null)
   const [problem, setProblem] = useState('')
   const [route, setRoute] = useState(currentRoute)
-  const [page, reviewStageId, reviewVideoId, productionStep] = route.split('/')
+  const [page, reviewStageId, reviewVideoId, legacyStep] = route.split('/')
+  const studioStep = page === 'studio' ? studioStepKey(reviewVideoId, legacyStep) : undefined
   const [studioProjectId, setStudioProjectId] = useState('')
   const [month, setMonth] = useState(null)
   const [includeCarryover, setIncludeCarryover] = useState(true)
@@ -647,14 +648,13 @@ function App() {
   useEffect(() => {
     if (!user || !canViewStudio) return
     const onSync = ({ detail }) => {
-      const { projectId, message } = detail
-      notify(<>{message} · <a style={{textDecoration:'underline'}} href={'#studio/' + projectId + '/production'} onClick={() => setToast(null)}>查看生产进度</a></>)
+      notify(<>{detail.message} · <a style={{textDecoration:'underline'}} href={'#' + notificationStudioRoute(detail)} onClick={() => setToast(null)}>查看项目任务</a></>)
     }
     window.addEventListener('vf-production-sync', onSync)
     return () => window.removeEventListener('vf-production-sync', onSync)
   }, [user?.id, canViewStudio])
 
-  const reviewing = page === 'review' || (page === 'studio' && reviewVideoId === 'production')
+  const reviewing = page === 'review' || page === 'studio'
   useEffect(() => {
     if (!user) return
     const controller = new AbortController()
@@ -760,15 +760,17 @@ function App() {
         const created = next.projects.at(-1)
         setStudioProjectId(created.id)
         if (page === 'studio') {
-          const first = created.workflow?.steps?.script ? '/script' : created.workflow?.steps?.brief ? '/brief' : ''
-          navigate('studio/' + created.id + first)
+          const first = created.workflow?.steps?.script ? 'script' : created.workflow?.steps?.brief ? 'brief' : undefined
+          navigate(studioRoute(created.id, first))
         }
       }
       if (action === 'project.delete') {
         if (studioProjectId === id) setStudioProjectId('')
         if (page === 'studio') navigate('studio')
       }
-      const material = action === 'workflow.step' && ['topic', 'brief', 'share'].includes(input?.key)
+      const stepMessage = input?.confirm
+        ? ({ topic: '已定题', publish: '已登记发布', retrospective: '已完成复盘' }[input.key] || '已确认交付')
+        : ['topic', 'brief', 'share'].includes(input?.key) ? '已更新项目资料' : '草稿已保存'
       if (next.titleWarning) notify('项目已保存，飞书标题未同步。' + next.titleWarning, true)
       else notify({
         'project.save': '项目已保存',
@@ -779,9 +781,10 @@ function App() {
         'workflow.copyDraft': '标题和文案已同步到项目',
         'workflow.work': input?.detach ? '已解除作品关联' : '作品已关联项目',
         'workflow.sync': '正在同步项目资料',
+        'workflow.step': stepMessage,
         'workflow.skip': input?.skip ? '已标记跳过本步骤' : '已恢复本步骤',
         'workflow.ackUpstream': '已确认知晓上游变更',
-      }[action] || (material ? '已更新项目资料' : input?.confirm ? '已确认交付并同步生产进度' : '草稿已保存'))
+      }[action] || '草稿已保存')
       return next
     } finally {
       writing.current = false
@@ -809,11 +812,13 @@ function App() {
   const editStage = (project, record, date, period) => setEditor({ type: 'stage', project, record, date, period })
   const activePage = visiblePages.find(item => item[0] === page) || visiblePages[0] || pages[0]
 
-  // 若网址明确带了某个项目编号但该项目已删除/不存在，明确提示不存在，不再静默落到第一个项目防改错
-  const explicitStudioMissing = Boolean(page === 'studio' && reviewStageId && data && !data.projects.some(p => p.id === reviewStageId))
-  const selectedStudio = explicitStudioMissing
-    ? null
-    : (data?.projects.find(project => project.id === (reviewStageId || studioProjectId)) || projectsForMonth[0] || data?.projects[0])
+  const studioRouteId = page === 'studio' ? reviewStageId : ''
+  const selectedStudio = data && studioProjectForRoute(data.projects, studioRouteId, studioProjectId, projectsForMonth)
+  const explicitStudioMissing = Boolean(studioRouteId && data && !selectedStudio)
+  // 总览、排期和外部深链也能直接进入项目，返回协作栏目时沿用最近打开的有效项目。
+  useEffect(() => {
+    if (canViewStudio && page === 'studio' && selectedStudio?.id) setStudioProjectId(selectedStudio.id)
+  }, [canViewStudio, page, selectedStudio?.id])
   const selectedCoverId = reviewStageId === '~' ? '' : reviewStageId || studioProjectId
   const pendingReviewCount = notifications.filter(item =>
     item.isPending && (item.type === 'submitted' || item.type === 'final')).length
@@ -827,7 +832,7 @@ function App() {
 
   function selectStudioStep(key) {
     if (!selectedStudio) return
-    navigate('studio/' + selectedStudio.id + '/' + key)
+    navigate(studioRoute(selectedStudio.id, key))
   }
 
   function triggerInstall() {
@@ -835,14 +840,14 @@ function App() {
     setInstallOpen(true)
   }
 
-  function openNotificationTarget(item) {
+  function openNotificationTarget(item, studioOnly = false) {
     if (!item || !user?.id) return
     commitNotifyState(user.id, markNotificationRead(getActiveNotifyState(user.id), item.key))
     setNotifyOpen(false)
     closeMobileSheet()
     const liveStage = data?.stages?.find(entry => entry.id === item.stageId)
     const hasLiveVideo = Boolean(liveStage?.videos?.some(entry => entry.id === item.videoId))
-    if (hasLiveVideo && canViewReview) {
+    if (!studioOnly && hasLiveVideo && canViewReview) {
       setStudioProjectId(item.projectId)
       setReviewTarget({ projectId: item.projectId, stageId: item.stageId, videoId: item.videoId })
       navigate('review')
@@ -850,39 +855,14 @@ function App() {
     }
     if (canViewStudio && data?.projects?.some(entry => entry.id === item.projectId)) {
       setStudioProjectId(item.projectId)
-      const step = item.studioStep === 'production' ? '/production' + (item.productionStep ? '/' + item.productionStep : '') : stageTypesFor('aroll').includes(item.stageKind)
-        ? '/aroll'
-        : stageTypesFor('fine').includes(item.stageKind)
-          ? '/fine'
-          : ''
-      navigate('studio/' + item.projectId + step)
+      navigate(notificationStudioRoute(item))
       return
     }
-    if (canViewReview) {
+    if (!studioOnly && canViewReview) {
       navigate('review')
       return
     }
-    notify('当前身份暂无审片中台或项目协作访问权限', true)
-  }
-
-  function openNotificationStudio(item) {
-    if (!item || !user?.id) return
-    commitNotifyState(user.id, markNotificationRead(getActiveNotifyState(user.id), item.key))
-    setNotifyOpen(false)
-    closeMobileSheet()
-    if (!canViewStudio) {
-      notify('当前身份暂无项目协作访问权限', true)
-      return
-    }
-    if (data?.projects?.some(entry => entry.id === item.projectId)) {
-      setStudioProjectId(item.projectId)
-      const step = item.studioStep === 'production' ? '/production' + (item.productionStep ? '/' + item.productionStep : '') : stageTypesFor('aroll').includes(item.stageKind)
-        ? '/aroll'
-        : stageTypesFor('fine').includes(item.stageKind)
-          ? '/fine'
-          : ''
-      navigate('studio/' + item.projectId + step)
-    }
+    notify(canViewStudio ? '找不到这个项目' : '当前身份暂无项目协作访问权限', true)
   }
 
   async function confirmNativeInstall() {
@@ -906,9 +886,9 @@ function App() {
     if (page === key) return '#' + route
     if (contextId && key === 'studio' && page !== 'studio') {
       const step = page === 'review'
-        ? ['aroll', 'fine'].find(id => stageTypesFor(id).includes(reviewContext?.stageKind))
+        ? linkedStepKey(reviewContext?.stageKind)
         : { cover: 'cover', analytics: 'retrospective' }[page]
-      return '#studio/' + contextId + (step ? '/' + step : '')
+      return '#' + studioRoute(contextId, step)
     }
     if (contextId && ['cover', 'analytics'].includes(key)) return '#' + key + '/' + contextId
     return '#' + key
@@ -916,14 +896,13 @@ function App() {
 
   function selectNav(key) {
     if (page === 'review' || !contextId || key !== 'review') return
-    if (page !== 'studio' || !['aroll', 'fine'].includes(reviewVideoId)) {
+    if (!['aroll', 'fine'].includes(studioStep)) {
       setReviewTarget({ projectId: contextId })
       return
     }
     const stages = data.stages.filter(item => item.projectId === contextId)
-    const step = reviewVideoId
-    const latest = latestStageVideo(stages, step)
-    const stage = latest?.stage || stages.find(item => stageTypesFor(step).includes(item.kind))
+    const latest = latestStageVideo(stages, studioStep)
+    const stage = latest?.stage || stages.find(item => stageTypesFor(studioStep).includes(item.kind))
     setReviewTarget({ projectId: contextId, stageId: stage?.id, videoId: latest?.video.id })
   }
 
@@ -1122,7 +1101,7 @@ function App() {
                 </Card>
               ) : (
                 <ProjectStudio project={selectedStudio} projects={data.projects} stages={data.stages} members={data.members}
-                  canViewReview={canViewReview} productionStep={productionStep} stepKey={reviewVideoId} onProject={id => reviewVideoId === 'production' ? navigate('studio/' + id + '/production') : selectProject(id, 'studio')} onStep={selectStudioStep}
+                  canViewReview={canViewReview} stepKey={studioStep} onProject={id => selectProject(id, 'studio')} onStep={selectStudioStep}
                   editProject={editProject} request={request} save={save} newProject={() => editProject()}/>
               )}
             </WorkspacePage>
@@ -1406,7 +1385,7 @@ function App() {
         readKeys={effectiveNotifyState.readKeys}
         currentUser={user}
         onOpenItem={openNotificationTarget}
-        onOpenStudio={canViewStudio ? openNotificationStudio : undefined}
+        onOpenStudio={canViewStudio ? item => openNotificationTarget(item, true) : undefined}
         onMarkRead={key => commitNotifyState(user.id, markNotificationRead(getActiveNotifyState(user.id), key))}
         onMarkAllRead={() => commitNotifyState(user.id, markAllNotificationsRead(getActiveNotifyState(user.id), notifications))}
       />
