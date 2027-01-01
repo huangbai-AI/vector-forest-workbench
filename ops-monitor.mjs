@@ -2520,7 +2520,11 @@ export async function saveWeeklyHotConfig(input = {}, actor) {
   return queueConfigWrite(async () => {
     const { data, exists, etag } = await readJson(configPath, defaultWeeklyHotConfig, true)
     const current = normalizeWeeklyHotConfig(exists ? data : {}, exists ? data : defaultWeeklyHotConfig(), false)
-    const next = normalizeWeeklyHotConfig(input, current, true)
+    // 单独保存选品设置时沿用最新任务。不要把收藏、刷流等任务按旧版关键词检索表单校验。
+    const onlyCuration = Object.keys(input).length === 1 && input.aiCuration !== undefined
+    const next = onlyCuration
+      ? { ...current, aiCuration: normalizeAiCurationConfig(input.aiCuration, current.aiCuration, true) }
+      : normalizeWeeklyHotConfig(input, current, true)
     next.revision = (current.revision || 0) + 1
     next.updatedAt = new Date().toISOString()
     next.updatedBy = { id: actor.id, name: actor.name }

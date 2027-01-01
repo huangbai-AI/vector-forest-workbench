@@ -1108,29 +1108,28 @@ test('P1-1, P1-2, P1-5 & P2-3 WebKit 真机 UI 回归：二维码到期主动销
     document.querySelector(".ops-monitor-refresh-btn").click();
     await until(() => typeof releaseDelayedMonitor === "function", "monitor refresh trapped");
 
-    // 展开「任务配置」并打开第一条启用规则的「配置」弹窗，取消勾选开启开关并保存
+    // 从「编辑任务」关闭默认启用的任务，保存后检查任务列表上的状态。
     if (!document.querySelector(".ops-parallel-rules-list")) {
       document.querySelector(".ops-minimal-rule-toggle")?.click();
       await until(() => document.querySelector(".ops-parallel-rule-row"), "parallel rules expanded");
     }
-    const openCfgBtn = [...document.querySelectorAll(".ops-parallel-rule-row button")].find(b => b.innerText.trim() === "配置");
+    const openCfgBtn = [...document.querySelectorAll(".ops-parallel-rule-row button")].find(b => b.innerText.trim() === "编辑任务");
     openCfgBtn.click();
-    await until(() => document.querySelector(".weekly-hot-dialog"), "rule config dialog open");
-    const enableCheckbox = document.querySelector(".weekly-hot-dialog .weekly-hot-switch input[type='checkbox']");
-    if (enableCheckbox && enableCheckbox.checked) {
-      enableCheckbox.click();
-    }
-    await sleep(40);
-    const saveCfgBtn = [...document.querySelectorAll(".weekly-hot-dialog button")].find(b => b.innerText.includes("保存抓取规则"));
+    const ruleDialog = () => document.querySelector(".sc-dialog[data-kind='rule']");
+    await until(() => ruleDialog()?.querySelector("h2")?.innerText.trim() === "编辑任务", "rule config dialog open");
+    const taskSwitch = ruleDialog().querySelector(".sc-top [role='switch']");
+    if (taskSwitch?.getAttribute("aria-checked") !== "true") throw new Error("expected enabled task switch");
+    taskSwitch.click();
+    await until(() => taskSwitch.getAttribute("aria-checked") === "false", "task switch turned off");
+    const saveCfgBtn = [...ruleDialog().querySelectorAll(".sc-bottom button")].find(b => b.innerText.trim() === "保存");
     saveCfgBtn.click();
-    await until(() => document.querySelector(".weekly-hot-dialog")?.innerText.includes("抓取规则已保存") && document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停"), "rule paused saved");
-    document.querySelector(".weekly-hot-dialog [aria-label='关闭抓取规则弹窗']")?.click();
-    await until(() => !document.querySelector(".weekly-hot-dialog"), "rule dialog closed");
+    await until(() => !ruleDialog() && document.querySelector(".ops-minimal-rule-saved")?.innerText.includes("任务已保存") &&
+      document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停"), "rule paused saved");
 
     // 放回此前挂起的旧 opsMonitor=1 响应 -> 必须不得把「已暂停」翻回启用状态！
     releaseDelayedMonitor();
     await sleep(180);
-    if (!document.querySelector(".ops-clean-rule-card").innerText.includes("已暂停")) {
+    if (!document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停")) {
       issues.push("P1-5 stale monitor poll overwrote newly paused config!");
     }
 
@@ -1141,7 +1140,7 @@ test('P1-1, P1-2, P1-5 & P2-3 WebKit 真机 UI 回归：二维码到期主动销
       await sleep(120);
       document.querySelector("a.navitem[href='#monitor']")?.click();
       await until(() => document.querySelector(".ops-clean-rule-card"), "returned to monitor");
-      if (!document.querySelector(".ops-clean-rule-card").innerText.includes("已暂停")) {
+      if (!document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停")) {
         issues.push("P1-5 config reverted after tab switch!");
       }
     }
