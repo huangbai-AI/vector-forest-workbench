@@ -65,6 +65,23 @@ import {
   saveWeeklyTopicSummary,
 } from './topic-weekly-summary.mjs'
 import {
+  analyzeTopicMeeting,
+  applyTopicMeetingDecisions,
+  cancelTopicMeetingAnalysis,
+  claimTopicMeetingPresenter,
+  deleteTopicMeeting,
+  discoverFeishuMeetingsForSession,
+  endTopicMeeting,
+  focusTopicInMeeting,
+  pauseTopicInMeeting,
+  readTopicMeetings,
+  readTopicMeetingsRevision,
+  refreshTopicMeetingMediaUrl,
+  removeTopicMeetingSegment,
+  startTopicMeeting,
+  updateTopicMeetingReviewDraft,
+} from './topic-meetings.mjs'
+import {
   cancelOrRejectAgentDispatch, claimAgentDispatch, clientDeviceHeartbeat,
   createAgentDispatch, readProductionDispatches, reportAgentDispatchResult, updateDeviceConfig,
 } from './device-nodes.mjs'
@@ -793,6 +810,17 @@ export async function api(request, response) {
       if (query.has('trafficTags')) {
         assertAnyModuleAccess(actor, ['topics', 'monitor'])
         return json(response, 200, await trafficTags.read())
+      }
+      if (query.has('topicMeetings')) {
+        assertModuleAccess(actor, 'topics')
+        const sinceRevRaw = query.get('sinceRevision')
+        if (sinceRevRaw !== null && sinceRevRaw !== '') {
+          const curRev = await readTopicMeetingsRevision()
+          if (Number(sinceRevRaw) === curRev) {
+            return json(response, 200, { unchanged: true, revision: curRev })
+          }
+        }
+        return json(response, 200, await readTopicMeetings())
       }
       if (query.has('topics')) {
         assertModuleAccess(actor, 'topics')
@@ -2240,6 +2268,84 @@ export async function api(request, response) {
       assertAnyModuleAccess(actor, ['topics', 'monitor'])
       const result = await dismissWeeklySummaryProposal(body.input, actor)
       activityTarget = body.input?.restore ? '恢复候选提案' : '折叠候选提案'
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.start') {
+      assertModuleAccess(actor, 'topics')
+      const result = await startTopicMeeting(body.input, actor)
+      activityTarget = result.meeting?.title || '选题会'
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.claimPresenter') {
+      assertModuleAccess(actor, 'topics')
+      const result = await claimTopicMeetingPresenter(body.input, actor)
+      activityTarget = result.meeting?.title || '选题会'
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.focusTopic') {
+      assertModuleAccess(actor, 'topics')
+      const result = await focusTopicInMeeting(body.input, actor)
+      if (result.ignored || result.continued) {
+        return json(response, 200, result)
+      }
+      const lastSeg = result.meeting?.segments?.at(-1)
+      activityTarget = lastSeg?.topicTitle || result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.pauseTopic') {
+      assertModuleAccess(actor, 'topics')
+      const result = await pauseTopicInMeeting(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.removeSegment') {
+      assertModuleAccess(actor, 'topics')
+      const result = await removeTopicMeetingSegment(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.end') {
+      assertModuleAccess(actor, 'topics')
+      const result = await endTopicMeeting(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.delete') {
+      assertModuleAccess(actor, 'topics')
+      const result = await deleteTopicMeeting(body.input, actor)
+      activityTarget = body.input?.meetingId || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.discoverFeishu') {
+      assertModuleAccess(actor, 'topics')
+      return json(response, 200, await discoverFeishuMeetingsForSession(body.input, actor))
+    }
+    if (body.action === 'topicMeetings.analyze') {
+      assertModuleAccess(actor, 'topics')
+      const result = await analyzeTopicMeeting(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.cancelAnalysis') {
+      assertModuleAccess(actor, 'topics')
+      const result = await cancelTopicMeetingAnalysis(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.refreshMedia') {
+      assertModuleAccess(actor, 'topics')
+      const result = await refreshTopicMeetingMediaUrl(body.input, actor)
+      return json(response, 200, result)
+    }
+    if (body.action === 'topicMeetings.saveDraft') {
+      assertModuleAccess(actor, 'topics')
+      const result = await updateTopicMeetingReviewDraft(body.input, actor)
+      return json(response, 200, result)
+    }
+    if (body.action === 'topicMeetings.applyDecisions') {
+      assertModuleAccess(actor, 'topics')
+      const result = await applyTopicMeetingDecisions(body.input, actor)
+      activityTarget = `${result.meeting?.title || '选题会'} · 写回 ${result.updatedCount || 0} 条结论`
       return await success(result)
     }
     if (['studio.search','studio.import','studio.draft','studio.sync'].includes(body.action)) {

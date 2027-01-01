@@ -2757,6 +2757,58 @@ export function markTopicPromoted(topicId, projectId, meetingNote = '', actor = 
   })
 }
 
+export function applyMeetingDecisionsToTopics(entries, actor = null) {
+  if (!Array.isArray(entries) || !entries.length) fail('请至少勾选一条要写回的选题结论')
+  if (entries.length > 100) fail('单次最多写回 100 条选题结论')
+  const normalized = []
+  for (const raw of entries) {
+    if (!raw || typeof raw !== 'object') continue
+    const topicId = cleanText(raw.topicId, 80)
+    if (!topicId) continue
+    const decision = typeof raw.meetingDecision === 'string' ? raw.meetingDecision.trim() : ''
+    if (decision && !topicDecisions.includes(decision)) {
+      fail('请选择有效的选题会结论（候选 / 已定题 / 暂缓 / 放弃）')
+    }
+    const hasNote = typeof raw.meetingNote === 'string'
+    const note = hasNote ? cleanText(raw.meetingNote, 2000) : undefined
+    if (!decision && !note) continue
+    normalized.push({ topicId, decision, hasNote, note })
+  }
+  if (!normalized.length) fail('没有可写回的结论或会议备注')
+
+  return runWrite(async () => {
+    const { data, etag } = await readJson(path, empty, true)
+    const now = new Date().toISOString()
+    const updatedIds = []
+    const toProtect = []
+    for (const entry of normalized) {
+      const item = data.items.find(row => row.id === entry.topicId && !row.deletedAt)
+      if (!item) continue
+      if (entry.decision) {
+        item.meetingDecision = entry.decision
+        item.decidedAt = now
+        if (actor?.id) item.decidedBy = { id: actor.id, name: actor.name }
+      }
+      if (entry.hasNote && entry.note !== undefined) {
+        item.meetingNote = entry.note
+      }
+      item.manuallyEditedAt = now
+      if (actor?.id) item.manuallyEditedBy = { id: actor.id, name: actor.name }
+      item.itemRevision = (item.itemRevision || 1) + 1
+      updatedIds.push(item.id)
+      if (isTopicProjectProtected(item)) toProtect.push(item)
+    }
+    if (!updatedIds.length) fail('所选卡片已不存在或已被移入回收站', 404)
+    data.revision++
+    await saveWithProtection(data, etag, toProtect)
+    return {
+      updatedCount: updatedIds.length,
+      updatedIds,
+      library: libraryView(data),
+    }
+  })
+}
+
 export function toggleTopicFavorite(input, actor) {
   const explicitFavorited = typeof input?.favorited === 'boolean' ? input.favorited : undefined
   const compact = input?.compact === true

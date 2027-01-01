@@ -22,6 +22,8 @@ import { CoverWorkspace } from './Creation.jsx'
 import HotBoardWorkspace from './HotBoardWorkspace.jsx'
 import TopicLibrary from './TopicLibrary.jsx'
 import TrafficTagsDialog from './TrafficTagsDialog.jsx'
+import TopicMeetingDialog, { TopicMeetingTopbarControl } from './TopicMeetingDialog.jsx'
+import { useTopicMeetingsState } from './topic-meetings-state.js'
 import ReviewWorkspace from './ReviewWorkspace.jsx'
 import { AccountControl, AccountProvider, ThemeQuickToggle, consumeInitialWorkbenchPrefetch, useAccount } from './Account.jsx'
 import Analytics from './Analytics.jsx'
@@ -525,6 +527,7 @@ function App() {
         return
       }
       if (!event.shiftKey) {
+        if (!quickJumpOpen && typeof document !== 'undefined' && document.querySelector('[role="dialog"]')) return
         event.preventDefault()
         if (['overview', 'timeline'].includes(page) && search.current) {
           search.current.focus()
@@ -716,6 +719,13 @@ function App() {
   function notify(message, danger = false) {
     setToast({ message, danger })
   }
+
+  const topicMeetingState = useTopicMeetingsState({
+    user,
+    active: page === 'topics' && visibleModuleSet.has('topics'),
+    refreshAuth: refresh,
+    onNotify: notify,
+  })
 
   async function save(action, id, input) {
     if (writing.current) throw new Error('上一项修改正在保存，请稍后重试')
@@ -1064,6 +1074,9 @@ function App() {
               <RefreshCw size={12}/><span>同步异常 · 重试</span>
             </button>
           )}
+          {user && page === 'topics' && visibleModuleSet.has('topics') && (
+            <TopicMeetingTopbarControl user={user} meetingState={topicMeetingState}/>
+          )}
           {user && page === 'topics' && <TrafficTagsDialog/>}
           <ThemeQuickToggle/>
           {user && canUseNotifications && (
@@ -1116,7 +1129,7 @@ function App() {
           )}
           {visibleModuleSet.has('topics') && (
             <WorkspacePage active={page === 'topics'}>
-              <TopicLibrary onPanel={setTopicPanel} projects={data.projects} members={data.members} refreshAuth={refresh} onWorkspaceUpdated={updateData}/>
+              <TopicLibrary onPanel={setTopicPanel} projects={data.projects} members={data.members} refreshAuth={refresh} onWorkspaceUpdated={updateData} meetingState={topicMeetingState}/>
             </WorkspacePage>
           )}
           {user && visibleModuleSet.has('hotboard') && (
@@ -1426,6 +1439,9 @@ function App() {
       />
     )}
 
+    {user && visibleModuleSet.has('topics') && (
+      <TopicMeetingDialog user={user} meetingState={topicMeetingState}/>
+    )}
   </div>
   return <>{workspace}{standaloneReview}
     {toast && <div className={'toast' + (toast.danger ? ' alert' : '')} role="status">{toast.danger ? <X size={16}/> : <Check size={16}/>} {toast.message}</div>}
