@@ -29,7 +29,7 @@
 .vf-calendar button:not([data-slot]):focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
 .vf-calendar button:not([data-slot]):disabled { opacity:.4; cursor:not-allowed; }
 .vf-clock { grid-template-columns:1fr 1fr; gap:8px; }
-.vf-clock>div>div { position:relative; overflow:auto; max-height:calc(5 * var(--cell)); overscroll-behavior:contain; }
+.vf-clock>div>div { position:relative; padding-inline:10px; overflow:auto; max-height:calc(5 * var(--cell)); overscroll-behavior:contain; }
 .vf-clock button { width:100%; }
 @media (max-width:640px), (pointer:coarse) {
   .vf-calendar { --cell:44px; }

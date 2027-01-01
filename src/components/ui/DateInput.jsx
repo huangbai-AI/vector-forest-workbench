@@ -194,7 +194,7 @@ export const DateInput = forwardRef(function DateInput({
       <Icon size={15} aria-hidden="true"/>
       {invalid && error && <small role="alert" id={messageId}>{error}</small>}
     </span>
-    <Popover.Portal>
+    <Popover.Portal container={document.fullscreenElement || undefined}>
       <Popover.Content className="vf-calendar" aria-label={'选择' + names[type]} sideOffset={5} collisionPadding={8}
         onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}
         onEscapeKeyDown={e => { if (e.isComposing) e.preventDefault() }}

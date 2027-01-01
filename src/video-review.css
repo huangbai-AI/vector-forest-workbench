@@ -73,7 +73,6 @@
   transition:border-color 120ms ease;
 }
 .footage-version-select:hover { border-color:var(--input); }
-.footage-version-select:has(select:focus-visible) { outline:2px solid var(--ring); outline-offset:2px; }
 .footage-version-select select {
   appearance:none;
   -webkit-appearance:none;
@@ -480,8 +479,7 @@
 .review-project-select,.review-stage-select { display:flex; align-items:center; position:relative; border:1px solid var(--border); border-radius:7px; height:36px; background:var(--background); }
 .review-project-select { max-width:min(340px,100%); }
 .review-workspace-toolbar select { appearance:none; -webkit-appearance:none; background:none !important; background-image:none !important; border:0; height:100%; min-width:0; width:100%; color:var(--foreground); font-size:12.5px; padding:0 32px 0 11px; cursor:pointer; }
-.review-workspace-toolbar select:focus { outline:none; box-shadow:none; }
-.review-workspace-toolbar label:has(select:focus-visible) { border-color:var(--ring); }
+.review-workspace-toolbar label:has(.vf-picker-trigger:focus-visible) { border-color:var(--ring); }
 .review-workspace-toolbar label > svg { position:absolute; right:10px; pointer-events:none; color:var(--muted-foreground); }
 
 .review-drop-area { background:var(--card); border:1px dashed var(--input); color:var(--foreground); border-radius:12px; min-height:clamp(290px,50vh,520px); display:flex; align-items:center; justify-content:center; flex-direction:column; gap:14px; padding:28px; text-align:center; }
