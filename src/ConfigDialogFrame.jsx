@@ -151,7 +151,7 @@ export default function ConfigDialogFrame({
             >
               <AlertDialog.Title>{deleting ? '删除任务？' : '放弃未保存的修改？'}</AlertDialog.Title>
               <AlertDialog.Description>
-                {deleting ? '删除后将不再按此任务定时运行，无法撤销。' : '关闭后，本次在各个栏目里的修改都会丢失。'}
+                {deleting ? '删除后将不再按此任务定时运行，无法撤销。' : '关闭后，本次修改不会保存。'}
               </AlertDialog.Description>
               <div className="vf-modal-actions">
                 <AlertDialog.Cancel asChild><Button variant="outline">{deleting ? '取消' : '继续编辑'}</Button></AlertDialog.Cancel>

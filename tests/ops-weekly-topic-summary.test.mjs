@@ -504,7 +504,7 @@ print(json.dumps({"ok": True, "sk1": sk1}))
     assert.equal(/开源小$|与环[:：]/.test(prop.title), false, `存在半截断字: ${prop.title}`)
   }
 
-  // 9. 验证 T07（YouTube 点赞/收藏规则）+ T12（开源榜单规则）+ T08（选题分析总结规则）并行保存与入队共存，以及未来空周按近期参考回退生成简报
+  // 9. 验证点赞/收藏规则（小红书+抖音）+ T12（开源榜单规则）+ T08（选题分析总结规则）并行保存与入队共存，以及未来空周按近期参考回退生成简报
   const coexistRulesRes = await call('/api/workbench', {
     method: 'POST',
     body: {
@@ -512,14 +512,14 @@ print(json.dumps({"ok": True, "sk1": sk1}))
       input: {
         rules: [
           {
-            id: 'rule-yt-fav',
-            name: 'YouTube 点赞与稍后观看同步',
+            id: 'rule-fav-sync',
+            name: '小红书与抖音收藏同步',
             mode: 'favorites',
             enabled: true,
             frequency: 'daily',
             weekdays: [1, 2, 3, 4, 5, 6, 7],
             runTime: '11:30',
-            platforms: ['youtube'],
+            platforms: ['xiaohongshu', 'douyin'],
             overseas: { skipThemeFilter: true },
           },
           {
@@ -561,13 +561,13 @@ print(json.dumps({"ok": True, "sk1": sk1}))
     method: 'POST',
     body: {
       action: 'ops.enqueueTask',
-      input: { ruleId: 'rule-yt-fav' },
+      input: { ruleId: 'rule-fav-sync' },
     },
   })
   assert.equal(enqFav.status, 200)
-  assert.equal(enqFav.json.task.kind, 'youtube_favorites')
+  assert.equal(enqFav.json.task.kind, 'favorite_sync')
   assert.equal(enqFav.json.task.ruleMode, 'favorites')
-  assert.deepEqual(enqFav.json.task.platforms, ['youtube'])
+  assert.deepEqual(enqFav.json.task.platforms, ['xiaohongshu', 'douyin'])
 
   const futureEmptyWeek = new Date(Date.parse(ctxRes.json.weekStart + 'T00:00:00Z') + 7 * 86400000)
     .toISOString()

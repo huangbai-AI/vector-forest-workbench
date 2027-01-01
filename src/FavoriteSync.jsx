@@ -226,6 +226,12 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const activeReportSince = own?.noDateLimit ? '不限发布时间' : `${own?.sinceDate || since || resolveFavoriteSinceDate(today, { publishWindow: '3m' })} 起发布`
   const hasBridge = Boolean(bridge())
   const skipThemeCheckboxLabel = '不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）'
+  const platformSummaryText = platformScope === 'douyin'
+    ? '抖音个人收藏'
+    : platformScope === 'xiaohongshu'
+      ? '小红书（视频/图文）个人收藏'
+      : '小红书（视频/图文）与抖音个人收藏'
+  const modalDescription = `${hasBridge ? '读取本机 Ego Lite 中' : '同步'}${since ? ` ${since} 起发布、` : '不限发布时间、'}${skipThemeFilter ? '' : '符合 AI 六大分类的'}${platformSummaryText}，不限点赞数，自动跳过本人作品与已收录内容，${clearCache ? '清空已跳过记录重新完整扫描。' : '追平上次同步位置后停止。'}`
 
   function triggerSync() {
     if (!hasBridge || sync?.running || !library) return
@@ -280,9 +286,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
       open={modalOpen}
       onOpenChange={setModalOpen}
       title="一键读取收藏夹"
-      description={hasBridge
-        ? `读取本机 Ego Lite 中 ${sinceSummary}且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`
-        : `同步 ${sinceSummary}且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`}
+      description={modalDescription}
       footer={<>
         <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>取消</Button>
         <Button type="button" size="sm" disabled={!hasBridge || Boolean(sync?.running) || !library} onClick={triggerSync}>
