@@ -13,16 +13,36 @@ import {
 import { Button } from './components/ui/button.jsx'
 import { useAccount } from './Account.jsx'
 import { canUserViewModule } from './modules.js'
+import { FAVORITE_PUBLISH_WINDOW_OPTIONS } from './favorite-rules.js'
 import './topics.css'
 import './task-settings.css'
 
-export const RULE_MODE_OPTIONS = [
-  { value: 'search', label: '关键词检索', hint: '按搜索词抓高赞内容' },
-  { value: 'feed', label: '慢速刷流', hint: '浏览推荐内容，保留符合点赞要求的作品。' },
-  { value: 'favorites', label: '点赞 / 收藏', hint: '同步 YouTube 点赞与稍后观看' },
-  { value: 'trending', label: '开源榜单', hint: 'GitHub 周星标榜与 HelloGitHub 精选' },
-  { value: 'target', label: '特定博主 / 网站', hint: '定点追更指定主页或网页' },
-  { value: 'summary', label: '选题分析总结', hint: '汇总参考库里的内容，生成候选选题。' },
+export const RULE_MODE_GROUPS = [
+  {
+    id: 'capture',
+    label: '内容采集',
+    items: [
+      { value: 'search', label: '关键词检索', hint: '按搜索词抓高赞内容' },
+      { value: 'feed', label: '慢速刷流', hint: '浏览推荐内容，保留达标作品' },
+      { value: 'favorites', label: '点赞 / 收藏', hint: '小红书与抖音收藏同步' },
+      { value: 'trending', label: '开源榜单', hint: 'GitHub 周榜与 HelloGitHub 精选' },
+      { value: 'target', label: '特定博主 / 网站', hint: '定点追更指定主页或公开网页' },
+    ],
+  },
+  {
+    id: 'analysis',
+    label: '智能分析',
+    items: [
+      { value: 'summary', label: '选题分析总结', hint: '汇总参考库内容，生成候选选题' },
+    ],
+  },
+]
+
+export const RULE_MODE_OPTIONS = RULE_MODE_GROUPS.flatMap(group => group.items)
+
+export const SCHEDULE_MODE_OPTIONS = [
+  { value: 'recurring', label: '定时执行' },
+  { value: 'once', label: '一次性任务（保存后立即执行）' },
 ]
 
 export const SUMMARY_SCOPE_OPTIONS = [
@@ -58,7 +78,8 @@ export const FEED_PLATFORM_OPTIONS = [
 ]
 
 export const FAVORITES_PLATFORM_OPTIONS = [
-  { key: 'youtube', label: 'YouTube 点赞与稍后观看', placeholder: '500', modeHint: '读取已登录账号「赞过的视频」与「稍后观看」（需登录）', overseas: true },
+  { key: 'xiaohongshu', label: '小红书', placeholder: '0', modeHint: '读取小红书个人收藏视频与图文笔记（0 为不限赞数）' },
+  { key: 'douyin', label: '抖音', placeholder: '0', modeHint: '读取抖音个人收藏视频（0 为不限赞数）' },
 ]
 
 export const TARGET_PLATFORM_CHOICES = [
@@ -146,7 +167,7 @@ const WINDOW_PRESETS = [7, 14, 30]
 
 function defaultRuleName(mode) {
   if (mode === 'feed') return '海外慢速刷流'
-  if (mode === 'favorites') return 'YouTube 点赞与稍后观看同步'
+  if (mode === 'favorites') return '小红书与抖音收藏同步'
   if (mode === 'trending') return '开源榜单周精选'
   if (mode === 'target') return '特定博主与网站追更'
   if (mode === 'summary') return '本周选题分析总结'
@@ -217,13 +238,14 @@ function inferTargetMeta(rawVal, explicitPlatform = 'auto') {
 
 function normalizeSingleRule(raw, idx = 0) {
   const mode = ['search', 'feed', 'favorites', 'trending', 'target', 'summary'].includes(raw?.mode) ? raw.mode : 'search'
+  const scheduleMode = (raw?.scheduleMode === 'once' || raw?.frequency === 'once') ? 'once' : 'recurring'
   const weekdays = Array.isArray(raw?.weekdays) && raw.weekdays.length > 0
     ? [...new Set(raw.weekdays.map(Number).filter(n => n >= 1 && n <= 7))].sort((a, b) => a - b)
     : [3]
   const defaultPlats = mode === 'feed'
     ? ['x', 'tiktok', 'instagram']
     : mode === 'favorites'
-      ? ['youtube']
+      ? ['xiaohongshu', 'douyin']
       : mode === 'trending'
         ? ['github', 'hellogithub']
         : mode === 'search'
@@ -232,7 +254,7 @@ function normalizeSingleRule(raw, idx = 0) {
   const allowedKeys = mode === 'feed'
     ? ['x', 'tiktok', 'instagram', 'youtube']
     : mode === 'favorites'
-      ? ['youtube']
+      ? ['xiaohongshu', 'douyin', 'youtube']
       : mode === 'trending'
         ? ['github', 'hellogithub']
         : mode === 'search'
@@ -261,12 +283,21 @@ function normalizeSingleRule(raw, idx = 0) {
 
   const defaultRunTime = mode === 'summary' ? '20:30' : '09:00'
   const defaultJitter = mode === 'summary' ? 0 : 30
+  const normalizedThresholds = normalizeThresholdsObj(raw?.thresholds)
+  if (mode === 'favorites') {
+    const rawMin = raw?.thresholds?.minLikes
+    if (!rawMin || rawMin.xiaohongshu === undefined) normalizedThresholds.minLikes.xiaohongshu = 0
+    if (!rawMin || rawMin.douyin === undefined) normalizedThresholds.minLikes.douyin = 0
+  }
+  const rawPubWin = raw?.overseas?.publishWindow
+  const publishWindow = ['3m', '30d', '7d', 'all'].includes(rawPubWin) ? rawPubWin : '3m'
 
   return {
     id: (typeof raw?.id === 'string' && raw.id.trim()) || `rule-${mode}-${idx + 1}`,
     name: (typeof raw?.name === 'string' && raw.name.trim()) || defaultRuleName(mode),
     mode,
     enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : true,
+    scheduleMode,
     frequency: ALL_FREQUENCY_VALUES.includes(raw?.frequency) ? raw.frequency : 'weekly',
     weekdays,
     runTime: typeof raw?.runTime === 'string' && /^\d{2}:\d{2}$/.test(raw.runTime) ? raw.runTime : defaultRunTime,
@@ -281,10 +312,12 @@ function normalizeSingleRule(raw, idx = 0) {
       : [],
     targets,
     summaryConfig: normalizeSummaryConfigObj(raw?.summaryConfig),
-    thresholds: normalizeThresholdsObj(raw?.thresholds),
+    thresholds: normalizedThresholds,
     overseas: {
       autoBookmark: raw?.overseas?.autoBookmark !== undefined ? Boolean(raw.overseas.autoBookmark) : true,
       skipThemeFilter: raw?.overseas?.skipThemeFilter !== undefined ? Boolean(raw.overseas.skipThemeFilter) : false,
+      clearCache: raw?.overseas?.clearCache !== undefined ? Boolean(raw.overseas.clearCache) : false,
+      publishWindow,
       feedStepsPerPlatform: Number.isFinite(Number(raw?.overseas?.feedStepsPerPlatform)) ? Number(raw.overseas.feedStepsPerPlatform) : 25,
       xSearchKeywords: mode === 'search'
         ? (Array.isArray(raw?.overseas?.xSearchKeywords) ? raw.overseas.xSearchKeywords : DEFAULT_OVERSEAS.xSearchKeywords)
@@ -387,8 +420,13 @@ export function normalizeFrontendRules(cfg) {
   return mergeWithDefaults(cfg).rules
 }
 
-export function formatRuleScheduleText(rule) {
+export function isOnceRule(rule) {
+  return Boolean(rule && (rule.scheduleMode === 'once' || rule.frequency === 'once'))
+}
+
+export function formatRuleScheduleText(rule, { forDialogSummary = false } = {}) {
   if (!rule) return '每周三 09:00'
+  if (isOnceRule(rule)) return forDialogSummary ? '一次性 · 保存后立即执行' : '一次性任务'
   const time = rule.runTime || '09:00'
   if (rule.frequency === 'daily') return `每天 ${time}`
   if (rule.frequency === 'every_3_days') return `每 3 天 ${time}`
@@ -402,7 +440,9 @@ export function formatRuleScheduleText(rule) {
 }
 
 export function formatRuleSchedule(rule) {
-  if (!rule || !rule.enabled) return '已暂停'
+  if (!rule) return '已暂停'
+  if (isOnceRule(rule)) return '一次性任务'
+  if (!rule.enabled) return '已暂停'
   return formatRuleScheduleText(rule)
 }
 
@@ -446,10 +486,16 @@ function buildRuleScopeDisplay(rule) {
     return `${label} ≥${formatCompactCount(minLikes)}${unit}`
   })
   if (rule.mode === 'favorites') {
-    const skipTxt = rule.overseas?.skipThemeFilter ? '不限六大主题词' : '按 6 大分类过滤'
+    const favItems = plats.map(k => {
+      const label = ALL_PLATFORM_LABELS[k] || k
+      const minLikes = Number(rule.thresholds?.minLikes?.[k]) || 0
+      return minLikes > 0 ? `${label} ≥${formatCompactCount(minLikes)}赞` : `${label} 不限赞`
+    })
+    const winLabel = FAVORITE_PUBLISH_WINDOW_OPTIONS.find(w => w.value === (rule.overseas?.publishWindow || '3m'))?.shortLabel || '近 3 个月'
+    const skipTxt = rule.overseas?.skipThemeFilter ? '不限主题词' : '按 6 大分类过滤'
     return {
-      primaryItems: primaryItems.length > 0 ? primaryItems : ['YouTube'],
-      secondary: `点赞与稍后观看，${skipTxt}`,
+      primaryItems: favItems.length > 0 ? favItems : ['小红书、抖音'],
+      secondary: `收藏同步 · ${winLabel}，${skipTxt}`,
       wrapPrimary: false,
     }
   }
@@ -483,7 +529,7 @@ function buildRuleScopeDisplay(rule) {
 
 export function formatWeeklyHotSchedule(cfg) {
   const normalized = mergeWithDefaults(cfg)
-  const enabledRules = normalized.rules.filter(r => r.enabled)
+  const enabledRules = normalized.rules.filter(r => r.enabled && !isOnceRule(r))
   if (!normalized.enabled || enabledRules.length === 0) return '已暂停定时规则'
   if (enabledRules.length === 1) {
     return formatRuleSchedule(enabledRules[0])
@@ -504,8 +550,9 @@ export function formatRuleScopeBrief(rule) {
   }
   const platLabels = (rule.platforms || []).map(k => ALL_PLATFORM_LABELS[k] || k).join(' / ')
   if (rule.mode === 'favorites') {
+    const winLabel = FAVORITE_PUBLISH_WINDOW_OPTIONS.find(w => w.value === (rule.overseas?.publishWindow || '3m'))?.shortLabel || '近 3 个月'
     const skipTxt = rule.overseas?.skipThemeFilter ? '不限主题词' : '6 大分类过滤'
-    return `${platLabels || 'YouTube'} · 点赞与稍后观看 · ${skipTxt}`
+    return `${platLabels || '小红书 / 抖音'} · ${winLabel} · ${skipTxt}`
   }
   if (rule.mode === 'trending') {
     return `${platLabels || '未选榜单'} · 免扫码公开抓取`
@@ -539,11 +586,13 @@ function parseInputKeywords(raw) {
 function createFreshRuleDraft(mode = 'search', seedConfig = null) {
   const base = seedConfig || DEFAULT_WEEKLY_HOT_CONFIG
   const uid = `rule-${mode}-${Date.now().toString(36).slice(-5)}`
+  const baseThresh = base.thresholds || DEFAULT_THRESHOLDS
   return normalizeSingleRule({
     id: uid,
     name: defaultRuleName(mode),
     mode,
     enabled: true,
+    scheduleMode: 'recurring',
     frequency: 'weekly',
     weekdays: [3],
     runTime: mode === 'summary' ? '20:30' : mode === 'feed' ? '14:00' : mode === 'favorites' ? '11:30' : mode === 'trending' ? '10:30' : '09:00',
@@ -551,7 +600,7 @@ function createFreshRuleDraft(mode = 'search', seedConfig = null) {
     platforms: mode === 'feed'
       ? ['x', 'tiktok', 'instagram', 'youtube']
       : mode === 'favorites'
-        ? ['youtube']
+        ? ['xiaohongshu', 'douyin']
         : mode === 'trending'
           ? ['github', 'hellogithub']
           : mode === 'search'
@@ -560,10 +609,21 @@ function createFreshRuleDraft(mode = 'search', seedConfig = null) {
     keywords: mode === 'search' ? (base.keywords?.length ? [...base.keywords] : [...DEFAULT_WEEKLY_HOT_CONFIG.keywords]) : [],
     targets: [],
     summaryConfig: DEFAULT_SUMMARY_CONFIG,
-    thresholds: base.thresholds || DEFAULT_THRESHOLDS,
+    thresholds: mode === 'favorites'
+      ? {
+          ...baseThresh,
+          minLikes: {
+            ...(baseThresh.minLikes || DEFAULT_THRESHOLDS.minLikes),
+            xiaohongshu: 0,
+            douyin: 0,
+          },
+        }
+      : baseThresh,
     overseas: {
       autoBookmark: mode === 'feed' || mode === 'favorites' || mode === 'trending' ? false : true,
       skipThemeFilter: false,
+      clearCache: false,
+      publishWindow: '3m',
       feedStepsPerPlatform: base.overseas?.feedStepsPerPlatform ?? 25,
       xSearchKeywords: mode === 'search' ? [...(base.overseas?.xSearchKeywords || DEFAULT_OVERSEAS.xSearchKeywords)] : [],
     },
@@ -571,14 +631,15 @@ function createFreshRuleDraft(mode = 'search', seedConfig = null) {
 }
 
 function RuleRow({ rule, toggling, onToggle, onEdit }) {
+  const once = isOnceRule(rule)
   const modeLabel = getRuleModeLabel(rule.mode)
   const scheduleText = formatRuleScheduleText(rule)
   const scope = buildRuleScopeDisplay(rule)
   return (
-    <div className={'ops-parallel-rule-row' + (!rule.enabled ? ' is-paused' : '')}>
+    <div className={'ops-parallel-rule-row' + (!once && !rule.enabled ? ' is-paused' : '')}>
       <div className="ops-rule-col-name">
         <div className="ops-rule-title-line">
-          <i className={'ops-lamp-dot ' + (rule.enabled ? 'is-green' : 'is-idle')} aria-hidden="true"/>
+          <i className={'ops-lamp-dot ' + (once ? 'is-blue' : rule.enabled ? 'is-green' : 'is-idle')} aria-hidden="true"/>
           <strong>{rule.name}</strong>
         </div>
         <span className="ops-rule-kind">{modeLabel}</span>
@@ -608,18 +669,22 @@ function RuleRow({ rule, toggling, onToggle, onEdit }) {
       </div>
 
       <div className="ops-parallel-rule-btns">
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          className={'ops-rule-state-btn ' + (rule.enabled ? 'is-on' : 'is-paused')}
-          aria-label={`${rule.enabled ? '暂停' : '启用'}任务 ${rule.name}`}
-          aria-pressed={Boolean(rule.enabled)}
-          disabled={toggling}
-          onClick={() => onToggle(rule)}
-        >
-          {rule.enabled ? '已启用' : '已暂停'}
-        </Button>
+        {once ? (
+          <span className="ops-rule-once-pill">一次性</span>
+        ) : (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className={'ops-rule-state-btn ' + (rule.enabled ? 'is-on' : 'is-paused')}
+            aria-label={`${rule.enabled ? '暂停' : '启用'}任务 ${rule.name}`}
+            aria-pressed={Boolean(rule.enabled)}
+            disabled={toggling}
+            onClick={() => onToggle(rule)}
+          >
+            {rule.enabled ? '已启用' : '已暂停'}
+          </Button>
+        )}
         <Button
           type="button"
           size="xs"
@@ -659,7 +724,7 @@ function RuleList({ rules, togglingRuleId, onToggle, onEdit }) {
 const RULE_SECTIONS = [
   { id: 'basic', label: '基本设置' },
   { id: 'conditions', label: '平台与条件' },
-  { id: 'schedule', label: '运行时间' },
+  { id: 'schedule', label: '执行方式' },
 ]
 
 const RULE_PLATFORMS = {
@@ -687,6 +752,12 @@ function ruleConditionsBrief(rule) {
   if (mode === 'trending') return label
   const counts = platforms.map(key => thresholds.minLikes[key])
   if (!counts.every(value => isRuleInteger(value, 0, 10000000))) return label + ' · 待填点赞数'
+  if (mode === 'favorites') {
+    const winLabel = FAVORITE_PUBLISH_WINDOW_OPTIONS.find(w => w.value === (rule.overseas?.publishWindow || '3m'))?.shortLabel || '近 3 个月'
+    if (counts.every(v => Number(v) === 0)) {
+      return `${label} · 不限赞数 · ${winLabel}`
+    }
+  }
   const min = Math.min(...counts).toLocaleString('zh-CN')
   const max = Math.max(...counts).toLocaleString('zh-CN')
   return label + ' · ' + (min === max ? '最低 ' + min + ' 赞' : '点赞门槛 ' + min + '–' + max)
@@ -694,6 +765,7 @@ function ruleConditionsBrief(rule) {
 
 function RuleSchedule({ rule, update, legacyFrequency }) {
   const { frequency, weekdays } = rule
+  const scheduleMode = rule.scheduleMode === 'once' ? 'once' : 'recurring'
   const frequencies = legacyFrequency
     ? [...CORE_FREQUENCY_OPTIONS, { value: 'every_3_days', label: '每 3 天' }]
     : CORE_FREQUENCY_OPTIONS
@@ -714,20 +786,49 @@ function RuleSchedule({ rule, update, legacyFrequency }) {
   }
 
   return <>
-    <div className="cr-group">
-      <span>频率</span>
-      <Tabs aria-label="频率" items={frequencies} value={frequency} onValueChange={setFrequency}/>
-    </div>
-    {['weekly', 'twice_weekly'].includes(frequency) && <div className="cr-group">
-      <span>执行星期</span>
-      <div className="cr-days" role="group" aria-label="执行星期">
-        {WEEKDAY_OPTIONS.map(day => <button key={day.value} type="button" aria-label={day.full}
-          aria-pressed={weekdays.includes(day.value)} onClick={() => choose(day.value)}>{day.short}</button>)}
+    <div className="cr-group is-full">
+      <span>执行时机</span>
+      <div className="cr-schedule-modes" role="radiogroup" aria-label="执行方式">
+        {SCHEDULE_MODE_OPTIONS.map(opt => {
+          const checked = scheduleMode === opt.value
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              data-schedule-mode={opt.value}
+              aria-checked={checked}
+              onClick={() => update({ scheduleMode: opt.value })}
+            >
+              {opt.label}
+            </button>
+          )
+        })}
       </div>
-    </div>}
-    <Field label="执行时间" className="cr-time">
-      <Input name="runTime" type="time" value={rule.runTime} onChange={e => update({ runTime: e.target.value })}/>
-    </Field>
+    </div>
+
+    {scheduleMode === 'once' ? (
+      <p className="cr-once-note">
+        保存后将立即加入队列执行一次，不按周期重复运行。
+      </p>
+    ) : (
+      <>
+        <div className="cr-group">
+          <span>频率</span>
+          <Tabs aria-label="频率" items={frequencies} value={frequency} onValueChange={setFrequency}/>
+        </div>
+        {['weekly', 'twice_weekly'].includes(frequency) && <div className="cr-group">
+          <span>执行星期</span>
+          <div className="cr-days" role="group" aria-label="执行星期">
+            {WEEKDAY_OPTIONS.map(day => <button key={day.value} type="button" aria-label={day.full}
+              aria-pressed={weekdays.includes(day.value)} onClick={() => choose(day.value)}>{day.short}</button>)}
+          </div>
+        </div>}
+        <Field label="执行时间" className="cr-time">
+          <Input name="runTime" type="time" value={rule.runTime} onChange={e => update({ runTime: e.target.value })}/>
+        </Field>
+      </>
+    )}
   </>
 }
 
@@ -735,8 +836,12 @@ function PlatformRows({ rule, update }) {
   const { mode, thresholds, platforms } = rule
   const options = RULE_PLATFORMS[mode]
   const stars = mode === 'trending'
+  const isFav = mode === 'favorites'
   return <div className="cr-platforms">
-    <div className="cr-columns"><span>{stars ? '榜单' : '平台'}</span><span>{stars ? '最低星标数' : '最低点赞数'}</span></div>
+    <div className="cr-columns">
+      <span>{stars ? '榜单' : '平台'}</span>
+      <span>{stars ? '最低星标数' : isFav ? '最低点赞数（0 为不限）' : '最低点赞数'}</span>
+    </div>
     {options.map(({ key, label }) => {
       const checked = platforms.includes(key)
       const unit = key === 'github' ? '新增星标' : key === 'hellogithub' ? '总星标' : '点赞'
@@ -826,12 +931,13 @@ function FeedSteps({ rule, update }) {
 
 function RuleAdvanced({ rule, update, open, setOpen }) {
   const { mode, thresholds, scheduleJitterMinutes } = rule
+  const isOnce = rule.scheduleMode === 'once'
   const showWindow = ['search', 'feed', 'target'].includes(mode)
   const choices = [...new Set([...WINDOW_PRESETS, thresholds.publishWindowDays])]
   const details = []
   if (showWindow) details.push('近 ' + thresholds.publishWindowDays + ' 天')
   if (isRuleInteger(thresholds.maxItemsPerRun, 1, 500)) details.push('最多 ' + thresholds.maxItemsPerRun + ' 条')
-  if (isRuleInteger(scheduleJitterMinutes, 1, 240)) details.push('浮动 ±' + scheduleJitterMinutes + ' 分钟')
+  if (!isOnce && isRuleInteger(scheduleJitterMinutes, 1, 240)) details.push('浮动 ±' + scheduleJitterMinutes + ' 分钟')
 
   return <div className="cr-advanced">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -849,10 +955,12 @@ function RuleAdvanced({ rule, update, open, setOpen }) {
           onChange={e => update({ thresholds: { ...thresholds, maxItemsPerRun: e.target.value } })}/>
       </Field>
       {mode === 'search' && <FeedSteps rule={rule} update={update}/>}
-      <Field label="时间随机浮动（分钟）" hint="可填 0 至 240 分钟，填 0 表示准时执行。">
-        <Input name="scheduleJitterMinutes" type="number" min={0} max={240} inputMode="numeric"
-          value={scheduleJitterMinutes} onChange={e => update({ scheduleJitterMinutes: e.target.value })}/>
-      </Field>
+      {!isOnce && (
+        <Field label="时间随机浮动（分钟）" hint="可填 0 至 240 分钟，填 0 表示准时执行。">
+          <Input name="scheduleJitterMinutes" type="number" min={0} max={240} inputMode="numeric"
+            value={scheduleJitterMinutes} onChange={e => update({ scheduleJitterMinutes: e.target.value })}/>
+        </Field>
+      )}
     </div>}
   </div>
 }
@@ -1030,6 +1138,7 @@ function CurationOverview({
 
 export default function WeeklyHotConfigPanel({
   config,
+  activeDealsSummary = null,
   refreshAuth,
   onSaved,
   onEnqueued,
@@ -1039,6 +1148,7 @@ export default function WeeklyHotConfigPanel({
   const canViewMonitor = canUserViewModule(user, 'monitor')
   const savedConfig = useMemo(() => mergeWithDefaults(config), [config])
   const rulesList = savedConfig.rules
+  const savedAiCuration = savedConfig.aiCuration || DEFAULT_AI_CURATION
 
   const [rulesExpanded, setRulesExpanded] = useState(false)
   const [open, setOpen] = useState(false)
@@ -1058,14 +1168,86 @@ export default function WeeklyHotConfigPanel({
   const [error, setError] = useState('')
   const [savedNotice, setSavedNotice] = useState('')
 
+  // 选品标准分栏弹窗状态（从「任务设置」卡片右上角直接打开）
+  const [curationOpen, setCurationOpen] = useState(false)
+  const [curationDraft, setCurationDraft] = useState(() => normalizeAiCurationObj(savedAiCuration))
+  const [curationBaselineJson, setCurationBaselineJson] = useState('')
+  const [curationSection, setCurationSection] = useState('ranking')
+  const [curationSubmitted, setCurationSubmitted] = useState(false)
+  const [curationSaving, setCurationSaving] = useState(false)
+  const [curationError, setCurationError] = useState('')
+  const curationProblem = strategyError(curationDraft)
+  const isCurationDirty = useMemo(() => JSON.stringify(curationDraft) !== curationBaselineJson, [curationDraft, curationBaselineJson])
+
+  function openCurationModal() {
+    const clean = normalizeAiCurationObj(savedAiCuration)
+    setCurationDraft(clean)
+    setCurationBaselineJson(JSON.stringify(clean))
+    setCurationSubmitted(false)
+    setCurationSection('ranking')
+    setCurationError('')
+    setSavedNotice('')
+    setCurationOpen(true)
+  }
+
+  async function handleSaveCuration(event) {
+    event.preventDefault()
+    if (curationSaving || !isCurationDirty) return
+    if (curationProblem) {
+      setCurationSubmitted(true)
+      setCurationSection(curationProblem.section)
+      setTimeout(() => {
+        const panel = document.querySelector('.sc-dialog[data-kind="strategy"] .sc-panel')
+        if (curationProblem.section === curationSection) panel?.scrollTo(0, 0)
+        const input = panel?.querySelector('[name="' + curationProblem.field + '"]')
+        input?.focus({ preventScroll: true })
+        input?.scrollIntoView({ block: 'nearest' })
+      }, 0)
+      return
+    }
+    const prepared = normalizeAiCurationObj(curationDraft)
+    setCurationSaving(true)
+    setCurationError('')
+    try {
+      const res = await fetch('/api/workbench', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'topics.saveWeeklyHotConfig',
+          input: { aiCuration: prepared },
+        }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (res.status === 401) {
+        await refreshAuth?.()
+        throw new Error('登录状态已过期，请重新登录后再试')
+      }
+      if (!res.ok) throw new Error(json.error || '保存选品标准失败')
+      const nextCfg = mergeWithDefaults(json.config)
+      onSaved?.(nextCfg)
+      const synced = normalizeAiCurationObj(nextCfg.aiCuration)
+      setCurationDraft(synced)
+      setCurationBaselineJson(JSON.stringify(synced))
+      setSavedNotice('选品标准已保存')
+      setCurationOpen(false)
+    } catch (err) {
+      setCurationError(err.message)
+    } finally {
+      setCurationSaving(false)
+    }
+  }
+
   const { mode, platforms, thresholds, overseas, summaryConfig } = ruleDraft
+  const isDraftOnce = ruleDraft.scheduleMode === 'once'
   const isDirty = JSON.stringify(ruleDraft) !== JSON.stringify(baseline) || (mode === 'target' && Boolean(targetInput.trim()))
   const showGeneralKeywords = mode === 'search' && (platforms.some(key => key !== 'x') || !platforms.length)
   const showXKeywords = mode === 'search' && platforms.includes('x')
   const basicBrief = RULE_MODE_OPTIONS.find(item => item.value === mode)?.label || '关键词检索'
-  const scheduleBrief = ruleDraft.frequency === 'twice_weekly' && !ruleDraft.weekdays.length
-    ? '待选星期 ' + (ruleDraft.runTime || '待选时间')
-    : formatRuleScheduleText({ ...ruleDraft, runTime: ruleDraft.runTime || '待选时间' })
+  const scheduleBrief = isDraftOnce
+    ? '一次性 · 保存后立即执行'
+    : ruleDraft.frequency === 'twice_weekly' && !ruleDraft.weekdays.length
+      ? '待选星期 ' + (ruleDraft.runTime || '待选时间')
+      : formatRuleScheduleText({ ...ruleDraft, runTime: ruleDraft.runTime || '待选时间' }, { forDialogSummary: true })
   const conditionsBrief = mode === 'target' && targetInput.trim()
     ? ruleConditionsBrief({ ...ruleDraft, targets: mergeRuleTargets(ruleDraft.targets, targetInput, targetPlatformChoice).items || ruleDraft.targets })
     : ruleConditionsBrief(ruleDraft)
@@ -1074,6 +1256,7 @@ export default function WeeklyHotConfigPanel({
     const search = rule.mode === 'search'
     return {
       ...rule,
+      scheduleMode: isOnceRule(rule) ? 'once' : 'recurring',
       scheduleJitterMinutes: String(rule.scheduleJitterMinutes),
       keywords: search ? rule.keywords.join('，') : '',
       thresholds: {
@@ -1083,6 +1266,8 @@ export default function WeeklyHotConfigPanel({
       },
       overseas: {
         ...rule.overseas,
+        publishWindow: ['3m', '30d', '7d', 'all'].includes(rule.overseas?.publishWindow) ? rule.overseas.publishWindow : '3m',
+        clearCache: Boolean(rule.overseas?.clearCache),
         feedStepsPerPlatform: String(rule.overseas.feedStepsPerPlatform),
         xSearchKeywords: search ? rule.overseas.xSearchKeywords.join('，') : '',
       },
@@ -1092,12 +1277,29 @@ export default function WeeklyHotConfigPanel({
 
   function openTask(rule, isNew) {
     if (togglingRuleId) return
-    const draft = editingDraft(rule)
+    const baseDraft = editingDraft(rule)
+    let activeDraft = baseDraft
+    if (!isNew && baseDraft.mode === 'favorites' && baseDraft.platforms.includes('youtube')) {
+      const cleanPlats = baseDraft.platforms.filter(p => p === 'xiaohongshu' || p === 'douyin')
+      const migratedPlats = cleanPlats.length > 0 ? cleanPlats : ['xiaohongshu', 'douyin']
+      activeDraft = {
+        ...baseDraft,
+        name: baseDraft.name === 'YouTube 点赞与稍后观看同步' ? defaultRuleName('favorites') : baseDraft.name,
+        platforms: migratedPlats,
+        thresholds: {
+          ...baseDraft.thresholds,
+          minLikes: {
+            ...baseDraft.thresholds.minLikes,
+            ...(cleanPlats.length === 0 ? { xiaohongshu: '0', douyin: '0' } : {}),
+          },
+        },
+      }
+    }
     modeDrafts.current = {}
     setOpenSections({ basic: true, conditions: false, schedule: false })
     setEditingIsNew(isNew)
-    setRuleDraft(draft)
-    setBaseline(draft)
+    setRuleDraft(activeDraft)
+    setBaseline(baseDraft)
     setTargetInput('')
     setTargetPlatformChoice('auto')
     setAdvancedOpen(false)
@@ -1131,11 +1333,31 @@ export default function WeeklyHotConfigPanel({
       id: ruleDraft.id,
       name: defaultName ? defaultRuleName(nextMode) : ruleDraft.name,
       enabled: ruleDraft.enabled,
+      scheduleMode: ruleDraft.scheduleMode,
       frequency: ruleDraft.frequency,
       weekdays: ruleDraft.weekdays,
       runTime: modeDrafts.current[nextMode]?.runTime ?? (ruleDraft.runTime === defaultTime
         ? (nextMode === 'summary' ? '20:30' : '09:00') : ruleDraft.runTime),
     })
+  }
+
+  function handleModeKeyDown(event, currentMode) {
+    const idx = RULE_MODE_OPTIONS.findIndex(item => item.value === currentMode)
+    if (idx < 0) return
+    let nextIdx = -1
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % RULE_MODE_OPTIONS.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + RULE_MODE_OPTIONS.length) % RULE_MODE_OPTIONS.length
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault()
+      const nextVal = RULE_MODE_OPTIONS[nextIdx].value
+      switchRuleMode(nextVal)
+      setTimeout(() => {
+        fields.current?.querySelector(`.cr-mode-card[data-mode="${nextVal}"]`)?.focus()
+      }, 0)
+    }
   }
 
   function toggleSection(id) {
@@ -1146,11 +1368,11 @@ export default function WeeklyHotConfigPanel({
     setOpenSections(cur => ({ ...cur, [targetSection]: true }))
     if (advanced) setAdvancedOpen(true)
     setError(message)
-    requestAnimationFrame(() => {
+    setTimeout(() => {
       const el = fields.current?.querySelector(field)
       el?.focus({ preventScroll: true })
       el?.scrollIntoView({ block: 'nearest' })
-    })
+    }, 0)
   }
 
   function addTargets() {
@@ -1236,24 +1458,26 @@ export default function WeeklyHotConfigPanel({
 
   async function saveConfig(event) {
     event.preventDefault()
-    if (saving || (!editingIsNew && !isDirty)) return
+    const isOnce = ruleDraft.scheduleMode === 'once'
+    if (saving || (!editingIsNew && !isDirty && !isOnce)) return
     if (!editingIsNew && !rulesList.some(rule => rule.id === ruleDraft.id)) {
       setError('这项任务已被删除，请关闭弹窗后查看最新任务。')
       return
     }
     if (!ruleDraft.name.trim()) return invalid('请填写任务名称。', '[name=taskName]', 'basic')
 
+    const mustValidateContent = Boolean(ruleDraft.enabled) || isOnce
     let targets = []
     if (mode === 'target') {
       const result = mergeRuleTargets(ruleDraft.targets, targetInput, targetPlatformChoice)
       if (result.error) return invalid(result.error, '[name=targets]')
       targets = result.items
-      if (ruleDraft.enabled && !targets.length) return invalid('请填写博主账号或网站地址。', '[name=targets]')
+      if (mustValidateContent && !targets.length) return invalid('请填写博主账号或网站地址。', '[name=targets]')
     } else if (mode === 'summary') {
       if (!isRuleInteger(summaryConfig.proposalCount, 2, 12)) {
         return invalid('每次生成的选题数应为 2 至 12 之间的整数。', '[name=proposalCount]')
       }
-    } else if (ruleDraft.enabled && !platforms.length) {
+    } else if (mustValidateContent && !platforms.length) {
       return invalid(mode === 'trending' ? '请至少选择一个榜单。' : '请至少选择一个平台。', '[role=checkbox]')
     }
 
@@ -1270,10 +1494,10 @@ export default function WeeklyHotConfigPanel({
 
     const keywords = showGeneralKeywords && platforms.length ? parseInputKeywords(ruleDraft.keywords.replaceAll('；', '，')) : []
     const xSearchKeywords = showXKeywords ? parseInputKeywords(overseas.xSearchKeywords.replaceAll('；', '，')) : []
-    if (ruleDraft.enabled && showGeneralKeywords && !keywords.length) {
+    if (mustValidateContent && showGeneralKeywords && !keywords.length) {
       return invalid('请填写至少一个搜索关键词。', '[name=keywords]')
     }
-    if (ruleDraft.enabled && showXKeywords && !showGeneralKeywords && !xSearchKeywords.length) {
+    if (mustValidateContent && showXKeywords && !showGeneralKeywords && !xSearchKeywords.length) {
       return invalid('请填写至少一个 X 搜索词。', '[name=xSearchKeywords]')
     }
     if (new Set(keywords.map(word => word.toLowerCase())).size > 40) {
@@ -1288,34 +1512,76 @@ export default function WeeklyHotConfigPanel({
     if (mode !== 'summary' && !isRuleInteger(thresholds.maxItemsPerRun, 1, 500)) {
       return invalid('单次最多入库条数应为 1 至 500 之间的整数。', '[name=maxItemsPerRun]', 'conditions', true)
     }
-    if (mode !== 'summary' && !isRuleInteger(ruleDraft.scheduleJitterMinutes, 0, 240)) {
-      return invalid('时间随机浮动应为 0 至 240 之间的整数。', '[name=scheduleJitterMinutes]', 'conditions', true)
+    if (!isOnce) {
+      if (mode !== 'summary' && !isRuleInteger(ruleDraft.scheduleJitterMinutes, 0, 240)) {
+        return invalid('时间随机浮动应为 0 至 240 之间的整数。', '[name=scheduleJitterMinutes]', 'conditions', true)
+      }
+      if (ruleDraft.frequency === 'twice_weekly' && ruleDraft.weekdays.length < 2) {
+        return invalid('每周多次需要选择至少两天。', '.cr-days button', 'schedule')
+      }
+      if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(ruleDraft.runTime)) {
+        return invalid('请选择执行时间。', '[name=runTime]', 'schedule')
+      }
     }
-    if (ruleDraft.frequency === 'twice_weekly' && ruleDraft.weekdays.length < 2) {
-      return invalid('每周多次需要选择至少两天。', '.cr-days button', 'schedule')
-    }
-    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(ruleDraft.runTime)) {
-      return invalid('请选择执行时间。', '[name=runTime]', 'schedule')
-    }
+
+    const safeJitter = mode === 'summary'
+      ? 0
+      : (isRuleInteger(ruleDraft.scheduleJitterMinutes, 0, 240) ? Number(ruleDraft.scheduleJitterMinutes) : 30)
+    const safeRunTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(ruleDraft.runTime) ? ruleDraft.runTime : (mode === 'summary' ? '20:30' : '09:00')
 
     const preparedRule = {
       ...ruleDraft,
       name: ruleDraft.name.trim(),
-      scheduleJitterMinutes: mode === 'summary' ? 0 : Number(ruleDraft.scheduleJitterMinutes),
+      scheduleMode: isOnce ? 'once' : 'recurring',
+      enabled: isOnce ? false : Boolean(ruleDraft.enabled),
+      runTime: safeRunTime,
+      scheduleJitterMinutes: safeJitter,
       platforms: mode === 'target' ? [...new Set(targets.map(t => t.platform).filter(p => p !== 'website'))] : platforms,
       keywords,
       targets,
       summaryConfig: { ...summaryConfig, proposalCount: Number(summaryConfig.proposalCount) },
       thresholds: { ...thresholds, minLikes, maxItemsPerRun: Number(thresholds.maxItemsPerRun) },
-      overseas: { ...overseas, feedStepsPerPlatform: Number(overseas.feedStepsPerPlatform), xSearchKeywords },
+      overseas: {
+        ...overseas,
+        publishWindow: ['3m', '30d', '7d', 'all'].includes(overseas.publishWindow) ? overseas.publishWindow : '3m',
+        clearCache: Boolean(overseas.clearCache),
+        feedStepsPerPlatform: Number(overseas.feedStepsPerPlatform) || 25,
+        xSearchKeywords,
+      },
     }
     const nextRules = editingIsNew ? [...rulesList, preparedRule]
       : rulesList.map(r => r.id === preparedRule.id ? preparedRule : r)
     setSaving(true)
     setError('')
     try {
-      await persistRulesArray(nextRules, { closeAfterSave: true })
-      setSavedNotice('任务已保存')
+      await persistRulesArray(nextRules, { closeAfterSave: !isOnce })
+      if (isOnce) {
+        const syncedDraft = editingDraft(normalizeSingleRule(preparedRule))
+        setEditingIsNew(false)
+        setRuleDraft(syncedDraft)
+        setBaseline(syncedDraft)
+        const enqRes = await fetch('/api/workbench', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'ops.enqueueTask',
+            input: { ruleId: preparedRule.id },
+          }),
+        })
+        const enqJson = await enqRes.json().catch(() => ({}))
+        if (enqRes.status === 401) {
+          await refreshAuth?.()
+          throw new Error('任务已保存，但登录状态已过期，请重新登录后派发执行')
+        }
+        if (!enqRes.ok) {
+          throw new Error(`任务已保存，但立即派发入队失败：${enqJson.error || '请稍后重试'}`)
+        }
+        setOpen(false)
+        setSavedNotice(`一次性任务已保存并加入队列`)
+        onEnqueued?.(enqJson.monitor, preparedRule)
+      } else {
+        setSavedNotice('任务已保存')
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1323,10 +1589,12 @@ export default function WeeklyHotConfigPanel({
     }
   }
 
-  const enabledRules = rulesList.filter(r => r.enabled)
+  const recurringRules = rulesList.filter(r => !isOnceRule(r))
+  const enabledRules = recurringRules.filter(r => r.enabled)
   const enabledRulesCount = enabledRules.length
+  const onceRulesCount = rulesList.length - recurringRules.length
   const opsRulesSummary = enabledRulesCount === 0
-    ? '已暂停'
+    ? (onceRulesCount > 0 ? `无启用定时 · ${onceRulesCount} 条一次性` : '已暂停')
     : enabledRulesCount === 1
       ? `已启用 1 / ${rulesList.length} 条 · ${formatRuleScheduleText(enabledRules[0])}`
       : `已启用 ${enabledRulesCount} / ${rulesList.length} 条`
@@ -1344,15 +1612,29 @@ export default function WeeklyHotConfigPanel({
               <ChevronRight size={14} className="ops-fold-arrow" aria-hidden="true"/>
               <span className="ops-minimal-rule-left">
                 <i className={'ops-lamp-dot ' + (enabledRulesCount > 0 ? 'is-green' : 'is-yellow')} aria-hidden="true"/>
-                <strong>采集规则与定时任务</strong>
+                <strong>任务设置</strong>
                 <span className="ops-minimal-rule-time">{opsRulesSummary}</span>
-                {savedNotice && !open && (
+                {savedNotice && !open && !curationOpen && (
                   <span className="ops-minimal-rule-saved" role="status">{savedNotice}</span>
                 )}
               </span>
             </button>
 
             <div className="ops-minimal-rule-actions">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="ops-curation-trigger-btn"
+                disabled={Boolean(togglingRuleId)}
+                onClick={openCurationModal}
+              >
+                <SlidersHorizontal size={12}/>
+                <span>选品标准</span>
+                <em className="ops-curation-btn-summary">
+                  {savedAiCuration.enabled ? `每轮留 ${savedAiCuration.keepPerRun} 条` : '已关闭'}
+                </em>
+              </Button>
               <Button
                 type="button"
                 size="xs"
@@ -1365,7 +1647,7 @@ export default function WeeklyHotConfigPanel({
             </div>
           </div>
 
-          {!open && error && (
+          {!open && !curationOpen && error && (
             <p className="ops-monitor-error" role="alert" style={{ margin: '0 16px 10px' }}>{error}</p>
           )}
 
@@ -1383,7 +1665,7 @@ export default function WeeklyHotConfigPanel({
           <div className="weekly-hot-config-summary">
             <span className="weekly-hot-config-badge">
               <Flame size={14}/>
-              <strong>任务配置</strong>
+              <strong>任务设置</strong>
             </span>
             <span className={'weekly-hot-status-pill' + (enabledRulesCount > 0 ? ' is-on' : ' is-off')}>
               {enabledRulesCount > 0 ? `已启用 ${enabledRulesCount} 条` : '已暂停'}
@@ -1427,16 +1709,25 @@ export default function WeeklyHotConfigPanel({
         onOpenChange={next => { setOpen(next); setError('') }}
         kind="rule"
         title={editingIsNew ? '新建任务' : '编辑任务'}
-        description={scheduleBrief + ' · ' + conditionsBrief}
-        switchChecked={ruleDraft.enabled}
-        switchLabel="启用任务"
-        onSwitchChange={enabled => update({ enabled })}
+        description={isDraftOnce
+          ? (scheduleBrief + ' · ' + conditionsBrief)
+          : ((ruleDraft.enabled ? '' : '已暂停定时 · ') + scheduleBrief + ' · ' + conditionsBrief)}
         onSubmit={saveConfig}
         saving={saving}
         dirty={isDirty}
-        canSave={editingIsNew || isDirty}
+        canSave={editingIsNew || isDirty || isDraftOnce}
         error={error}
         onDelete={!editingIsNew && rulesList.length > 1 ? handleDeleteCurrentRule : undefined}
+        footerStart={!isDraftOnce ? (
+          <Checkbox
+            label="启用定时"
+            checked={Boolean(ruleDraft.enabled)}
+            disabled={saving}
+            onCheckedChange={enabled => update({ enabled: Boolean(enabled) })}
+          />
+        ) : null}
+        submitLabel={isDraftOnce ? '保存并立即执行' : '保存'}
+        savingLabel={isDraftOnce ? '保存并派发中…' : '保存中…'}
       >
         <div className="cr-form cr-sections" ref={fields}>
           <section className="cr-section" data-rule-section="basic">
@@ -1452,11 +1743,35 @@ export default function WeeklyHotConfigPanel({
             </button>
             {openSections.basic && (
               <div className="cr-section-body" data-section-body="basic">
-                <Field label="任务类型" hint={RULE_MODE_OPTIONS.find(item => item.value === mode)?.hint}>
-                  <Select value={mode} onChange={e => switchRuleMode(e.target.value)}>
-                    {RULE_MODE_OPTIONS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-                  </Select>
-                </Field>
+                <div className="cr-mode-picker" role="radiogroup" aria-label="任务类型">
+                  <span className="cr-field-label">任务类型</span>
+                  {RULE_MODE_GROUPS.map(group => (
+                    <div key={group.id} className="cr-mode-group" data-mode-group={group.id}>
+                      <span className="cr-mode-group-title">{group.label}</span>
+                      <div className="cr-mode-grid">
+                        {group.items.map(item => {
+                          const selected = mode === item.value
+                          return (
+                            <button
+                              key={item.value}
+                              type="button"
+                              role="radio"
+                              data-mode={item.value}
+                              aria-checked={selected}
+                              tabIndex={selected ? 0 : -1}
+                              className={'cr-mode-card' + (selected ? ' is-selected' : '')}
+                              onKeyDown={e => handleModeKeyDown(e, item.value)}
+                              onClick={() => switchRuleMode(item.value)}
+                            >
+                              <strong>{item.label}</strong>
+                              <small>{item.hint}</small>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 <Field label="任务名称">
                   <Input name="taskName" value={ruleDraft.name} placeholder="输入任务名称" maxLength={60}
                     onChange={e => update({ name: e.target.value })}/>
@@ -1489,9 +1804,37 @@ export default function WeeklyHotConfigPanel({
                   {platforms.includes('youtube') && <small>读取 YouTube 首页推荐前，请先在抓取机登录对应账号。</small>}
                 </>}
                 {mode === 'favorites' && <>
-                  <Checkbox label="只同步符合选题方向的视频" checked={!overseas.skipThemeFilter}
-                    onCheckedChange={checked => update({ overseas: { ...overseas, skipThemeFilter: !checked } })}/>
-                  <small>请先在抓取机登录 YouTube，已收录的视频会自动去重。</small>
+                  <div className="cr-group is-full">
+                    <span>发布时间范围</span>
+                    <div className="cr-fav-windows" role="radiogroup" aria-label="收藏发布时间范围">
+                      {FAVORITE_PUBLISH_WINDOW_OPTIONS.map(opt => {
+                        const checked = (overseas.publishWindow || '3m') === opt.value
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            data-window={opt.value}
+                            aria-checked={checked}
+                            onClick={() => update({ overseas: { ...overseas, publishWindow: opt.value } })}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                  <Checkbox
+                    label="不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）"
+                    checked={Boolean(overseas.skipThemeFilter)}
+                    onCheckedChange={checked => update({ overseas: { ...overseas, skipThemeFilter: Boolean(checked) } })}
+                  />
+                  <Checkbox
+                    label="清空本机已跳过记录，重新完整扫描"
+                    checked={Boolean(overseas.clearCache)}
+                    onCheckedChange={checked => update({ overseas: { ...overseas, clearCache: Boolean(checked) } })}
+                  />
+                  <small>最低点赞填 0 表示不限赞数；自动跳过本人作品与已收录内容。</small>
                 </>}
                 {mode === 'target' && <RuleTargets targets={ruleDraft.targets}
                   choice={targetPlatformChoice} setChoice={choice => { setError(''); setTargetPlatformChoice(choice) }}
@@ -1523,6 +1866,36 @@ export default function WeeklyHotConfigPanel({
             )}
           </section>
         </div>
+      </ConfigDialogFrame>
+
+      <ConfigDialogFrame
+        open={curationOpen}
+        onOpenChange={setCurationOpen}
+        kind="strategy"
+        title="选品标准"
+        description={`每轮 ${curationDraft.keepPerRun} 条 · 高热 ${curationDraft.hotSlots} 条 · 黑马 ${curationDraft.darkHorseSlots} 条`}
+        switchChecked={curationDraft.enabled}
+        switchLabel="启用 AI 精筛"
+        onSwitchChange={enabled => { setCurationError(''); setCurationDraft(cur => ({ ...cur, enabled })) }}
+        sections={strategySections}
+        section={curationSection}
+        onSectionChange={setCurationSection}
+        onSubmit={handleSaveCuration}
+        error={curationError}
+        saving={curationSaving}
+        dirty={isCurationDirty}
+      >
+        <Strategy
+          section={curationSection}
+          draft={curationDraft}
+          problem={curationSubmitted ? curationProblem : null}
+          update={patch => {
+            setCurationError('')
+            setCurationDraft(cur => ({ ...cur, ...patch }))
+          }}
+          deals={<DealPreview activeDealsSummary={activeDealsSummary}
+            savedWindowDays={savedAiCuration.dealWindowDays} draftWindowDays={curationDraft.dealWindowDays}/>}
+        />
       </ConfigDialogFrame>
     </>
   )

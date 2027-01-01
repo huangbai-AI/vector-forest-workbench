@@ -273,16 +273,16 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
             overseas: { autoBookmark: true, feedStepsPerPlatform: 20 },
           },
           {
-            id: 'rule-yt-favorites',
-            name: 'YouTube 点赞与稍后观看同步',
+            id: 'rule-fav-domestic',
+            name: '小红书与抖音收藏同步',
             mode: 'favorites',
             enabled: true,
             frequency: 'twice_weekly',
             weekdays: [2, 5],
             runTime: '11:30',
-            platforms: ['youtube'],
-            thresholds: { minLikes: { youtube: 500 }, publishWindowDays: 30, maxItemsPerKeyword: 15, maxItemsPerRun: 40, enforceMinLikes: true },
-            overseas: { skipThemeFilter: false },
+            platforms: ['xiaohongshu', 'douyin'],
+            thresholds: { minLikes: { xiaohongshu: 0, douyin: 0 }, publishWindowDays: 30, maxItemsPerKeyword: 15, maxItemsPerRun: 40, enforceMinLikes: true },
+            overseas: { skipThemeFilter: false, publishWindow: '30d', clearCache: false },
           },
           {
             id: 'rule-open-trending',
@@ -331,12 +331,15 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
 
   const enqYtFav = await call('/api/workbench', {
     method: 'POST',
-    body: { action: 'ops.enqueueTask', input: { kind: 'youtube_favorites', ruleMode: 'favorites', platforms: ['youtube'], overseas: { skipThemeFilter: true } } },
+    body: { action: 'ops.enqueueTask', input: { kind: 'favorite_sync', ruleMode: 'favorites', platforms: ['xiaohongshu', 'douyin'], overseas: { skipThemeFilter: true, publishWindow: 'all' } } },
   })
   assert.equal(enqYtFav.status, 200)
-  assert.equal(enqYtFav.json.task.kind, 'youtube_favorites')
+  assert.equal(enqYtFav.json.task.kind, 'favorite_sync')
+  assert.deepEqual(enqYtFav.json.task.platforms, ['xiaohongshu', 'douyin'])
   assert.equal(enqYtFav.json.task.overseas.skipThemeFilter, true)
-  assert.match(enqYtFav.json.task.title, /YouTube 点赞与稍后观看同步/)
+  assert.equal(enqYtFav.json.task.overseas.publishWindow, 'all')
+  assert.equal(enqYtFav.json.task.overseas.noDateLimit, true)
+  assert.match(enqYtFav.json.task.title, /收藏同步（小红书 \/ 抖音）/)
 
   // P0-1 回归：当 YouTube 因未登录刷流变为 blocked 红灯时，免登录的 search / target 仍可正常领单不锁死，而 feed / favorites 被保护暂停
   await call('/api/workbench', { method: 'POST', body: { action: 'ops.manageQueue', input: { operation: 'clearFinished' } } })
@@ -645,7 +648,7 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
   const scriptFile = join(dir, 'verify-three-channels.js')
   const webkitSrc = (await readFile('tests/browser/WebKit.m', 'utf8')).replace(
     '[window orderBack:nil];',
-    'window.alphaValue = 0.01; window.ignoresMouseEvents = YES; [window orderFront:nil];'
+    '[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated reason:@"ui-test"]; window.alphaValue = 0.01; window.ignoresMouseEvents = YES; [window orderFront:nil];'
   )
   await writeFile(runnerSrc, webkitSrc, 'utf8')
   const toolsSDK = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
@@ -653,9 +656,17 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
   await runAsync('clang', ['-isysroot', sdk, '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'WebKit', runnerSrc, '-o', runner])
 
   const browserScript = `
+    const fastTick = cb => {
+      const ch = new MessageChannel()
+      ch.port1.onmessage = () => cb(performance.now())
+      ch.port2.postMessage(0)
+    }
+    window.requestAnimationFrame = cb => { fastTick(cb); return 1 }
+    window.cancelAnimationFrame = () => {}
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true })
     const issues = []
     const find = sel => document.querySelector(sel)
-    const frame = () => new Promise(requestAnimationFrame)
+    const frame = () => new Promise(r => fastTick(r))
     async function until(ready, label = '') {
       const end = performance.now() + 5000
       while (!ready()) {
@@ -686,8 +697,9 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
         return labels.every(label => buttons.some(button => button.textContent.includes(label)))
       }
       if (!hasActions('.ops-acc-connection', ['隔空扫码', '在 Mac mini 打开窗口']) ||
-          !hasActions('.ops-acc-collection', ['关键词检索', '首页推荐流', '点赞与收藏'])) {
-        issues.push('YouTube account dialog missing actions: ' + ytDlgText)
+          !hasActions('.ops-acc-collection', ['关键词检索', '首页推荐流']) ||
+          ytDlgText.includes('点赞与收藏')) {
+        issues.push('YouTube account dialog actions unexpected: ' + ytDlgText)
       }
       find('.ops-acc-detail-dialog .ops-dialog-close')?.click()
       await until(() => !find('.ops-acc-detail-dialog'), 'YouTube account dialog closed')

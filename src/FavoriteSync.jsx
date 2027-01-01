@@ -2,7 +2,12 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FolderSync, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Alert, Checkbox, Modal } from './components/ui/controls.jsx'
-import { canonicalPostKey, favoriteKey, favoriteStart } from './favorite-rules.js'
+import {
+  FAVORITE_PUBLISH_WINDOW_OPTIONS,
+  canonicalPostKey,
+  favoriteKey,
+  resolveFavoriteSinceDate,
+} from './favorite-rules.js'
 import { shanghaiDate } from './topic-week.js'
 
 const PLATFORM_CHOICES = [
@@ -10,6 +15,8 @@ const PLATFORM_CHOICES = [
   ['douyin', '仅抖音'],
   ['xiaohongshu', '仅小红书'],
 ]
+
+const VALID_PUBLISH_WINDOWS = new Set(FAVORITE_PUBLISH_WINDOW_OPTIONS.map(opt => opt.value))
 
 const bridge = () => (typeof window !== 'undefined'
   ? (window.vfFavoriteReader || window.webkit?.messageHandlers?.favoriteReader || null)
@@ -78,6 +85,9 @@ async function receive(payload, runToken) {
         accountId: state.accountId,
         items,
         skipThemeFilter: Boolean(state.skipThemeFilter),
+        publishWindow: state.publishWindow || '3m',
+        sinceDate: state.sinceDate ?? '',
+        ...(state.noDateLimit ? { noDateLimit: true } : {}),
       },
     }),
   })
@@ -117,6 +127,13 @@ function start(user, items, syncOptions = {}) {
     ? syncOptions.platforms.filter(p => p === 'douyin' || p === 'xiaohongshu')
     : []
   const platforms = requested.length ? [...new Set(requested)] : ['douyin', 'xiaohongshu']
+  const publishWindow = VALID_PUBLISH_WINDOWS.has(syncOptions.publishWindow) ? syncOptions.publishWindow : '3m'
+  const noDateLimit = publishWindow === 'all' || Boolean(syncOptions.noDateLimit)
+  const today = shanghaiDate()
+  const sinceDate = noDateLimit
+    ? ''
+    : resolveFavoriteSinceDate(today, { publishWindow, ...(syncOptions.sinceDate ? { sinceDate: syncOptions.sinceDate } : {}) })
+  const minLikesByPlatform = { douyin: 0, xiaohongshu: 0 }
   const skipThemeFilter = Boolean(syncOptions.skipThemeFilter)
   const clearCache = Boolean(syncOptions.clearCache)
 
@@ -128,6 +145,9 @@ function start(user, items, syncOptions = {}) {
     running: true,
     stopping: false,
     platforms,
+    publishWindow,
+    sinceDate,
+    noDateLimit,
     skipThemeFilter,
     clearCache,
     saved: 0,
@@ -165,6 +185,10 @@ function start(user, items, syncOptions = {}) {
     member: user.name + ' · ' + user.username,
     known,
     platforms,
+    minLikesByPlatform,
+    publishWindow,
+    sinceDate,
+    noDateLimit,
     skipThemeFilter,
     clearCache,
     confirmed: true,
@@ -177,9 +201,11 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const own = sync?.accountId === user.id ? sync : null
   const [modalOpen, setModalOpen] = useState(false)
   const [platformScope, setPlatformScope] = useState('both')
+  const [publishWindow, setPublishWindow] = useState('3m')
   const [skipThemeFilter, setSkipThemeFilter] = useState(false)
   const [clearCache, setClearCache] = useState(false)
   const radioRefs = useRef([])
+  const windowRefs = useRef([])
 
   const selectedPlatforms = platformScope === 'douyin'
     ? ['douyin']
@@ -194,19 +220,21 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const rows = [own?.douyin, own?.xiaohongshu].filter(Boolean)
   const sum = key => rows.reduce((total, row) => total + (row[key] || 0), 0)
   const partial = rows.some(row => row.message !== '已读完')
-  const since = favoriteStart(shanghaiDate())
+  const today = shanghaiDate()
+  const since = resolveFavoriteSinceDate(today, { publishWindow })
+  const sinceSummary = since ? `${since} 起发布` : '不限发布时间'
+  const activeReportSince = own?.noDateLimit ? '不限发布时间' : `${own?.sinceDate || since || resolveFavoriteSinceDate(today, { publishWindow: '3m' })} 起发布`
   const hasBridge = Boolean(bridge())
-  const skipThemeCheckboxLabel = platformScope === 'douyin'
-    ? '不过滤主题关键词（同步近 3 个月全部抖音收藏视频）'
-    : platformScope === 'xiaohongshu'
-      ? '不过滤主题关键词（同步近 3 个月全部小红书收藏视频与图文）'
-      : '不过滤主题关键词（同步近 3 个月全部收藏视频与小红书图文）'
+  const skipThemeCheckboxLabel = '不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）'
 
   function triggerSync() {
     if (!hasBridge || sync?.running || !library) return
     setModalOpen(false)
     start(user, library.items, {
       platforms: selectedPlatforms,
+      publishWindow,
+      sinceDate: since,
+      noDateLimit: publishWindow === 'all',
       skipThemeFilter,
       clearCache,
     })
@@ -227,6 +255,20 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
     }
   }
 
+  function handleWindowKeyDown(event, idx) {
+    let nextIdx = -1
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIdx = (idx + 1) % FAVORITE_PUBLISH_WINDOW_OPTIONS.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIdx = (idx - 1 + FAVORITE_PUBLISH_WINDOW_OPTIONS.length) % FAVORITE_PUBLISH_WINDOW_OPTIONS.length
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault()
+      setPublishWindow(FAVORITE_PUBLISH_WINDOW_OPTIONS[nextIdx].value)
+      windowRefs.current[nextIdx]?.focus()
+    }
+  }
+
   return <>
     <Button type="button" variant="outline" className="favorite-sync-btn"
       disabled={!library}
@@ -239,8 +281,8 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
       onOpenChange={setModalOpen}
       title="一键读取收藏夹"
       description={hasBridge
-        ? `读取本机 Ego Lite 中 ${since} 起发布且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`
-        : `同步 ${since} 起发布且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`}
+        ? `读取本机 Ego Lite 中 ${sinceSummary}且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`
+        : `同步 ${sinceSummary}且符合 AI 六大分类的小红书（视频/图文）与抖音个人收藏，不限点赞数，自动跳过本人作品与已收录内容，追平上次同步位置后停止。`}
       footer={<>
         <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>取消</Button>
         <Button type="button" size="sm" disabled={!hasBridge || Boolean(sync?.running) || !library} onClick={triggerSync}>
@@ -272,19 +314,46 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
           </div>
         </div>
 
-        <div className="favorite-sync-checks">
-          <Checkbox
-            label={skipThemeCheckboxLabel}
-            checked={skipThemeFilter}
-            onCheckedChange={v => setSkipThemeFilter(Boolean(v))}
-          />
-          {hasBridge && (
+        <div className="favorite-sync-section">
+          <span className="favorite-sync-label">发布时间范围</span>
+          <div className="favorite-options-platforms" role="radiogroup" aria-label="选择发布时间范围">
+            {FAVORITE_PUBLISH_WINDOW_OPTIONS.map((opt, idx) => {
+              const checked = publishWindow === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  ref={el => { windowRefs.current[idx] = el }}
+                  type="button"
+                  role="radio"
+                  data-window={opt.value}
+                  aria-checked={checked}
+                  tabIndex={checked ? 0 : -1}
+                  onKeyDown={e => handleWindowKeyDown(e, idx)}
+                  onClick={() => setPublishWindow(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="favorite-sync-section">
+          <span className="favorite-sync-label">内容过滤{hasBridge ? '与扫描范围' : ''}</span>
+          <div className="favorite-sync-checks">
             <Checkbox
-              label="清空本机已跳过记录，完整重新扫描"
-              checked={clearCache}
-              onCheckedChange={v => setClearCache(Boolean(v))}
+              label={skipThemeCheckboxLabel}
+              checked={skipThemeFilter}
+              onCheckedChange={v => setSkipThemeFilter(Boolean(v))}
             />
-          )}
+            {hasBridge && (
+              <Checkbox
+                label="清空本机已跳过记录，重新完整扫描"
+                checked={clearCache}
+                onCheckedChange={v => setClearCache(Boolean(v))}
+              />
+            )}
+          </div>
         </div>
 
         {Boolean(sync?.running && !own?.running) && (
@@ -309,7 +378,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         {!!own.saved && <button type="button" onClick={() => { refresh(); showWeek() }}>去参考库查看</button>}
         {own.error && <p>{own.error}</p>}
         {own.install && <a href="https://lite.ego.app/" target="_blank" rel="noreferrer">下载 Ego Lite</a>}
-        {!own.error && <p>抖音/小红书 {since} 起发布 · 不限点赞数 · {own.skipThemeFilter ? '不限主题关键词' : 'AIGC教程、设计教程、VibeCoding教程、AI办公教程、AI内容与其他AI灵感'} · 自动去重归入参考库</p>}
+        {!own.error && <p>抖音/小红书 · {activeReportSince} · 不限点赞数 · {own.skipThemeFilter ? '不限主题关键词' : 'AIGC教程、设计教程、VibeCoding教程、AI办公教程、AI内容与其他AI灵感'} · 自动去重归入参考库</p>}
         {rows.map(row => <p key={row.platform}>{row.platform === 'douyin' ? '抖音' : '小红书'} · 已读 {row.read} 条 · {row.message}</p>)}
         {!!rows.length && <p>已收录 {sum('duplicates') + own.repeated} 条 · 已筛除 {sum('filtered') + own.rejected} 条 · 信息不全 {sum('unknown')} 条</p>}
       </div>

@@ -5,7 +5,7 @@ import { cpus, freemem, hostname, loadavg, totalmem, uptime as osUptime } from '
 import { join } from 'node:path'
 import { getFastOpsStorageLedger, invalidateStorageSummaryCache, removeMediaObjects, resolveDataDirectory, upsertMediaObject } from './db.mjs'
 import { readDeals } from './deals.mjs'
-import { canonicalPostKey, favoriteKey } from './src/favorite-rules.js'
+import { canonicalPostKey, favoriteKey, resolveFavoriteSinceDate } from './src/favorite-rules.js'
 import { cloud, fail, getDataDirectory, readJson, storagePrefix, writeJson } from './storage.mjs'
 import { isTosEnabled, listAllObjects } from './volc-tos.mjs'
 import { readDeviceNodesSnapshot, readDutyDesiredToggles } from './device-nodes.mjs'
@@ -64,7 +64,9 @@ export function isReservedOpsRunId(rawId) {
 }
 const DEFAULT_XHS_SLOTS = ['default', 'xhs-backup']
 
-export const VALID_FREQUENCIES = new Set(['weekly', 'twice_weekly', 'every_3_days', 'daily'])
+export const VALID_SCHEDULE_MODES = new Set(['recurring', 'once'])
+export const VALID_FREQUENCIES = new Set(['weekly', 'twice_weekly', 'every_3_days', 'daily', 'once'])
+export const VALID_FAVORITE_PUBLISH_WINDOWS = new Set(['3m', '30d', '7d', 'all'])
 export const VALID_RULE_MODES = new Set(['search', 'feed', 'favorites', 'trending', 'target', 'summary'])
 export const VALID_SUMMARY_SCOPES = new Set(['current_week', 'recent_7d', 'recent_14d'])
 export const DEFAULT_SUMMARY_CONFIG = {
@@ -76,7 +78,8 @@ export const ALL_ALLOWED_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili', 'x', 
 export const SEARCH_ALLOWED_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili', 'x', 'youtube']
 export const TRENDING_ALLOWED_PLATFORMS = ['github', 'hellogithub']
 export const FEED_ALLOWED_PLATFORMS = ['x', 'tiktok', 'instagram', 'youtube']
-export const FAVORITES_ALLOWED_PLATFORMS = ['youtube']
+export const FAVORITES_ALLOWED_PLATFORMS = ['xiaohongshu', 'douyin']
+const LEGACY_COMPAT_FAVORITES_PLATFORMS = ['xiaohongshu', 'douyin', 'youtube']
 export const TARGET_ALLOWED_PLATFORMS = ['xiaohongshu', 'douyin', 'bilibili', 'x', 'tiktok', 'instagram', 'youtube', 'github', 'hellogithub', 'website']
 export const PUBLIC_COOKIE_FREE_PLATFORMS = new Set(['github', 'hellogithub', 'website'])
 export const GENERAL_KEYWORD_SEARCH_PLATFORMS = new Set(['xiaohongshu', 'douyin', 'bilibili', 'youtube'])
@@ -1999,11 +2002,27 @@ export function normalizeSummaryRuleConfig(input = {}, base = DEFAULT_SUMMARY_CO
 
 function defaultRuleNameByMode(mode) {
   if (mode === 'feed') return '海外慢速刷流'
-  if (mode === 'favorites') return 'YouTube 点赞与稍后观看同步'
+  if (mode === 'favorites') return '小红书与抖音收藏同步'
   if (mode === 'trending') return '开源榜单周精选'
   if (mode === 'target') return '特定博主与网站追更'
   if (mode === 'summary') return '本周选题分析总结'
   return '关键词高赞检索'
+}
+
+export function isRecurringScheduledRule(rule) {
+  return Boolean(rule && typeof rule === 'object' && rule.scheduleMode !== 'once' && rule.frequency !== 'once')
+}
+
+export function buildWorkerDeliverableConfig(config) {
+  if (!config || typeof config !== 'object') return config
+  const rawRules = Array.isArray(config.rules) ? config.rules : []
+  const recurringRules = rawRules.filter(isRecurringScheduledRule)
+  const hasEnabledRecurring = recurringRules.some(r => r && r.enabled)
+  return {
+    ...config,
+    enabled: Boolean(config.enabled && hasEnabledRecurring),
+    rules: recurringRules,
+  }
 }
 
 export function deriveRulesFromLegacyConfig(flatCfg = {}) {
@@ -2032,7 +2051,8 @@ export function deriveRulesFromLegacyConfig(flatCfg = {}) {
   const hasFeedIntent = plats.some(p => p === 'tiktok' || p === 'instagram') || (plats.includes('x') && (!hasXSearch || plats.some(p => p === 'tiktok' || p === 'instagram') || !hasDomestic))
 
   const scheduleFields = {
-    frequency: VALID_FREQUENCIES.has(flatCfg.frequency) ? flatCfg.frequency : 'weekly',
+    scheduleMode: 'recurring',
+    frequency: (VALID_FREQUENCIES.has(flatCfg.frequency) && flatCfg.frequency !== 'once') ? flatCfg.frequency : 'weekly',
     weekdays: Array.isArray(flatCfg.weekdays) && flatCfg.weekdays.length > 0 ? [...flatCfg.weekdays] : [3],
     runTime: typeof flatCfg.runTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(flatCfg.runTime) ? flatCfg.runTime : '09:00',
     scheduleJitterMinutes: Number.isFinite(Number(flatCfg.scheduleJitterMinutes)) ? Number(flatCfg.scheduleJitterMinutes) : 30,
@@ -2104,9 +2124,23 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
   const name = sanitizeOpsText(input.name ?? fallbackBase.name ?? '', 60) || defaultRuleNameByMode(mode)
   const enabled = parseStrictBoolean(input.enabled, fallbackBase.enabled ?? true, strict, `规则「${name}」开关`)
 
+  const rawScheduleMode = typeof input.scheduleMode === 'string' ? input.scheduleMode.trim() : ''
+  if (strict && rawScheduleMode && !VALID_SCHEDULE_MODES.has(rawScheduleMode)) {
+    fail(`规则「${name}」：请选择有效的执行方式`)
+  }
+  const hasExplicitFreq = input.frequency !== undefined
   const rawFreq = typeof input.frequency === 'string' ? input.frequency.trim() : (fallbackBase.frequency || 'weekly')
-  if (strict && !VALID_FREQUENCIES.has(rawFreq)) fail(`规则「${name}」：请选择有效的抓取频率`)
-  const frequency = VALID_FREQUENCIES.has(rawFreq) ? rawFreq : 'weekly'
+  if (strict && hasExplicitFreq && !VALID_FREQUENCIES.has(rawFreq)) fail(`规则「${name}」：请选择有效的抓取频率`)
+  const scheduleMode = rawScheduleMode === 'once' || (!rawScheduleMode && rawFreq === 'once')
+    ? 'once'
+    : rawScheduleMode === 'recurring'
+      ? 'recurring'
+      : ((fallbackBase.scheduleMode === 'once' || fallbackBase.frequency === 'once') ? 'once' : 'recurring')
+  const fallbackRecurringFreq = (fallbackBase.frequency && fallbackBase.frequency !== 'once' && VALID_FREQUENCIES.has(fallbackBase.frequency))
+    ? fallbackBase.frequency
+    : 'weekly'
+  const frequency = (rawFreq && rawFreq !== 'once' && VALID_FREQUENCIES.has(rawFreq)) ? rawFreq : fallbackRecurringFreq
+  const mustValidateContent = enabled || scheduleMode === 'once'
 
   const rawWeekdays = Array.isArray(input.weekdays) ? input.weekdays : (fallbackBase.weekdays || [3])
   const weekdays = [...new Set(
@@ -2114,14 +2148,14 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
       .map(d => Number(d))
       .filter(d => Number.isInteger(d) && d >= 1 && d <= 7)
   )].sort((a, b) => a - b)
-  if (strict && (frequency === 'weekly' || frequency === 'twice_weekly') && weekdays.length === 0) {
+  if (strict && scheduleMode !== 'once' && (frequency === 'weekly' || frequency === 'twice_weekly') && weekdays.length === 0) {
     fail(`规则「${name}」：请至少选择一个每周执行的星期`)
   }
   const finalWeekdays = weekdays.length > 0 ? weekdays : [3]
 
   const defaultTimeForMode = mode === 'summary' ? '20:30' : '09:00'
   const rawTime = typeof input.runTime === 'string' ? input.runTime.trim() : (base?.runTime || (mode === 'summary' ? '20:30' : fallbackBase.runTime) || defaultTimeForMode)
-  if (strict && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rawTime)) {
+  if (strict && scheduleMode !== 'once' && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rawTime)) {
     fail(`规则「${name}」：请填写有效的执行时间（格式 HH:mm，如 09:00）`)
   }
   const runTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rawTime) ? rawTime : defaultTimeForMode
@@ -2139,10 +2173,11 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
     : []
   const summaryConfig = normalizeSummaryRuleConfig(input.summaryConfig, fallbackBase.summaryConfig, strict && mode === 'summary')
 
+  const hasLegacyYoutubeFavBase = mode === 'favorites' && Array.isArray(base?.platforms) && base.platforms.includes('youtube')
   const allowedForMode = mode === 'feed'
     ? FEED_ALLOWED_PLATFORMS
     : mode === 'favorites'
-      ? FAVORITES_ALLOWED_PLATFORMS
+      ? ((!strict || hasLegacyYoutubeFavBase) ? LEGACY_COMPAT_FAVORITES_PLATFORMS : FAVORITES_ALLOWED_PLATFORMS)
       : mode === 'trending'
         ? TRENDING_ALLOWED_PLATFORMS
         : mode === 'search'
@@ -2157,23 +2192,26 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
   } else if (mode === 'target') {
     const derivedTargetPlats = [...new Set(targets.map(t => t.platform).filter(p => ALL_ALLOWED_PLATFORMS.includes(p)))]
     platforms = derivedTargetPlats
-    if (strict && enabled && targets.length === 0) {
+    if (strict && mustValidateContent && targets.length === 0) {
       fail(`规则「${name}」：启用特定博主/网站规则时，请至少添加一个博主或网站地址`)
     }
   } else {
     const defaultModePlats = mode === 'feed'
       ? ['x', 'tiktok', 'instagram']
       : mode === 'favorites'
-        ? ['youtube']
+        ? ['xiaohongshu', 'douyin']
         : mode === 'trending'
           ? ['github', 'hellogithub']
           : ['xiaohongshu', 'douyin', 'bilibili']
     const rawPlats = Array.isArray(input.platforms)
       ? input.platforms
-      : (Array.isArray(fallbackBase.platforms) ? fallbackBase.platforms : defaultModePlats)
+      : (base && base.mode === mode && Array.isArray(base.platforms) ? base.platforms : defaultModePlats)
     const platSet = new Set((Array.isArray(rawPlats) ? rawPlats : []).map(normalizePlatformKey).filter(p => allowedForMode.includes(p)))
     platforms = allowedForMode.filter(p => platSet.has(p))
-    if (strict && enabled && platforms.length === 0) {
+    if (!strict && mode === 'favorites' && platforms.length === 0) {
+      platforms = [...defaultModePlats]
+    }
+    if (strict && mustValidateContent && platforms.length === 0) {
       const modeVerb = mode === 'feed' ? '刷流' : mode === 'favorites' ? '收藏同步' : mode === 'trending' ? '榜单' : '检索'
       fail(`规则「${name}」：启用时请至少勾选一个${modeVerb}平台`)
     }
@@ -2192,6 +2230,14 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
   }
   const autoBookmark = parseStrictBoolean(inOverseas.autoBookmark, baseOverseas.autoBookmark ?? true, strict, '海外原站自动收藏开关')
   const skipThemeFilter = parseStrictBoolean(inOverseas.skipThemeFilter, baseOverseas.skipThemeFilter ?? false, strict, '收藏同步跳过主题词过滤开关')
+  const clearCache = parseStrictBoolean(inOverseas.clearCache, baseOverseas.clearCache ?? false, strict, '清空已跳过记录重扫开关')
+  const rawPubWin = typeof inOverseas.publishWindow === 'string'
+    ? inOverseas.publishWindow.trim()
+    : (typeof baseOverseas.publishWindow === 'string' ? baseOverseas.publishWindow.trim() : '3m')
+  if (strict && inOverseas.publishWindow !== undefined && !VALID_FAVORITE_PUBLISH_WINDOWS.has(rawPubWin)) {
+    fail(`规则「${name}」：请选择有效的收藏发布时间范围`)
+  }
+  const publishWindow = VALID_FAVORITE_PUBLISH_WINDOWS.has(rawPubWin) ? rawPubWin : '3m'
   const rawSteps = inOverseas.feedStepsPerPlatform !== undefined ? inOverseas.feedStepsPerPlatform : (baseOverseas.feedStepsPerPlatform ?? 25)
   const feedStepsPerPlatform = (strict && inOverseas.feedStepsPerPlatform !== undefined)
     ? parseBoundedInt(rawSteps, 3, 60, '海外单平台每次刷流条数')
@@ -2200,7 +2246,7 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
     ? (inOverseas.xSearchKeywords !== undefined ? parseKeywordsList(inOverseas.xSearchKeywords) : parseKeywordsList(baseOverseas.xSearchKeywords || []))
     : []
 
-  if (mode === 'search' && strict && enabled) {
+  if (mode === 'search' && strict && mustValidateContent) {
     if (hasGeneralKeywordInRule && keywords.length === 0) {
       fail(`规则「${name}」：开启检索平台时，请至少添加一个搜索关键词`)
     }
@@ -2209,11 +2255,24 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
     }
   }
 
-  const defaultMinLikes = { xiaohongshu: 2000, douyin: 2000, bilibili: 2000, x: 500, tiktok: 5000, instagram: 2000, youtube: 500, github: 200, hellogithub: 50 }
+  const isFreshFavorites = mode === 'favorites' && (!base || base.mode !== 'favorites')
+  const defaultMinLikes = {
+    xiaohongshu: isFreshFavorites ? 0 : 2000,
+    douyin: isFreshFavorites ? 0 : 2000,
+    bilibili: 2000,
+    x: 500,
+    tiktok: 5000,
+    instagram: 2000,
+    youtube: 500,
+    github: 200,
+    hellogithub: 50,
+  }
   const baseThresh = fallbackBase.thresholds || { minLikes: defaultMinLikes, publishWindowDays: 7, maxItemsPerKeyword: 10, maxItemsPerRun: 50, enforceMinLikes: true }
   const inThresh = (input.thresholds && typeof input.thresholds === 'object') ? input.thresholds : {}
   const inMinLikes = (inThresh.minLikes && typeof inThresh.minLikes === 'object') ? inThresh.minLikes : {}
-  const baseMinLikes = { ...defaultMinLikes, ...(baseThresh.minLikes || {}) }
+  const baseMinLikes = isFreshFavorites
+    ? { ...defaultMinLikes, ...(baseThresh.minLikes || {}), xiaohongshu: 0, douyin: 0 }
+    : { ...defaultMinLikes, ...(baseThresh.minLikes || {}) }
 
   const resolveLike = (plat, label) => {
     const rawVal = inMinLikes[plat] !== undefined ? inMinLikes[plat] : baseMinLikes[plat]
@@ -2244,6 +2303,7 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
     name,
     mode,
     enabled,
+    scheduleMode,
     frequency,
     weekdays: finalWeekdays,
     runTime,
@@ -2262,6 +2322,8 @@ export function normalizeCaptureRule(input = {}, base = null, strict = false) {
     overseas: {
       autoBookmark,
       skipThemeFilter,
+      clearCache,
+      publishWindow,
       feedStepsPerPlatform,
       xSearchKeywords,
     },
@@ -2324,9 +2386,9 @@ export function normalizeWeeklyHotConfig(input = {}, base = defaultWeeklyHotConf
       normalizedRules.push(rule)
     }
 
-    const activeRules = normalizedRules.filter(r => r.enabled)
+    const activeRules = normalizedRules.filter(r => r.enabled && isRecurringScheduledRule(r))
     const refRules = activeRules.length > 0 ? activeRules : normalizedRules
-    const primaryRule = refRules[0] || rawDefaults.rules[0]
+    const primaryRule = refRules.find(isRecurringScheduledRule) || refRules[0] || rawDefaults.rules[0]
     const searchRef = refRules.find(r => r.mode === 'search') || normalizedRules.find(r => r.mode === 'search') || primaryRule
     const feedRef = refRules.find(r => r.mode === 'feed') || normalizedRules.find(r => r.mode === 'feed') || primaryRule
 
@@ -5427,6 +5489,9 @@ function doesTaskRequireYoutubeLogin(taskOrRule) {
   if (!taskOrRule || typeof taskOrRule !== 'object') return false
   const rm = String(taskOrRule.ruleMode || taskOrRule.mode || '').trim()
   const kd = String(taskOrRule.kind || '').trim()
+  if (kd === 'youtube_favorites') return true
+  const plats = Array.isArray(taskOrRule.platforms) ? taskOrRule.platforms : []
+  if (!plats.includes('youtube') && (rm === 'favorites' || kd === 'favorite_sync')) return false
   return rm === 'feed' || rm === 'favorites' || kd === 'overseas_feed' || kd === 'youtube_favorites'
 }
 
@@ -5434,7 +5499,7 @@ function doesTaskUseKnownYoutubeIds(task) {
   if (!task || typeof task !== 'object') return false
   const plats = Array.isArray(task.platforms) ? task.platforms : []
   if (plats.includes('youtube') && doesTaskRequireYoutubeLogin(task)) return true
-  if (task.kind === 'youtube_favorites' || task.ruleMode === 'favorites') return true
+  if (task.kind === 'youtube_favorites') return true
   return Array.isArray(task.knownIds) && task.knownIds.length > 0
 }
 
@@ -5649,7 +5714,7 @@ export async function workerHeartbeat(input = {}, nowMs = Date.now()) {
         ok: true,
         serverTime: nowIso,
         queuePaused: queue.paused,
-        config,
+        config: buildWorkerDeliverableConfig(config),
         claimedTask: null,
         ...(desiredToggles ? { desiredToggles } : {}),
         worker: view.worker,
@@ -5856,7 +5921,7 @@ export async function workerHeartbeat(input = {}, nowMs = Date.now()) {
       ok: true,
       serverTime: nowIso,
       queuePaused: queue.paused,
-      config,
+      config: buildWorkerDeliverableConfig(config),
       activeDeals: runtimeActiveDeals,
       ...(knownYoutubeIds.length > 0 ? { knownYoutubeIds } : {}),
       claimedTask: deliveredClaimedTask,
@@ -6156,10 +6221,16 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
   const ruleId = matchedRule ? matchedRule.id : (ytTargetRule ? ytTargetRule.id : '')
   const ruleName = matchedRule ? matchedRule.name : (ytTargetRule ? ytTargetRule.name : sanitizeOpsText(input.ruleName || '', 80))
 
+  const isLegacyYoutubeFavRequest = input.kind === 'youtube_favorites' || (
+    matchedRule?.mode === 'favorites' &&
+    Array.isArray(matchedRule.platforms) &&
+    matchedRule.platforms.length > 0 &&
+    matchedRule.platforms.every(p => p === 'youtube')
+  )
   const defaultKind = ruleMode === 'feed'
     ? 'overseas_feed'
     : ruleMode === 'favorites'
-      ? 'youtube_favorites'
+      ? (isLegacyYoutubeFavRequest ? 'youtube_favorites' : 'favorite_sync')
       : ruleMode === 'target'
         ? 'target_watch'
         : ruleMode === 'summary'
@@ -6191,22 +6262,24 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
     ? []
     : matchedRule
       ? matchedRule.platforms
-      : (kind === 'youtube_favorites' || ruleMode === 'favorites')
+      : kind === 'youtube_favorites'
         ? ['youtube']
-        : (kind === 'overseas_feed' || ruleMode === 'feed')
-          ? ['x', 'tiktok', 'instagram']
-          : ruleMode === 'trending'
-            ? ['github', 'hellogithub']
-            : (ruleMode === 'target' || kind === 'target_watch')
-              ? [...new Set(targets.map(t => t.platform).filter(p => allowedOrder.includes(p)))]
-              : config.platforms
+        : (kind === 'favorite_sync' || ruleMode === 'favorites')
+          ? ['xiaohongshu', 'douyin']
+          : (kind === 'overseas_feed' || ruleMode === 'feed')
+            ? ['x', 'tiktok', 'instagram']
+            : ruleMode === 'trending'
+              ? ['github', 'hellogithub']
+              : (ruleMode === 'target' || kind === 'target_watch')
+                ? [...new Set(targets.map(t => t.platform).filter(p => allowedOrder.includes(p)))]
+                : config.platforms
   const rawPlats = isSummaryTask ? [] : (hasExplicitInputPlats ? input.platforms : defaultPlats)
   const modeAllowedPlats = isSummaryTask
     ? []
     : ruleMode === 'feed'
       ? FEED_ALLOWED_PLATFORMS
-      : (ruleMode === 'favorites' || kind === 'youtube_favorites')
-        ? FAVORITES_ALLOWED_PLATFORMS
+      : (ruleMode === 'favorites' || kind === 'youtube_favorites' || kind === 'favorite_sync')
+        ? ((kind === 'youtube_favorites' || matchedRule?.platforms?.includes('youtube')) ? LEGACY_COMPAT_FAVORITES_PLATFORMS : FAVORITES_ALLOWED_PLATFORMS)
         : ruleMode === 'trending'
           ? TRENDING_ALLOWED_PLATFORMS
           : ruleMode === 'search'
@@ -6214,7 +6287,7 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
             : allowedOrder
   const platSet = new Set(rawPlats.map(normalizePlatformKey).filter(p => modeAllowedPlats.includes(p)))
   const platforms = allowedOrder.filter(p => platSet.has(p))
-  if (!isSummaryTask && (kind === 'weekly_hot' || kind === 'overseas_feed' || kind === 'youtube_favorites') && ruleMode !== 'target' && platforms.length === 0) {
+  if (!isSummaryTask && (kind === 'weekly_hot' || kind === 'overseas_feed' || kind === 'youtube_favorites' || kind === 'favorite_sync') && ruleMode !== 'target' && platforms.length === 0) {
     fail('请至少选择一个要执行的平台')
   }
 
@@ -6230,7 +6303,7 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
     const xKws = Array.isArray(config.overseas?.xSearchKeywords) ? config.overseas.xSearchKeywords : []
     baseKeywords = xKws.length > 0 ? xKws : ['AI video tutorial', 'Vibe Coding', 'AI workflow']
   }
-  const keywords = isSummaryTask || ruleMode === 'feed' || ruleMode === 'favorites' || kind === 'youtube_favorites' || ruleMode === 'target' || ruleMode === 'trending'
+  const keywords = isSummaryTask || ruleMode === 'feed' || ruleMode === 'favorites' || kind === 'youtube_favorites' || kind === 'favorite_sync' || ruleMode === 'target' || ruleMode === 'trending'
     ? (ruleMode === 'trending' && hasExplicitKeywords ? parseKeywordsList(input.keywords) : [])
     : (hasExplicitKeywords ? parseKeywordsList(input.keywords) : (hasGeneralKeywordPlat ? baseKeywords : []))
   if (!isSummaryTask && kind === 'weekly_hot' && ruleMode !== 'feed' && ruleMode !== 'favorites' && ruleMode !== 'target' && ruleMode !== 'trending' && hasGeneralKeywordPlat && keywords.length === 0) {
@@ -6284,8 +6357,8 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
     defaultTitle = `${matchedRule.name}${platText ? `（${platText}）` : (targets.length ? `（${targets.length} 个目标）` : '')}`
   } else if (ruleMode === 'target' || kind === 'target_watch') {
     defaultTitle = `定点抓取（${targets.length} 个博主/网站目标）`
-  } else if (ruleMode === 'favorites' || kind === 'youtube_favorites') {
-    defaultTitle = `YouTube 点赞与稍后观看同步`
+  } else if (ruleMode === 'favorites' || kind === 'youtube_favorites' || kind === 'favorite_sync') {
+    defaultTitle = kind === 'youtube_favorites' ? 'YouTube 点赞与稍后观看同步' : `收藏同步（${platText}）`
   } else if (ruleMode === 'trending' || allTrendingOnly) {
     defaultTitle = `开源榜单抓取（${platText}）`
   } else if (kind === 'overseas_feed' || ruleMode === 'feed' || (allFeedOverseasOnly && !ruleMode)) {
@@ -6311,6 +6384,13 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
       ? await collectKnownYoutubeVideoIds()
       : []
 
+    const isFavTask = ruleMode === 'favorites' || kind === 'favorite_sync' || kind === 'youtube_favorites'
+    const rawFavWindow = typeof input.overseas?.publishWindow === 'string'
+      ? input.overseas.publishWindow.trim()
+      : (typeof sourceOverseas?.publishWindow === 'string' ? sourceOverseas.publishWindow.trim() : '3m')
+    const favPublishWindow = VALID_FAVORITE_PUBLISH_WINDOWS.has(rawFavWindow) ? rawFavWindow : '3m'
+    const favSinceDate = isFavTask ? resolveFavoriteSinceDate(formatShanghaiDateYmd(nowMs), { publishWindow: favPublishWindow }) : ''
+
     const task = {
       id: 'qtask-' + randomUUID().slice(0, 8),
       kind,
@@ -6332,6 +6412,14 @@ export async function enqueueWorkerTask(input = {}, actor, nowMs = Date.now()) {
         ...normalizedTaskCfg.overseas,
         ...(input.overseas?.skipThemeFilter !== undefined || sourceOverseas?.skipThemeFilter !== undefined
           ? { skipThemeFilter: parseStrictBoolean(input.overseas?.skipThemeFilter, sourceOverseas?.skipThemeFilter ?? false, false, '') }
+          : {}),
+        ...(isFavTask
+          ? {
+              publishWindow: favPublishWindow,
+              sinceDate: favSinceDate,
+              noDateLimit: favPublishWindow === 'all',
+              clearCache: parseStrictBoolean(input.overseas?.clearCache, sourceOverseas?.clearCache ?? false, false, ''),
+            }
           : {}),
       },
       aiCuration: normalizeAiCurationConfig(input.aiCuration, config?.aiCuration || DEFAULT_AI_CURATION, false),

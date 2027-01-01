@@ -405,7 +405,20 @@ export function sortImportedFavorites(items) {
 export function importFavorites(input, actor) {
   if (input.accountId !== actor.id) fail('工作台账号已切换，请重新读取收藏夹', 403)
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > 40) fail('每次提交 1 至 40 条收藏')
-  return collectFavorites(input.items, actor, { skipThemeFilter: Boolean(input.skipThemeFilter) })
+  const options = { skipThemeFilter: Boolean(input.skipThemeFilter) }
+  if (input.noDateLimit === true || input.publishWindow === 'all') {
+    options.noDateLimit = true
+  } else if ('sinceDate' in input && (input.sinceDate === '' || input.sinceDate === null)) {
+    options.sinceDate = ''
+    options.noDateLimit = true
+  } else if (typeof input.sinceDate === 'string') {
+    const cleanSince = input.sinceDate.trim()
+    if (!isIsoCalendarDate(cleanSince)) fail('收藏发布起始日期格式无效')
+    options.sinceDate = cleanSince
+  } else if (typeof input.publishWindow === 'string' && ['3m', '30d', '7d'].includes(input.publishWindow)) {
+    options.publishWindow = input.publishWindow
+  }
+  return collectFavorites(input.items, actor, options)
 }
 
 export function parseWeeklyLikes(raw) {

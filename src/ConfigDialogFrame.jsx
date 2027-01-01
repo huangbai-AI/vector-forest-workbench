@@ -16,7 +16,7 @@ const icons = {
 export default function ConfigDialogFrame({
   open, onOpenChange, kind, title, description, switchChecked, switchLabel, onSwitchChange,
   sections = [], section, onSectionChange, saving, dirty, canSave = dirty, error,
-  onSubmit, onDelete, children,
+  onSubmit, onDelete, footerStart = null, submitLabel = '保存', savingLabel = '保存中…', children,
 }) {
   const [confirm, setConfirm] = useState('')
   const panel = useRef(null)
@@ -26,6 +26,7 @@ export default function ConfigDialogFrame({
   const deleting = confirm === 'delete'
   const hasSidebar = Array.isArray(sections) && sections.length > 0
   const current = hasSidebar ? sections.find(item => item.id === section) : null
+  const showTopSwitch = kind !== 'rule' && Boolean(switchLabel && onSwitchChange)
   useLayoutEffect(() => {
     panel.current?.scrollTo(0, 0)
     if (!open) setConfirm('')
@@ -92,9 +93,13 @@ export default function ConfigDialogFrame({
             <header className="sc-top">
               <div>
                 <Dialog.Title tabIndex={-1}>{title}</Dialog.Title>
-                <Dialog.Description>{switchChecked ? description : '已暂停 · 保留当前设置'}</Dialog.Description>
+                <Dialog.Description>
+                  {showTopSwitch ? (switchChecked ? description : '已暂停 · 保留当前设置') : description}
+                </Dialog.Description>
               </div>
-              <Switch label={switchLabel} checked={switchChecked} disabled={saving} onCheckedChange={onSwitchChange}/>
+              {showTopSwitch && (
+                <Switch label={switchLabel} checked={switchChecked} disabled={saving} onCheckedChange={onSwitchChange}/>
+              )}
               <Dialog.Close type="button" aria-label="关闭弹窗" className="sc-close" disabled={saving}><X size={18}/></Dialog.Close>
             </header>
             <div className={'sc-content' + (hasSidebar ? '' : ' is-single')} inert={saving}>
@@ -122,11 +127,14 @@ export default function ConfigDialogFrame({
             <footer>
               {error && <p className="sc-error" role="alert">{error}</p>}
               <div className="sc-bottom">
+                {footerStart && <div className="sc-bottom-start">{footerStart}</div>}
                 {onDelete && <Button type="button" variant="ghost" className="sc-delete"
                   disabled={saving} onClick={() => setConfirm('delete')}><Trash2/>删除任务</Button>}
-                <span role="status">{dirty && !saving ? '有未保存的修改' : ''}</span>
-                <Button type="button" variant="outline" disabled={saving} onClick={requestClose}>取消</Button>
-                <Button type="submit" disabled={saving || !canSave}><Check/>{saving ? '保存中…' : '保存'}</Button>
+                <span className="sc-dirty-status" role="status">{dirty && !saving ? '有未保存的修改' : ''}</span>
+                <div className="sc-bottom-actions">
+                  <Button type="button" variant="outline" disabled={saving} onClick={requestClose}>取消</Button>
+                  <Button type="submit" disabled={saving || !canSave}><Check/>{saving ? savingLabel : submitLabel}</Button>
+                </div>
               </div>
             </footer>
           </form>

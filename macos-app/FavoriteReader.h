@@ -55,8 +55,7 @@ static inline NSInteger vfFavoriteResolvedPort(NSURL *url) {
         for (id item in (NSArray *)request[@"platforms"]) {
             if ([item isKindOfClass:NSString.class] && (
                 [(NSString *)item isEqualToString:@"douyin"] ||
-                [(NSString *)item isEqualToString:@"xiaohongshu"] ||
-                [(NSString *)item isEqualToString:@"youtube"]
+                [(NSString *)item isEqualToString:@"xiaohongshu"]
             )) {
                 if (![platforms containsObject:item]) [platforms addObject:item];
             }
@@ -66,11 +65,49 @@ static inline NSInteger vfFavoriteResolvedPort(NSURL *url) {
     BOOL clearCache = [request[@"clearCache"] boolValue];
     BOOL skipThemeFilter = [request[@"skipThemeFilter"] boolValue];
 
+    NSString *publishWindow = @"3m";
+    if ([request[@"publishWindow"] isKindOfClass:NSString.class]) {
+        NSString *cand = (NSString *)request[@"publishWindow"];
+        if ([@[@"3m", @"30d", @"7d", @"all"] containsObject:cand]) {
+            publishWindow = cand;
+        }
+    }
+    BOOL noDateLimit = ([request[@"noDateLimit"] respondsToSelector:@selector(boolValue)] && [request[@"noDateLimit"] boolValue])
+        || [publishWindow isEqualToString:@"all"];
+    id rawSince = request[@"sinceDate"];
+    BOOL hasExplicitSince = (rawSince != nil);
+    NSString *sinceDate = @"";
+    if (rawSince == [NSNull null]) {
+        noDateLimit = YES;
+    } else if ([rawSince isKindOfClass:NSString.class]) {
+        NSString *trimmed = [(NSString *)rawSince stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length == 0) {
+            noDateLimit = YES;
+        } else if ([trimmed rangeOfString:@"^\\d{4}-\\d{2}-\\d{2}$" options:NSRegularExpressionSearch].location != NSNotFound) {
+            sinceDate = trimmed;
+        }
+    }
+
+    NSInteger dyMinLikes = 0;
+    NSInteger xhsMinLikes = 0;
+    if ([request[@"minLikesByPlatform"] isKindOfClass:NSDictionary.class]) {
+        NSDictionary *minMap = (NSDictionary *)request[@"minLikesByPlatform"];
+        if ([minMap[@"douyin"] respondsToSelector:@selector(integerValue)]) {
+            dyMinLikes = MAX(0, [minMap[@"douyin"] integerValue]);
+        }
+        if ([minMap[@"xiaohongshu"] respondsToSelector:@selector(integerValue)]) {
+            xhsMinLikes = MAX(0, [minMap[@"xiaohongshu"] integerValue]);
+        }
+    }
+    NSDictionary *minLikesByPlatform = @{
+        @"douyin": @(dyMinLikes),
+        @"xiaohongshu": @(xhsMinLikes),
+    };
+
     NSMutableArray<NSString *> *cnLabels = [NSMutableArray array];
     for (NSString *p in platforms) {
         if ([p isEqualToString:@"douyin"]) [cnLabels addObject:@"抖音"];
         else if ([p isEqualToString:@"xiaohongshu"]) [cnLabels addObject:@"小红书"];
-        else if ([p isEqualToString:@"youtube"]) [cnLabels addObject:@"YouTube（赞过的视频与稍后观看）"];
     }
     NSString *platformNames = [cnLabels componentsJoinedByString:@"、"];
     self.stopPath = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -85,15 +122,21 @@ static inline NSInteger vfFavoriteResolvedPort(NSURL *url) {
             [self send:@"cancel" to:view];
             return;
         }
-        NSDictionary *args = @{
+        NSMutableDictionary *args = [@{
             @"accountId": account,
             @"known": request[@"known"],
             @"repair": request[@"repair"] ?: @[],
             @"platforms": platforms,
+            @"minLikesByPlatform": minLikesByPlatform,
+            @"publishWindow": publishWindow,
+            @"noDateLimit": @(noDateLimit),
             @"clearCache": @(clearCache),
             @"skipThemeFilter": @(skipThemeFilter),
             @"stopPath": self.stopPath,
-        };
+        } mutableCopy];
+        if (noDateLimit || hasExplicitSince) {
+            args[@"sinceDate"] = noDateLimit ? @"" : sinceDate;
+        }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             [self read:args executable:exe view:view];
             dispatch_async(dispatch_get_main_queue(), ^{

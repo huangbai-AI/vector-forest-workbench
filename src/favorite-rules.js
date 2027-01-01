@@ -403,6 +403,33 @@ export const FAVORITE_MIN_LIKES = {
   xiaohongshu: 0,
 }
 
+export const FAVORITE_PUBLISH_WINDOW_OPTIONS = [
+  { value: '3m', label: '近 3 个月（默认）', shortLabel: '近 3 个月' },
+  { value: '30d', label: '近 30 天', shortLabel: '近 30 天' },
+  { value: '7d', label: '近 7 天', shortLabel: '近 7 天' },
+  { value: 'all', label: '不限发布时间', shortLabel: '不限发布时间' },
+]
+
+export function resolveFavoriteSinceDate(today, options = {}) {
+  if (!options || typeof options !== 'object') return favoriteStart(today)
+  if (options.noDateLimit === true || options.publishWindow === 'all') return ''
+  if ('sinceDate' in options && (options.sinceDate === '' || options.sinceDate === null)) {
+    return ''
+  }
+  if (typeof options.sinceDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.sinceDate.trim())) {
+    return options.sinceDate.trim()
+  }
+  if (options.publishWindow === '7d') {
+    const [y, m, d] = today.split('-').map(Number)
+    return new Date(Date.UTC(y, m - 1, d - 7)).toISOString().slice(0, 10)
+  }
+  if (options.publishWindow === '30d') {
+    const [y, m, d] = today.split('-').map(Number)
+    return new Date(Date.UTC(y, m - 1, d - 30)).toISOString().slice(0, 10)
+  }
+  return favoriteStart(today)
+}
+
 export function parseFavoriteLikes(raw) {
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw < 0) return null
@@ -450,7 +477,12 @@ export function screenFavorite(row, today, options = {}) {
   const allowedTypes = platform === 'xiaohongshu' ? ['video', 'normal', 'image'] : ['video']
   if (!allowedTypes.includes(row.type)) return { skip: 'invalid' }
   if (isOwnAuthor(row.author, row.authorId, platform)) return { skip: 'own' }
-  const minLikes = Number.isFinite(options?.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 0)
+  const byPlatMin = options?.minLikesByPlatform && typeof options.minLikesByPlatform === 'object'
+    ? options.minLikesByPlatform[platform]
+    : undefined
+  const minLikes = Number.isFinite(byPlatMin)
+    ? byPlatMin
+    : (Number.isFinite(options?.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 0))
   const parsedLikes = parseFavoriteLikes(row.likes)
   if (minLikes > 0) {
     if (parsedLikes === null) return { skip: 'unknown' }
@@ -459,7 +491,8 @@ export function screenFavorite(row, today, options = {}) {
   const day = row.publishedAt
   if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
       new Date(day).toISOString().slice(0, 10) !== day || day > today) return { skip: 'unknown' }
-  if (platform !== 'youtube' && day < favoriteStart(today)) return { skip: 'old' }
+  const sinceDate = resolveFavoriteSinceDate(today, options)
+  if (platform !== 'youtube' && sinceDate && day < sinceDate) return { skip: 'old' }
   const matched = favoriteTheme(row.title.slice(0, 300) + ' ' + String(row.description || '').slice(0, 1000))
   const theme = matched || (options?.skipThemeFilter ? '其他灵感' : '')
   if (!theme) return { skip: 'unrelated' }

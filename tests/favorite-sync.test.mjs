@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   FAVORITE_MIN_LIKES,
+  FAVORITE_PUBLISH_WINDOW_OPTIONS,
   canonicalPostKey,
   favoriteKey,
   favoriteStart,
   favoriteTheme,
   parseFavoriteLikes,
+  resolveFavoriteSinceDate,
   screenFavorite,
 } from '../src/favorite-rules.js'
 import { shanghaiDate } from '../src/topic-week.js'
@@ -38,8 +40,25 @@ test('D3：个人主动收藏不设点赞数门槛，按原帖发布日期与6�
 
   assert.equal(favoriteStart('2026-10-29'), '2026-07-01')
   assert.equal(favoriteStart('2027-01-01'), '2026-10-01')
+  assert.deepEqual(FAVORITE_PUBLISH_WINDOW_OPTIONS.map(o => o.value), ['3m', '30d', '7d', 'all'])
+  assert.equal(resolveFavoriteSinceDate('2026-10-29'), '2026-07-01')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { publishWindow: '3m' }), '2026-07-01')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { publishWindow: '30d' }), '2026-09-29')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { publishWindow: '7d' }), '2026-10-22')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { publishWindow: 'all' }), '')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { noDateLimit: true }), '')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { sinceDate: '' }), '')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { sinceDate: null }), '')
+  assert.equal(resolveFavoriteSinceDate('2026-10-29', { sinceDate: '2025-01-15' }), '2025-01-15')
   const screen = (changes, opts) => screenFavorite({ ...row, ...changes }, '2026-10-29', opts)
   assert.ok(screen({}).theme)
+  // 支持自定义发布时间范围与 minLikesByPlatform: { douyin: 0, xiaohongshu: 0 }
+  assert.equal(screen({ publishedAt: '2026-06-30' }, { publishWindow: 'all', minLikesByPlatform: { douyin: 0, xiaohongshu: 0 }, likes: 0 }).theme, 'VibeCoding教程')
+  assert.equal(screen({ publishedAt: '2025-03-10' }, { sinceDate: '', likes: 0 }).theme, 'VibeCoding教程')
+  assert.equal(screen({ publishedAt: '2026-10-10' }, { publishWindow: '7d' }).skip, 'old')
+  assert.equal(screen({ publishedAt: '2026-10-24' }, { publishWindow: '7d' }).theme, 'VibeCoding教程')
+  assert.equal(screen({ likes: 50 }, { minLikesByPlatform: { douyin: 100, xiaohongshu: 0 } }).skip, 'low_likes')
+  assert.equal(screen({ likes: 0 }, { minLikes: 2000, minLikesByPlatform: { douyin: 0, xiaohongshu: 0 } }).likes, 0)
   // 个人主动收藏默认不卡点赞数（含 0 赞、低赞及未返回点赞数）
   assert.equal(screen({ likes: 0 }).likes, 0)
   assert.equal(screen({ likes: '赞' }).likes, 0)
@@ -139,6 +158,19 @@ test('同批和跨账号去重、个人收藏不限赞数入库且后台抓取�
   // 开启 skipThemeFilter 同步小红书低赞图文笔记，归入参考视频库并标记 mediaType === 'image'、likes 与 typeTags
   const imgRes = await importFavorites({ accountId: a.id, skipThemeFilter: true, items: [redImg] }, a)
   assert.equal(imgRes.added, 1)
+
+  // 验证 importFavorites 自定义时间范围：未传时拦截一年前老帖，传 sinceDate: "" 或 publishWindow: "all" 时放行老帖
+  const yearAgoPost = {
+    sourcePostId: 'douyin:8000000000000000777',
+    type: 'video',
+    likes: 0,
+    title: '用 Claude Code 写交互网页老收藏',
+    publishedAt: '2024-05-20',
+  }
+  const defaultWindowOldRes = await importFavorites({ accountId: a.id, items: [yearAgoPost] }, a)
+  assert.deepEqual(defaultWindowOldRes, { added: 0, duplicates: 0, skipped: 1 })
+  const noLimitOldRes = await importFavorites({ accountId: a.id, sinceDate: '', publishWindow: 'all', items: [yearAgoPost] }, a)
+  assert.deepEqual(noLimitOldRes, { added: 1, duplicates: 0, skipped: 0 })
 
   const { items } = await readTopics()
   const savedImg = items.find(i => i.sourcePostId === 'xiaohongshu:' + xhsImg)

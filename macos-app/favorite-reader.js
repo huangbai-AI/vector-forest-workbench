@@ -141,7 +141,12 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
   const name = dy ? '抖音' : '小红书'
   const skipThemeFilter = Boolean(options.skipThemeFilter)
   const fullScan = Boolean(options.fullScan)
-  const minLikes = Number.isFinite(options.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 0)
+  const byPlatMin = options.minLikesByPlatform && typeof options.minLikesByPlatform === 'object'
+    ? Number(options.minLikesByPlatform[platform])
+    : NaN
+  const minLikes = Number.isFinite(byPlatMin) && byPlatMin >= 0
+    ? Math.floor(byPlatMin)
+    : (Number.isFinite(options.minLikes) && options.minLikes >= 0 ? Math.floor(options.minLikes) : (FAVORITE_MIN_LIKES[platform] ?? 0))
   const repeatStopStreak = Number.isFinite(options.repeatStopStreak) && options.repeatStopStreak > 0
     ? options.repeatStopStreak
     : REPEAT_STOP_STREAK
@@ -159,6 +164,15 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
   const seen = new Set()
   const pendingRetries = new Map()
   const today = day(Date.now())
+  const defaultThreeMonthStart = favoriteStart(today)
+  const screenOpts = {
+    skipThemeFilter,
+    minLikes,
+    ...(options.minLikesByPlatform ? { minLikesByPlatform: options.minLikesByPlatform } : {}),
+    ...(options.sinceDate !== undefined ? { sinceDate: options.sinceDate } : {}),
+    ...(options.publishWindow !== undefined ? { publishWindow: options.publishWindow } : {}),
+    ...(options.noDateLimit !== undefined ? { noDateLimit: Boolean(options.noDateLimit) } : {}),
+  }
   let batch = []
   function flush(message) {
     stats.message = message
@@ -275,11 +289,11 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
             authorId: row.authorId,
             cover: row.cover?.slice(0, 2048),
           }
-          const { skip } = screenFavorite(item, today, { skipThemeFilter, minLikes })
+          const { skip } = screenFavorite(item, today, screenOpts)
           if (skip === 'unknown' || skip === 'invalid') stats.unknown++
           else if (skip) {
-            // 硬性淘汰（低赞/超期/本人）直接存 key（任何模式下均永久跳过）；仅主题未命中存 theme:key（开启不过滤主题时可重检放行）
-            if (skip === 'low_likes' || skip === 'own' || skip === 'old') {
+            // 硬性淘汰（低赞/早于默认3个月超期/本人）直接存 key；临时短窗口（7天/30天）跳过不写入永久硬缓存；仅主题未命中存 theme:key
+            if (skip === 'low_likes' || skip === 'own' || (skip === 'old' && item.publishedAt < defaultThreeMonthStart)) {
               cache.add(key)
               cache.delete('theme:' + key)
             } else if (skip === 'unrelated' && !skipThemeFilter) {
@@ -340,6 +354,13 @@ async function syncFavorites(input) {
     ? input.platforms.filter(p => p === 'douyin' || p === 'xiaohongshu')
     : []
   const platforms = requested.length ? [...new Set(requested)] : ['douyin', 'xiaohongshu']
+  const rawMinByPlat = input.minLikesByPlatform && typeof input.minLikesByPlatform === 'object'
+    ? input.minLikesByPlatform
+    : {}
+  const minLikesByPlatform = {
+    douyin: Number.isFinite(Number(rawMinByPlat.douyin)) && Number(rawMinByPlat.douyin) >= 0 ? Math.floor(Number(rawMinByPlat.douyin)) : 0,
+    xiaohongshu: Number.isFinite(Number(rawMinByPlat.xiaohongshu)) && Number(rawMinByPlat.xiaohongshu) >= 0 ? Math.floor(Number(rawMinByPlat.xiaohongshu)) : 0,
+  }
   const task = await taskSpace('向量森林 · 同步收藏 ' + Date.now())
   const page = task.page('p1')
   try {
@@ -347,9 +368,15 @@ async function syncFavorites(input) {
       if (stopped()) break
       // 对齐 Mac mini 低频抓取规则：平台切换之间保持 24~36 秒随机人类冷却
       if (idx > 0 && !await waitCalm(page, stopped, 24000, 36000)) break
-      await readList(page, platforms[idx], known, cache, emit, stopped, new Set(input.repair), {
+      const plat = platforms[idx]
+      await readList(page, plat, known, cache, emit, stopped, new Set(input.repair), {
         skipThemeFilter: Boolean(input.skipThemeFilter),
         fullScan: Boolean(input.clearCache),
+        minLikes: minLikesByPlatform[plat] ?? 0,
+        minLikesByPlatform,
+        ...(input.sinceDate !== undefined ? { sinceDate: input.sinceDate } : {}),
+        ...(input.publishWindow !== undefined ? { publishWindow: input.publishWindow } : {}),
+        ...(input.noDateLimit !== undefined ? { noDateLimit: Boolean(input.noDateLimit) } : {}),
         saveCache,
       })
       saveCache()

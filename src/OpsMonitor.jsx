@@ -16,8 +16,9 @@ import {
 } from './page-data.js'
 import { watchRefresh } from './background-refresh.js'
 import WeeklyHotConfigPanel, {
-  AiCurationMonitorModule, FEED_PLATFORM_OPTIONS, SEARCH_PLATFORM_OPTIONS, TRENDING_PLATFORM_OPTIONS, formatRuleSchedule, formatRuleScopeBrief, normalizeFrontendRules,
+  FAVORITES_PLATFORM_OPTIONS, FEED_PLATFORM_OPTIONS, SEARCH_PLATFORM_OPTIONS, TRENDING_PLATFORM_OPTIONS, formatRuleSchedule, formatRuleScopeBrief, normalizeFrontendRules,
 } from './WeeklyHotConfigPanel.jsx'
+import { FAVORITE_PUBLISH_WINDOW_OPTIONS } from './favorite-rules.js'
 import TopicPlayer, { OriginalTopicLink } from './TopicPlayer.jsx'
 import TeamDevicesSection from './TeamDevicesSection.jsx'
 import RoleAccessSection from './RoleAccessSection.jsx'
@@ -382,7 +383,10 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
   const [dispatchPlats, setDispatchPlats] = useState(['xiaohongshu', 'douyin', 'bilibili'])
   const [dispatchFeedPlats, setDispatchFeedPlats] = useState(['x', 'tiktok', 'instagram', 'youtube'])
   const [dispatchTrendingPlats, setDispatchTrendingPlats] = useState(['github', 'hellogithub'])
+  const [dispatchFavPlats, setDispatchFavPlats] = useState(['xiaohongshu', 'douyin'])
+  const [dispatchFavWindow, setDispatchFavWindow] = useState('3m')
   const [dispatchFavSkipTheme, setDispatchFavSkipTheme] = useState(false)
+  const [dispatchFavClearCache, setDispatchFavClearCache] = useState(false)
   const [dispatchKeywords, setDispatchKeywords] = useState('')
   const [dispatchPrioritize, setDispatchPrioritize] = useState(false)
   const [detailModalRunId, setDetailModalRunId] = useState('')
@@ -887,13 +891,31 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
           platforms: ['youtube'],
           prioritize: true,
         }
-      } else if (mode === 'youtube_favorites_single' || mode === 'custom_favorites') {
+      } else if (mode === 'single_favorites' && Array.isArray(customPlatforms) && customPlatforms.length > 0) {
+        input = {
+          kind: 'favorite_sync',
+          ruleMode: 'favorites',
+          platforms: [customPlatforms[0]],
+          prioritize: true,
+        }
+      } else if (mode === 'custom_favorites') {
+        input = {
+          kind: 'favorite_sync',
+          ruleMode: 'favorites',
+          platforms: dispatchFavPlats,
+          overseas: {
+            skipThemeFilter: Boolean(dispatchFavSkipTheme),
+            publishWindow: dispatchFavWindow,
+            clearCache: Boolean(dispatchFavClearCache),
+          },
+          prioritize: dispatchPrioritize,
+        }
+      } else if (mode === 'youtube_favorites_single') {
         input = {
           kind: 'youtube_favorites',
           ruleMode: 'favorites',
           platforms: ['youtube'],
-          overseas: { skipThemeFilter: mode === 'custom_favorites' ? Boolean(dispatchFavSkipTheme) : false },
-          prioritize: mode === 'youtube_favorites_single' ? true : dispatchPrioritize,
+          prioritize: true,
         }
       } else if (mode === 'custom_summary') {
         input = {
@@ -2738,30 +2760,10 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
         </div>
       </Card>
 
-      {/* 3. 采集规则与定时任务：外层默认折叠，展开为结构化分列规则清单 */}
+      {/* 3. 任务设置：外层默认折叠，展开为结构化分列规则清单，标题栏右侧合并选品标准入口 */}
       <Card className="ops-clean-rule-card">
         <WeeklyHotConfigPanel
           variant="ops-minimal"
-          config={data.config}
-          refreshAuth={refreshAuth}
-          onSaved={nextConfig => {
-            readVersion.current++
-            abortInFlightMonitorLoad()
-            const bestCfg = mergeMonotonicWeeklyConfig(latestConfigRef.current, nextConfig)
-            latestConfigRef.current = bestCfg
-            setSnapshot(cur => cur ? { ...cur, config: bestCfg } : cur)
-            syncTopicsConfigStore(bestCfg)
-          }}
-          onEnqueued={nextMonitor => {
-            applySnapshot(nextMonitor)
-            setListTab('queue')
-          }}
-        />
-      </Card>
-
-      {/* 3.5 AI 选品与排序策略：两列键值对照总览，点击右上入口在弹窗内统一配置 */}
-      <Card className="ops-clean-rule-card ops-clean-curation-card">
-        <AiCurationMonitorModule
           config={data.config}
           activeDealsSummary={data.activeDealsSummary}
           refreshAuth={refreshAuth}
@@ -2773,6 +2775,14 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
             setSnapshot(cur => cur ? { ...cur, config: bestCfg } : cur)
             syncTopicsConfigStore(bestCfg)
             void load({ silentError: true })
+          }}
+          onEnqueued={(nextMonitor, onceRule) => {
+            if (nextMonitor) applySnapshot(nextMonitor)
+            else void load({ silentError: true })
+            setListTab('queue')
+            if (onceRule) {
+              setCmdNotice(`一次性任务「${onceRule.name}」已保存并立即加入执行队列`)
+            }
           }}
         />
       </Card>
@@ -3061,7 +3071,9 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                                           <Button type="button" size="xs" variant="outline"
                                             disabled={Boolean(queueBusyKey)}
                                             onClick={() => {
-                                              if (isFavRetry && group.platform === 'youtube') {
+                                              if (isFavRetry && (group.platform === 'xiaohongshu' || group.platform === 'douyin')) {
+                                                void enqueueTask('single_favorites', [group.platform])
+                                              } else if (isFavRetry && group.platform === 'youtube') {
                                                 void enqueueTask('youtube_favorites_single')
                                               } else if (isFeedRetry) {
                                                 void enqueueTask('single_feed', [group.platform])
@@ -3172,7 +3184,6 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                   {selectedAccount.platform === 'youtube' ? [
                     ['single', RefreshCw, '关键词检索', '抓取高赞作品'],
                     ['youtube_feed_single', Flame, '首页推荐流', '抓取推荐视频'],
-                    ['youtube_favorites_single', Star, '点赞与收藏', '同步点赞与稍后观看'],
                   ].map(([mode, Icon, title, action]) => (
                     <Button key={mode} type="button" variant="ghost" className="ops-acc-task"
                       disabled={Boolean(queueBusyKey)}
@@ -3306,7 +3317,7 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
 
             {configuredRules.length > 0 && (
               <div className="ops-dispatch-presets">
-                <span className="ops-acc-history-label">按任务配置中的规则派发</span>
+                <span className="ops-acc-history-label">按任务设置中的规则派发</span>
                 {configuredRules.map(rule => {
                   const modeBadge = rule.mode === 'feed'
                     ? '慢速刷流'
@@ -3403,16 +3414,42 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                     onChange={e => setDispatchKeywords(e.target.value)}/>
                 </>
               ) : dispatchModeTab === 'favorites' ? (
-                <div className="ops-custom-plat-checks">
-                  <span className="ops-plat-check is-checked">
-                    <span>YouTube「赞过的视频」+「稍后观看」</span>
-                  </span>
-                  <label className="ops-plat-check">
-                    <input type="checkbox" checked={dispatchFavSkipTheme}
-                      onChange={e => setDispatchFavSkipTheme(e.target.checked)}/>
-                    <span>不过滤主题关键词</span>
-                  </label>
-                </div>
+                <>
+                  <div className="ops-custom-plat-checks">
+                    {FAVORITES_PLATFORM_OPTIONS.map(p => {
+                      const checked = dispatchFavPlats.includes(p.key)
+                      return (
+                        <label key={p.key} className={'ops-plat-check' + (checked ? ' is-checked' : '')}>
+                          <input type="checkbox" checked={checked}
+                            onChange={() => setDispatchFavPlats(cur => checked ? cur.filter(k => k !== p.key) : [...cur, p.key])}/>
+                          <span>{PLATFORM_NAMES[p.key] || p.label} 收藏</span>
+                        </label>
+                      )
+                    })}
+                    {FAVORITE_PUBLISH_WINDOW_OPTIONS.map(opt => {
+                      const checked = dispatchFavWindow === opt.value
+                      return (
+                        <label key={opt.value} className={'ops-plat-check' + (checked ? ' is-checked' : '')}>
+                          <input type="radio" name="dispatchFavWindow" checked={checked}
+                            onChange={() => setDispatchFavWindow(opt.value)}/>
+                          <span>{opt.shortLabel}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  <div className="ops-custom-plat-checks" style={{ marginTop: 6 }}>
+                    <label className="ops-plat-check">
+                      <input type="checkbox" checked={dispatchFavSkipTheme}
+                        onChange={e => setDispatchFavSkipTheme(e.target.checked)}/>
+                      <span>不过滤主题关键词</span>
+                    </label>
+                    <label className="ops-plat-check">
+                      <input type="checkbox" checked={dispatchFavClearCache}
+                        onChange={e => setDispatchFavClearCache(e.target.checked)}/>
+                      <span>清空已跳过记录重新完整扫描</span>
+                    </label>
+                  </div>
+                </>
               ) : dispatchModeTab === 'trending' ? (
                 <div className="ops-custom-plat-checks">
                   {TRENDING_PLATFORM_OPTIONS.map(p => {
@@ -3454,7 +3491,7 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                       : dispatchModeTab === 'search'
                         ? dispatchPlats.length === 0
                         : dispatchModeTab === 'favorites'
-                          ? false
+                          ? dispatchFavPlats.length === 0
                           : dispatchModeTab === 'trending'
                             ? dispatchTrendingPlats.length === 0
                             : dispatchFeedPlats.length === 0

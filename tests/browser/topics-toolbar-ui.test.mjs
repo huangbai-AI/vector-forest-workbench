@@ -117,7 +117,7 @@ if (window.innerWidth >= 1024 && ruleIconLink && favBtn) {
   }
 }
 
-// 3. 校验网页端模式（无 vfFavoriteReader 桥接）与桌面桥接模式：仅保留抖音/小红书 3 个平台选项、不出现 YouTube 与 2000 赞门槛描述、网页端引导 Mac 桌面端使用 Ego Lite
+// 3. 校验网页端模式（无 vfFavoriteReader 桥接）与桌面桥接模式：仅保留抖音/小红书 3 个平台选项、4 档发布时间范围、不出现 YouTube 与 2000 赞门槛描述、网页端引导 Mac 桌面端使用 Ego Lite
 delete window.vfFavoriteReader
 favBtn?.click()
 for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
@@ -135,12 +135,19 @@ if (!webModal) {
   if (!webText.includes('不限点赞数') || !webText.includes('Mac 桌面端') || !webText.includes('Ego Lite')) {
     issues.push('web modal missing no-like-limit copy or Mac desktop Ego Lite hint: ' + webText)
   }
+  if (!webText.includes('不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）')) {
+    issues.push('web modal missing unified skipThemeFilter copy: ' + webText)
+  }
   if (webText.includes('清空本机已跳过记录')) {
     issues.push('web modal should hide non-functional clearCache checkbox')
   }
-  const radioLabels = Array.from(webModal.querySelectorAll('button[role="radio"]')).map(b => b.textContent.trim())
+  const radioLabels = Array.from(webModal.querySelectorAll('[aria-label="选择同步平台"] button[role="radio"]')).map(b => b.textContent.trim())
   if (JSON.stringify(radioLabels) !== JSON.stringify(['抖音 + 小红书', '仅抖音', '仅小红书'])) {
     issues.push('unexpected platform radios in FavoriteSync modal: ' + JSON.stringify(radioLabels))
+  }
+  const windowLabels = Array.from(webModal.querySelectorAll('[aria-label="选择发布时间范围"] button[role="radio"]')).map(b => b.textContent.trim())
+  if (JSON.stringify(windowLabels) !== JSON.stringify(['近 3 个月（默认）', '近 30 天', '近 7 天', '不限发布时间'])) {
+    issues.push('unexpected publish window options in FavoriteSync modal: ' + JSON.stringify(windowLabels))
   }
   const webStartBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('开始读取'))
   if (!webStartBtn || !webStartBtn.disabled) {
@@ -150,17 +157,17 @@ if (!webModal) {
   await sleep(50)
 }
 
-// 3c. 桌面桥接模式（window.vfFavoriteReader）：显示「不过滤主题关键词」「清空本机已跳过记录」双勾选项，不展示 YouTube 与 2000 赞门槛，启动同步出现 .favorite-report 时规则图标仍稳居原行
+// 3c. 桌面桥接模式（window.vfFavoriteReader）：显式下发 minLikesByPlatform: { douyin: 0, xiaohongshu: 0 } 与时间范围，双勾选项与 4 档时间窗口完整可用
 let postedBridgePayload = null
 window.vfFavoriteReader = { postMessage(msg) { postedBridgePayload = msg } }
 favBtn?.click()
 for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
 const favModal = document.querySelector('.vf-modal[role="dialog"]')
-if (!favModal || !favModal.innerText.includes('一键读取收藏夹') || !favModal.innerText.includes('同步平台')) {
-  issues.push('clicking favorite-sync-btn did not open settings modal')
+if (!favModal || !favModal.innerText.includes('一键读取收藏夹') || !favModal.innerText.includes('同步平台') || !favModal.innerText.includes('发布时间范围')) {
+  issues.push('clicking favorite-sync-btn did not open settings modal with platform & time window sections')
 }
-if (!favModal?.innerText.includes('清空本机已跳过记录') || !favModal?.innerText.includes('不过滤主题关键词')) {
-  issues.push('desktop bridge modal should render both skipThemeFilter and clearCache checkboxes')
+if (!favModal?.innerText.includes('清空本机已跳过记录，重新完整扫描') || !favModal?.innerText.includes('不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）')) {
+  issues.push('desktop bridge modal should render both unified skipThemeFilter and clearCache checkboxes')
 }
 if (favModal?.innerText.includes('2000') || favModal?.innerText.includes('YouTube')) {
   issues.push('desktop bridge modal should not show 2000 threshold or YouTube: ' + favModal?.innerText)
@@ -174,6 +181,16 @@ startSyncBtn?.click()
 await sleep(60)
 if (JSON.stringify(postedBridgePayload?.platforms) !== JSON.stringify(['douyin', 'xiaohongshu'])) {
   issues.push('expected default bridge platforms [douyin, xiaohongshu], got ' + JSON.stringify(postedBridgePayload?.platforms))
+}
+if (JSON.stringify(postedBridgePayload?.minLikesByPlatform) !== JSON.stringify({ douyin: 0, xiaohongshu: 0 })) {
+  issues.push('expected explicit minLikesByPlatform {douyin:0, xiaohongshu:0}, got ' + JSON.stringify(postedBridgePayload?.minLikesByPlatform))
+}
+if (postedBridgePayload?.publishWindow !== '3m' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(postedBridgePayload?.sinceDate || '') || postedBridgePayload?.noDateLimit !== false) {
+  issues.push('expected default 3m publishWindow with YYYY-MM-DD sinceDate, got ' + JSON.stringify({
+    publishWindow: postedBridgePayload?.publishWindow,
+    sinceDate: postedBridgePayload?.sinceDate,
+    noDateLimit: postedBridgePayload?.noDateLimit,
+  }))
 }
 if (!postedBridgePayload?.known?.includes('douyin:8300000000000000399') || !postedBridgePayload?.known?.includes('xiaohongshu:67a000000000000000000398')) {
   issues.push('bridge known payload missed short-link items with sourcePostId: ' + JSON.stringify(postedBridgePayload?.known))
@@ -196,6 +213,27 @@ if (!reportBanner) {
       issues.push('ruleIconLink pushed below favorite-report: fav=' + favTopDuring + ' rule=' + ruleTopDuring + ' rep=' + repTop)
     }
   }
+}
+window.__vfFavorites?.(btoa(JSON.stringify({ done: true, stopped: true })))
+await sleep(40)
+document.querySelector('.favorite-report button[aria-label="关闭同步结果"]')?.click()
+await sleep(30)
+
+// 3d. 验证选择「不限发布时间」时下发 sinceDate: ""、publishWindow: "all"、noDateLimit: true 与 minLikesByPlatform: { douyin: 0, xiaohongshu: 0 }
+postedBridgePayload = null
+favBtn?.click()
+for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
+const favModal2 = document.querySelector('.vf-modal[role="dialog"]')
+favModal2?.querySelector('[aria-label="选择发布时间范围"] button[data-window="all"]')?.click()
+await sleep(25)
+Array.from(favModal2?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))?.click()
+await sleep(50)
+if (postedBridgePayload?.publishWindow !== 'all' || postedBridgePayload?.sinceDate !== '' || postedBridgePayload?.noDateLimit !== true ||
+    JSON.stringify(postedBridgePayload?.minLikesByPlatform) !== JSON.stringify({ douyin: 0, xiaohongshu: 0 })) {
+  issues.push('unexpected all-time bridge payload: ' + JSON.stringify(postedBridgePayload))
+}
+if (!document.querySelector('.favorite-report')?.innerText.includes('不限发布时间')) {
+  issues.push('favorite-report did not reflect 不限发布时间: ' + document.querySelector('.favorite-report')?.innerText)
 }
 window.__vfFavorites?.(btoa(JSON.stringify({ done: true, stopped: true })))
 await sleep(40)

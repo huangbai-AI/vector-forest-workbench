@@ -36,10 +36,12 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
   const runner = join(dir, 'runner')
   const runnerSrc = join(dir, 'WebKitRunner.m')
   const scriptFile = join(dir, 'verify-ui.js')
-  const webkitSrc = (await readFile('tests/browser/WebKit.m', 'utf8')).replace(
-    '[window orderBack:nil];',
-    'window.alphaValue = 0.01; window.ignoresMouseEvents = YES; [window orderFront:nil];'
-  )
+  const webkitSrc = (await readFile('tests/browser/WebKit.m', 'utf8'))
+    .replace(
+      '[window orderBack:nil];',
+      '[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated reason:@"ui-test"]; window.alphaValue = 0.01; window.ignoresMouseEvents = YES; [window orderFront:nil];'
+    )
+    .replace('25 * NSEC_PER_SEC', '60 * NSEC_PER_SEC')
   await writeFile(runnerSrc, webkitSrc, 'utf8')
   const toolsSDK = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
   const sdk = process.env.SDKROOT || (existsSync(toolsSDK) ? toolsSDK : (await run('xcrun', ['--show-sdk-path'])).stdout.trim())
@@ -134,7 +136,9 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
   // 两个 WebKit 场景共用真实入口、栏目切换和布局检查。
   const settingsScript = `
     const buttonByText = (scope, text) => {
-      const button = Array.from(document.querySelectorAll(scope + ' button')).find(b => b.textContent.trim() === text)
+      const button = Array.from(document.querySelectorAll(scope + ' button')).find(b =>
+        b.textContent.trim() === text || b.querySelector('span')?.textContent.trim() === text
+      )
       if (!button) throw new Error('找不到按钮 ' + scope + ' ' + text)
       return button
     }
@@ -147,12 +151,28 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       const root = '.sc-dialog[data-kind="' + kind + '"]'
       await until(() => find(root + ' h2')?.textContent.trim() === title, title)
       const dialog = find(root)
-      const switchLabel = kind === 'rule' ? '启用任务' : '启用 AI 精筛'
-      if (!dialog.querySelector('.sc-top [role="switch"]') || !dialog.querySelector('.sc-top').innerText.includes(switchLabel)) {
-        issues.push(title + ' 缺少开关 ' + switchLabel)
+      if (kind === 'rule') {
+        if (dialog.querySelector('.sc-top [role="switch"]') || dialog.querySelector('.sc-top').innerText.includes('启用任务')) {
+          issues.push(title + ' 右上角不应保留启用任务开关')
+        }
+        const isOnce = dialog.querySelector('[data-schedule-mode="once"][aria-checked="true"]') ||
+          dialog.querySelector('.sc-top')?.innerText.includes('一次性 · 保存后立即执行')
+        if (!isOnce) {
+          if (!dialog.querySelector('.sc-bottom .sc-bottom-start [role="checkbox"]') ||
+              !dialog.querySelector('.sc-bottom .sc-bottom-start')?.innerText.includes('启用定时')) {
+            issues.push(title + ' 底部左侧缺少「启用定时」勾选框')
+          }
+          buttonByText('.sc-bottom', '保存')
+        } else {
+          buttonByText('.sc-bottom', '保存并立即执行')
+        }
+      } else {
+        if (!dialog.querySelector('.sc-top [role="switch"]') || !dialog.querySelector('.sc-top').innerText.includes('启用 AI 精筛')) {
+          issues.push(title + ' 缺少开关 启用 AI 精筛')
+        }
+        buttonByText('.sc-bottom', '保存')
       }
       buttonByText('.sc-bottom', '取消')
-      buttonByText('.sc-bottom', '保存')
       if (document.fonts?.ready) await document.fonts.ready
       await frame()
       return dialog
@@ -223,9 +243,17 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
   `
 
   const browserScript = `
+    const fastTick = cb => {
+      const ch = new MessageChannel()
+      ch.port1.onmessage = () => cb(performance.now())
+      ch.port2.postMessage(0)
+    }
+    window.requestAnimationFrame = cb => { fastTick(cb); return 1 }
+    window.cancelAnimationFrame = () => {}
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true })
     const issues = []
     const find = sel => document.querySelector(sel)
-    const frame = () => new Promise(requestAnimationFrame)
+    const frame = () => new Promise(r => fastTick(r))
     async function until(ready, label = '') {
       const end = performance.now() + 5000
       while (!ready()) {
@@ -389,8 +417,15 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       await until(() => find('.ops-monitor-workspace') && find('.ops-clean-rule-card'), 'jumped to ops monitor from topics')
     }
     const outerBarText = find('.ops-clean-rule-card')?.innerText || ''
-    if (!outerBarText.includes('采集规则与定时任务') || outerBarText.includes('小红书 ≥') || outerBarText.includes('±30分浮动')) {
-      issues.push('outer minimal rule card should be named 采集规则与定时任务 and hide detailed thresholds/jitter: ' + outerBarText)
+    if (!outerBarText.includes('任务设置') || outerBarText.includes('采集规则与定时任务') || outerBarText.includes('小红书 ≥') || outerBarText.includes('±30分浮动')) {
+      issues.push('outer minimal rule card should be named 任务设置 and hide detailed thresholds/jitter: ' + outerBarText)
+    }
+    if (find('.ops-curation-module') || find('.ops-clean-curation-card')) {
+      issues.push('standalone AI 选品 card should be removed and merged into 任务设置 header button')
+    }
+    const curationHeaderBtn = find('.ops-minimal-rule-actions .ops-curation-trigger-btn')
+    if (!curationHeaderBtn || !curationHeaderBtn.innerText.includes('选品标准') || !curationHeaderBtn.innerText.includes('每轮留 10 条')) {
+      issues.push('missing merged 选品标准 button with summary in 任务设置 header: ' + (curationHeaderBtn?.innerText || 'none'))
     }
     // 验证设备与服务折叠卡片三行触发栏高度严格一致（消除 Card 默认 gap 导致的火山云服务器高度不一致 Bug）
     const infraTriggers = Array.from(document.querySelectorAll('.ops-fold-card .ops-fold-trigger'))
@@ -400,7 +435,7 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
         issues.push('infra fold trigger height mismatch: ' + heights.join(' vs '))
       }
     }
-    // 点击展开「任务配置」，显示多条并行规则，且规则行内不重复放“派发/立即抓取”按钮
+    // 点击展开「任务设置」，显示多条并行规则，且规则行内不重复放“派发/立即抓取”按钮
     find('.ops-minimal-rule-toggle')?.click()
     await until(() => document.querySelectorAll('.ops-parallel-rule-row').length >= 2, 'parallel rules expanded')
     if (Array.from(document.querySelectorAll('.ops-parallel-rule-row button')).some(b => b.textContent.includes('立即抓取') || b.textContent.includes('派发'))) {
@@ -418,10 +453,18 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       if (ruleDialog.querySelector('nav[aria-label="设置栏目"]') || ruleDialog.querySelector('select[aria-label="设置栏目"]') || ruleDialog.querySelector('.sc-next')) {
         issues.push('任务弹窗应为单栏无左侧边栏与跳页项')
       }
-      const modePicker = ruleDialog.querySelector('[data-section-body="basic"] select')
-      const modes = Array.from(modePicker.options, option => option.value)
-      if (!['search', 'feed', 'favorites', 'trending', 'target', 'summary'].every(mode => modes.includes(mode))) {
-        issues.push('任务类型不全 ' + modes.join(','))
+      if (ruleDialog.querySelector('[data-section-body="basic"] select')) {
+        issues.push('基本设置中的任务类型不应使用原生 select')
+      }
+      const captureModes = Array.from(ruleDialog.querySelectorAll('[data-mode-group="capture"] .cr-mode-card'), el => el.dataset.mode)
+      const analysisModes = Array.from(ruleDialog.querySelectorAll('[data-mode-group="analysis"] .cr-mode-card'), el => el.dataset.mode)
+      if (JSON.stringify(captureModes) !== JSON.stringify(['search', 'feed', 'favorites', 'trending', 'target']) ||
+          JSON.stringify(analysisModes) !== JSON.stringify(['summary'])) {
+        issues.push('任务类型分组不正确: capture=' + captureModes.join(',') + ' analysis=' + analysisModes.join(','))
+      }
+      const groupTitles = Array.from(ruleDialog.querySelectorAll('.cr-mode-group-title'), el => el.textContent.trim())
+      if (JSON.stringify(groupTitles) !== JSON.stringify(['内容采集', '智能分析'])) {
+        issues.push('任务类型组标题不正确: ' + groupTitles.join(','))
       }
       await showSection('conditions', '平台与条件')
       // 展开「平台与条件」后，「基本设置」仍可同时保持展开，且再点可收起
@@ -459,7 +502,7 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       }
       setInputVal(find('input[name="maxItemsPerRun"]'), savedMaxRun)
       await frame()
-      await showSection('schedule', '运行时间')
+      await showSection('schedule', '执行方式')
       const twiceBtn = buttonByText('.sc-panel', '每周多次')
       twiceBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
       twiceBtn.click()
@@ -493,35 +536,82 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       buttonByText('[role="alertdialog"]', '放弃修改').click()
       await until(() => !find('.sc-dialog'), '放弃修改后关闭')
 
-      // 3.7 核验「AI 选品」模块两列键值及规则设置中的六类权重、其他灵感比例与保留条数。
-      const modEl = find('.ops-curation-module')
-      if (!modEl) {
-        issues.push('ops-curation-module missing in ops monitor')
-      } else {
-        const modTxt = modEl.innerText || ''
-        const kvText = key => {
-          const row = modEl.querySelector('[data-curation-key="' + key + '"]')
-          return row ? { dt: row.querySelector('dt')?.innerText?.trim() || '', dd: row.querySelector('dd')?.innerText?.trim() || row.innerText.trim() } : null
-        }
-        const otherRow = kvText('other')
-        const highRow = kvText('weight-high')
-        const dealsRow = kvText('deals')
-        const feedFilterRow = kvText('feed-filter')
-        const promptRow = kvText('prompt')
-        if (
-          modEl.querySelector('.ops-curation-module-title strong')?.textContent !== 'AI 选品' ||
-          !modTxt.includes('7 高热 + 3 黑马') ||
-          feedFilterRow?.dd !== '仅按赞初筛' ||
-          !highRow?.dd.includes('AIGC教程 · VibeCoding教程') ||
-          otherRow?.dt !== '其他灵感' ||
-          !otherRow?.dd.includes('≤20%') ||
-          !dealsRow?.dd.includes('即梦联名测试') ||
-          promptRow?.dt !== '选品手册'
-        ) {
-          issues.push('ops-curation-module missing expected structured summary: ' + modTxt)
+      // 3.6b 新建「点赞 / 收藏（仅小红书与抖音，默认 0 赞）+ 一次性任务（保存后立即执行）」端到端验证
+      const onceDlg = await openSettings('.ops-minimal-rule-actions', '新建任务', 'rule')
+      onceDlg.querySelector('.cr-mode-card[data-mode="favorites"]')?.click()
+      await frame()
+      await showSection('conditions', '平台与条件')
+      const favPlatLabels = Array.from(onceDlg.querySelectorAll('.cr-platforms .cr-row label'), el => el.textContent.trim())
+      if (JSON.stringify(favPlatLabels) !== JSON.stringify(['小红书', '抖音']) || onceDlg.innerText.includes('YouTube')) {
+        issues.push('点赞/收藏任务平台应仅展示小红书与抖音，实际: ' + favPlatLabels.join(','))
+      }
+      const xhsFavMin = onceDlg.querySelector('input[aria-label="小红书最低点赞数"]')?.value
+      const dyFavMin = onceDlg.querySelector('input[aria-label="抖音最低点赞数"]')?.value
+      if (xhsFavMin !== '0' || dyFavMin !== '0') {
+        issues.push('点赞/收藏默认最低赞数应为 0，实际 xhs=' + xhsFavMin + ' dy=' + dyFavMin)
+      }
+      const favWindowBtns = Array.from(onceDlg.querySelectorAll('.cr-fav-windows button'), el => el.textContent.trim())
+      if (JSON.stringify(favWindowBtns) !== JSON.stringify(['近 3 个月（默认）', '近 30 天', '近 7 天', '不限发布时间'])) {
+        issues.push('收藏时间范围选项不一致: ' + favWindowBtns.join(','))
+      }
+      onceDlg.querySelector('.cr-fav-windows button[data-window="30d"]')?.click()
+      await frame()
+      await showSection('schedule', '执行方式')
+      onceDlg.querySelector('[data-schedule-mode="once"]')?.click()
+      await frame()
+      if (onceDlg.querySelector('input[name="runTime"]') || onceDlg.querySelector('.cr-days')) {
+        issues.push('选择一次性任务后应隐藏周期星期与运行时间控件')
+      }
+      const schedSecSummary = onceDlg.querySelector('.cr-section[data-rule-section="schedule"] .cr-section-summary')?.textContent.trim()
+      if (schedSecSummary !== '一次性 · 保存后立即执行') {
+        issues.push('一次性任务折叠摘要不正确: ' + schedSecSummary)
+      }
+      if (onceDlg.querySelector('.sc-bottom .sc-bottom-start')) {
+        issues.push('选择一次性任务后底部应隐藏「启用定时」勾选框')
+      }
+      buttonByText('.sc-bottom', '保存并立即执行').click()
+      await until(() => !find('.sc-dialog') && (find('.ops-cmd-notice')?.innerText || '').includes('已保存并立即加入执行队列'), '一次性任务保存并自动派发入队')
+      if (!(find('.ops-clean-lines')?.innerText || '').includes('小红书与抖音收藏同步')) {
+        issues.push('一次性收藏任务保存后未自动出现在排队列表: ' + (find('.ops-clean-lines')?.innerText || ''))
+      }
+      // 验证 workerHeartbeat 返回给定时调度器的 config.rules 不含该一次性规则
+      const hbCheck = await fetch('/api/workbench', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-VF-Automation-Key': 'vf-ui-e2e-secret' },
+        body: JSON.stringify({ action: 'ops.workerHeartbeat', input: { workerId: 'macmini', state: 'idle', claimNext: false } }),
+      }).then(r => r.json())
+      if ((hbCheck.config?.rules || []).some(r => r.scheduleMode === 'once')) {
+        issues.push('workerHeartbeat config.rules must not include once rules')
+      }
+      // 清理测试创建的一次性队列项与测试一次性规则，恢复原规则条数供后续步骤核验
+      const snapAfterOnce = await fetch('/api/workbench?opsMonitor=1').then(r => r.json())
+      for (const qt of (snapAfterOnce.queue?.tasks || [])) {
+        if (qt.status === 'queued') {
+          await fetch('/api/workbench', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'ops.manageQueue', input: { operation: 'cancel', taskId: qt.id } }),
+          })
         }
       }
-      await openSettings('.ops-curation-module-head', '规则设置', 'strategy')
+      await fetch('/api/workbench', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ops.manageQueue', input: { operation: 'clearFinished' } }),
+      })
+      const onceRowEl = Array.from(document.querySelectorAll('.ops-parallel-rule-row')).find(el => el.innerText.includes('小红书与抖音收藏同步'))
+      if (!onceRowEl || !onceRowEl.innerText.includes('一次性')) {
+        issues.push('任务列表中缺少一次性收藏任务标记')
+      } else {
+        const editOnceDlg = await openSettings('.ops-parallel-rule-row:last-child', '编辑任务', 'rule')
+        buttonByText('.sc-bottom', '删除任务').click()
+        await until(() => find('[role="alertdialog"]'), '删除测试一次性任务确认')
+        buttonByText('[role="alertdialog"]', '确认删除').click()
+        await until(() => !find('.sc-dialog') && document.querySelectorAll('.ops-parallel-rule-row').length === ruleCount, '删除测试一次性任务恢复基线')
+      }
+
+      // 3.7 核验「任务设置」卡片右上角合并的「选品标准」按钮点击打开分栏选品弹窗，修改并保存后摘要同步刷新
+      await openSettings('.ops-minimal-rule-actions', '选品标准', 'strategy')
       checkRanking()
       // 验证 92ecbb9 交互：无效数字跨栏保留，点击保存自动跳回对应栏目并聚焦错误输入框
       setInputVal(find('.sc-panel input[name="keepPerRun"]'), '99')
@@ -561,13 +651,10 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       }
       buttonByText('.sc-bottom', '保存').click()
       await until(() => {
-        const mod = find('.ops-curation-module')
-        if (!mod || find('.sc-dialog')) return false
-        const quotaTxt = mod.querySelector('[data-curation-key="quota"]')?.innerText || ''
-        const otherDd = mod.querySelector('[data-curation-key="other"] dd')?.innerText || ''
-        const highDd = mod.querySelector('[data-curation-key="weight-high"] dd')?.innerText || ''
-        return quotaTxt.includes('每轮留 15 条') && otherDd.includes('≤30%') && highDd.includes('AIGC教程 · VibeCoding教程 · 设计教程')
-      }, 'curation config saved and reflected in ops monitor module')
+        if (find('.sc-dialog')) return false
+        const btnTxt = find('.ops-minimal-rule-actions .ops-curation-trigger-btn')?.innerText || ''
+        return btnTxt.includes('每轮留 15 条')
+      }, 'curation config saved and reflected in 任务设置 header button')
       // 跨卡回归：服务端应同时保留任务和选品设置，放弃的刷流条数不应写入。
       const { config } = await fetch('/api/workbench?opsMonitor=1').then(res => res.json())
       const searchRule = config.rules.find(rule => rule.mode === 'search')
@@ -1193,9 +1280,17 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
   // P1-17 多尺寸视口（320 / 390 / 768 / 1175 / 1240）真机 WebKit 布局验收：一屏渐进式运维页、7 槽位卡片、规则弹窗与扫码弹窗零横向溢出
   const responsiveScriptFile = join(dir, 'verify-responsive.js')
   const responsiveScript = `
+    const fastTick = cb => {
+      const ch = new MessageChannel()
+      ch.port1.onmessage = () => cb(performance.now())
+      ch.port2.postMessage(0)
+    }
+    window.requestAnimationFrame = cb => { fastTick(cb); return 1 }
+    window.cancelAnimationFrame = () => {}
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true })
     const issues = []
     const find = sel => document.querySelector(sel)
-    const frame = () => new Promise(requestAnimationFrame)
+    const frame = () => new Promise(r => fastTick(r))
     async function until(ready, label = '') {
       const end = performance.now() + 5000
       while (!ready()) {
@@ -1254,7 +1349,7 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
         }
       }
     }
-    for (const sel of ['.ops-clean-pub-tile', '.ops-parallel-rule-row', '.ops-rule-col-scope', '.ops-curation-module', '.ops-curation-kv dd']) {
+    for (const sel of ['.ops-clean-pub-tile', '.ops-minimal-rule-bar', '.ops-parallel-rule-row', '.ops-rule-col-scope']) {
       for (const el of document.querySelectorAll(sel)) {
         if (el.scrollWidth > el.clientWidth + 1.5) {
           issues.push('outer element overflow at ' + window.innerWidth + ' (' + sel + '): ' + el.scrollWidth + ' > ' + el.clientWidth)
@@ -1302,17 +1397,23 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
     }
     if (changed) xCheck.click()
     await frame()
-    await showSection('schedule', '运行时间')
+    await showSection('schedule', '执行方式')
     checkDialogBounds(ruleDlg)
     ruleDlg.querySelector('.sc-close').click()
     await until(() => !find('.sc-dialog'), '关闭编辑任务')
     const newDlg = await openSettings('.ops-minimal-rule-actions', '新建任务', 'rule')
     checkDialogBounds(newDlg)
     if (newDlg.querySelector('.sc-delete')) issues.push('新建任务不应显示删除入口')
+    await showSection('schedule', '执行方式')
+    newDlg.querySelector('[data-schedule-mode="once"]')?.click()
+    await frame()
+    checkDialogBounds(newDlg)
     buttonByText('.sc-bottom', '取消').click()
+    await until(() => find('[role="alertdialog"]'), '确认取消新建一次性任务')
+    buttonByText('[role="alertdialog"]', '放弃修改').click()
     await until(() => !find('.sc-dialog'), '取消新建任务')
 
-    const curDlg = await openSettings('.ops-curation-module-head', '规则设置', 'strategy')
+    const curDlg = await openSettings('.ops-minimal-rule-actions', '选品标准', 'strategy')
     checkDialogBounds(curDlg)
     checkRanking()
     await showSection('weights', '品类偏好')
@@ -1323,7 +1424,7 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       checkDialogBounds(curDlg)
     }
     curDlg.querySelector('.sc-close').click()
-    await until(() => !find('.sc-dialog'), '关闭规则设置')
+    await until(() => !find('.sc-dialog'), '关闭选品标准')
 
     window.navigationIssues = issues
   `

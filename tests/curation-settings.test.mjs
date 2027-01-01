@@ -60,29 +60,86 @@ test('跨栏修改逐个处理错误，逐位输入总数保持原始比例',()=
   assert.equal(strategyError({...d,...editAmount(d,'dealWindowDays','30')}),null)
 })
 
-test('真实存储交替保存选品和任务，单独的收藏任务不要求搜索词，保留心跳设置',async t=>{
+test('真实存储交替保存选品和任务，单独的收藏任务仅限小红书/抖音且默认0赞，历史YouTube旧规则读取兼容，一次性任务不进周期调度',async t=>{
   const {mkdtemp,rm}=await import('node:fs/promises')
   const {join}=await import('node:path')
   const {tmpdir}=await import('node:os')
   const dir=await mkdtemp(join(tmpdir(),'vf-settings-'))
   process.env.WORKBENCH_DATA=dir
   t.after(()=>rm(dir,{recursive:true,force:true}))
-  const {readWeeklyHotConfig,saveWeeklyHotConfig}=await import('../ops-monitor.mjs')
+  const {
+    enqueueWorkerTask,
+    isRecurringScheduledRule,
+    readWeeklyHotConfig,
+    saveWeeklyHotConfig,
+    workerHeartbeat,
+  }=await import('../ops-monitor.mjs')
+  const {writeJson}=await import('../storage.mjs')
   const actor={id:'test-admin',name:'测试管理员'}
   const initial=await readWeeklyHotConfig()
-  const task={...initial.rules[0],mode:'favorites',enabled:true,platforms:['youtube'],keywords:[],name:'收藏同步'}
+  const task={
+    id:'rule-fav-new',
+    mode:'favorites',
+    enabled:true,
+    platforms:['xiaohongshu','douyin'],
+    keywords:[],
+    name:'收藏同步',
+    overseas:{publishWindow:'30d',skipThemeFilter:true,clearCache:true},
+  }
   const a=await saveWeeklyHotConfig({rules:[task],heartbeatIntervalMinutes:111,heartbeatJitterMinutes:18},actor)
   assert.deepEqual(a.keywords,[])
+  assert.deepEqual(a.rules[0].platforms,['xiaohongshu','douyin'])
+  assert.equal(a.rules[0].thresholds.minLikes.xiaohongshu,0)
+  assert.equal(a.rules[0].thresholds.minLikes.douyin,0)
+  assert.equal(a.rules[0].overseas.publishWindow,'30d')
+  assert.equal(a.rules[0].overseas.clearCache,true)
+
   const b=await saveWeeklyHotConfig({aiCuration:{...defaults,keepPerRun:20,hotSlots:14,darkHorseSlots:6,profilePrompt:'独立设置测试'}},actor)
   assert.deepEqual(b.rules,a.rules)
   assert.equal(b.heartbeatIntervalMinutes,111)
   assert.equal(b.heartbeatJitterMinutes,18)
   await assert.rejects(saveWeeklyHotConfig({aiCuration:{keepPerRun:0}},actor))
-  await saveWeeklyHotConfig({rules:[{...a.rules[0],enabled:false}]},actor)
+
+  // 一次性任务（scheduleMode: 'once'）不参与周期定时调度，但可按 ruleId 立即派发入队一次
+  const onceRule={
+    id:'rule-once-fav',
+    name:'一次性收藏补抓',
+    mode:'favorites',
+    scheduleMode:'once',
+    enabled:false,
+    platforms:['xiaohongshu','douyin'],
+    overseas:{publishWindow:'all',skipThemeFilter:false},
+  }
+  const withOnce=await saveWeeklyHotConfig({rules:[{...a.rules[0],enabled:false},onceRule]},actor)
+  assert.equal(withOnce.enabled,false,'仅存暂停规则与一次性任务时全局定时开关应为 false')
+  assert.equal(withOnce.rules[1].scheduleMode,'once')
+  assert.equal(isRecurringScheduledRule(withOnce.rules[1]),false)
+
+  const hb=await workerHeartbeat({workerId:'macmini',state:'idle',claimNext:false})
+  assert.equal(hb.config.enabled,false)
+  assert.equal(hb.config.rules.some(r=>r.id==='rule-once-fav'),false,'心跳下发给定时调度器的规则不应包含 once 任务')
+
+  const enqOnce=await enqueueWorkerTask({ruleId:'rule-once-fav'},actor)
+  assert.equal(enqOnce.ok,true)
+  assert.equal(enqOnce.task.kind,'favorite_sync')
+  assert.deepEqual(enqOnce.task.platforms,['xiaohongshu','douyin'])
+  assert.equal(enqOnce.task.overseas.publishWindow,'all')
+  assert.equal(enqOnce.task.overseas.noDateLimit,true)
+  assert.equal(enqOnce.task.overseas.sinceDate,'')
+
+  // 历史磁盘已存 youtube 的旧 favorites 规则读取与并存不报错
+  await writeJson('weekly-hot-config.json',{
+    ...withOnce,
+    rules:[
+      ...withOnce.rules,
+      {id:'legacy-yt-fav',name:'历史YouTube收藏',mode:'favorites',enabled:true,platforms:['youtube']},
+    ],
+  })
   const result=await readWeeklyHotConfig()
   assert.deepEqual(result.aiCuration,b.aiCuration)
   assert.equal(result.aiCuration.profilePrompt,'独立设置测试')
   assert.equal(result.rules[0].enabled,false)
+  assert.deepEqual(result.rules.find(r=>r.id==='legacy-yt-fav')?.platforms,['youtube'])
   assert.equal(result.heartbeatIntervalMinutes,111)
   assert.equal(result.heartbeatJitterMinutes,18)
 })
