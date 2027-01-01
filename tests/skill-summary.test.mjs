@@ -159,6 +159,46 @@ test('本机更新上云后再次在本地修改，准确识别为“本机有�
     },
   )
   assert.equal(unhydratedCloudModifiedCmp.status, 'local_modified')
+
+  // 8. 云端已回填真实 contentHash 后，即使旧同步记录 syncedHash 是 seed-* 格式，只要上次安装内容哈希一致，本机修改必须识别为 local_modified 而非双向冲突
+  resetRememberedSyncedHashes()
+  const seedSyncedLocalEditedCmp = compareSkillWithLocal(
+    { slug: 'short-video-cover-generator', contentHash: 'f7a1486d9a176449', versionHash: 'f7a1486d9a176449' },
+    {
+      supported: true,
+      skills: {
+        'short-video-cover-generator': {
+          slug: 'short-video-cover-generator',
+          contentHash: 'e5db744b5fee15af',
+          syncedHash: 'seed-5482c5935556',
+          localHash: 'f7a1486d9a176449',
+          fileCount: 75,
+        },
+      },
+    },
+  )
+  assert.equal(seedSyncedLocalEditedCmp.status, 'local_modified')
+  assert.equal(seedSyncedLocalEditedCmp.needsSync, false)
+
+  // 9. 若旧同步记录是 seed-* 且本机根本未修改（local.contentHash === localHash），而云端真正更新了新包，应报单向 outdated 而非误报 conflict
+  resetRememberedSyncedHashes()
+  const seedSyncedCloudUpdatedOnlyCmp = compareSkillWithLocal(
+    { slug: 'short-video-cover-generator', contentHash: 'cloud-v2-new-hash', versionHash: 'cloud-v2-new-hash' },
+    {
+      supported: true,
+      skills: {
+        'short-video-cover-generator': {
+          slug: 'short-video-cover-generator',
+          contentHash: 'f7a1486d9a176449',
+          syncedHash: 'seed-5482c5935556',
+          localHash: 'f7a1486d9a176449',
+          fileCount: 75,
+        },
+      },
+    },
+  )
+  assert.equal(seedSyncedCloudUpdatedOnlyCmp.status, 'outdated')
+  assert.equal(seedSyncedCloudUpdatedOnlyCmp.needsSync, true)
 })
 
 test('N2：飞行中 refreshLocalSkills 抛错且期间发生写入时，自动重刷最新状态且 loading 绝不卡死', async () => {

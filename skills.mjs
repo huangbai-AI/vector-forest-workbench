@@ -107,10 +107,14 @@ export function computeEntriesHash(entries) {
   return overall.digest('hex').slice(0, 16)
 }
 
+function computeSeedVersionHash(record, commitOverride = record?.githubCommit) {
+  const seed = `${record?.slug || ''}:${commitOverride || ''}:${record?.updatedAt || ''}:${record?.packageSize || 0}`
+  return 'seed-' + createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 12)
+}
+
 function fallbackVersionHash(record) {
   if (record?.contentHash) return record.contentHash
-  const seed = `${record?.slug || ''}:${record?.githubCommit || ''}:${record?.updatedAt || ''}:${record?.packageSize || 0}`
-  return 'seed-' + createHash('sha256').update(seed, 'utf8').digest('hex').slice(0, 12)
+  return computeSeedVersionHash(record)
 }
 
 const crcTable = (() => {
@@ -938,6 +942,8 @@ function encodeGitPathSegments(p) {
 export async function pushSkillPackageToGithub({
   githubUrl,
   entries,
+  fallbackFullEntries = null,
+  preserveExistingFiles = false,
   skillName = 'Skill',
   skillDescription = '',
   actor = null,
@@ -1054,20 +1060,27 @@ export async function pushSkillPackageToGithub({
     || `chore(skill): 同步工作台更新「${clean(skillName, 80)}」${actorLabel ? `（${actorLabel}）` : ''}`
 
   // Normalize desired files for Git tree
-  const desiredEntries = []
-  const desiredMap = new Map()
-  for (const item of entries) {
-    const rel = sanitizeRelPath(item.path)
-    if (!rel) continue
-    const buf = Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data || '')
-    const repoPath = scopedSubpath ? `${scopedSubpath}/${rel}` : rel
-    const mode = gitModeForEntry(rel, buf, item.mode)
-    const localBlobSha = computeGitBlobSha1(buf)
-    const entryObj = { rel, repoPath, mode, data: buf, localBlobSha }
-    desiredEntries.push(entryObj)
-    desiredMap.set(repoPath, entryObj)
+  const buildDesiredEntries = rawList => {
+    const list = []
+    const map = new Map()
+    for (const item of rawList || []) {
+      const rel = sanitizeRelPath(item.path)
+      if (!rel) continue
+      const buf = Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data || '')
+      const repoPath = scopedSubpath ? `${scopedSubpath}/${rel}` : rel
+      const mode = gitModeForEntry(rel, buf, item.mode)
+      const localBlobSha = computeGitBlobSha1(buf)
+      const entryObj = { rel, repoPath, mode, data: buf, localBlobSha }
+      list.push(entryObj)
+      map.set(repoPath, entryObj)
+    }
+    return { list, map }
   }
-  if (!desiredEntries.length) fail('没有可推送到 GitHub 的有效 Skill 文件')
+  const primaryDesired = buildDesiredEntries(entries)
+  if (!primaryDesired.list.length) fail('没有可推送到 GitHub 的有效 Skill 文件')
+  const bootstrapFullDesired = (preserveExistingFiles && Array.isArray(fallbackFullEntries) && fallbackFullEntries.length > entries.length)
+    ? buildDesiredEntries(fallbackFullEntries)
+    : null
 
   for (let attempt = 0; attempt < 2; attempt++) {
     let refRes = await githubApiRequest('GET', `${repoApiBase}/git/ref/heads/${encodeGitPathSegments(targetBranch)}`, {
@@ -1099,7 +1112,8 @@ export async function pushSkillPackageToGithub({
 
       if (!baseCommitSha) {
         // Bootstrap empty 0-commit repository via Contents API so Git Data object store is initialized
-        const seedEntry = desiredEntries.find(e => e.rel === 'SKILL.md') || desiredEntries[0]
+        const bootEntries = bootstrapFullDesired?.list?.length ? bootstrapFullDesired.list : primaryDesired.list
+        const seedEntry = bootEntries.find(e => e.rel === 'SKILL.md') || bootEntries[0]
         const initRes = await githubApiRequest('PUT', `${repoApiBase}/contents/${encodeGitPathSegments(seedEntry.repoPath)}`, {
           token,
           timeoutMs: 20000,
@@ -1119,7 +1133,7 @@ export async function pushSkillPackageToGithub({
         }
         const initCommitSha = String(initRes.data?.commit?.sha || '')
         if (!initCommitSha) failWithCode('GitHub 空仓库初始化后未返回提交编号', 502, 'GITHUB_PUSH_FAILED')
-        if (desiredEntries.length === 1 && seedEntry.mode === '100644') {
+        if (bootEntries.length === 1 && seedEntry.mode === '100644') {
           return {
             pushed: true,
             alreadyUpToDate: false,
@@ -1137,6 +1151,12 @@ export async function pushSkillPackageToGithub({
       const detail = clean(refRes.data?.message, 140)
       failWithCode(`读取 GitHub 分支 ${targetBranch} 失败（HTTP ${refRes.status}${detail ? `：${detail}` : ''}）`, 502, 'GITHUB_API_ERROR')
     }
+
+    const activeDesired = (replaceBootstrapCommit && bootstrapFullDesired?.list?.length)
+      ? bootstrapFullDesired
+      : primaryDesired
+    const desiredEntries = activeDesired.list
+    const desiredMap = activeDesired.map
 
     const commitInfoRes = await githubApiRequest('GET', `${repoApiBase}/git/commits/${encodeURIComponent(baseCommitSha)}`, {
       token,
@@ -1177,7 +1197,7 @@ export async function pushSkillPackageToGithub({
     }
 
     const toDelete = []
-    if (!treeTruncated) {
+    if (!preserveExistingFiles && !treeTruncated) {
       for (const oldNode of existingInScope) {
         if (!desiredMap.has(oldNode.path)) {
           toDelete.push(oldNode.path)
@@ -1233,7 +1253,24 @@ export async function pushSkillPackageToGithub({
     )
 
     let treeReqBody
-    if (!treeTruncated && !replaceBootstrapCommit && !hasPathTypeConflict) {
+    if (preserveExistingFiles && !replaceBootstrapCommit) {
+      // 单文件补交更新：严格以远端现有 base_tree 为基底做增量更新，绝不把仓库其余原有脚本和资源文件删除
+      const deltaNodes = [
+        ...toUpload.map(entry => ({
+          path: entry.repoPath,
+          mode: entry.mode,
+          type: 'blob',
+          sha: uploadedShas.get(entry.repoPath),
+        })),
+        ...modeOnlyChanged.map(entry => ({
+          path: entry.repoPath,
+          mode: entry.mode,
+          type: 'blob',
+          sha: entry.localBlobSha,
+        })),
+      ]
+      treeReqBody = { base_tree: baseTreeSha, tree: deltaNodes }
+    } else if (!treeTruncated && !replaceBootstrapCommit && !hasPathTypeConflict) {
       const deltaNodes = [
         ...toUpload.map(entry => ({
           path: entry.repoPath,
@@ -1860,6 +1897,7 @@ export async function acceptSkillPackage(request, rawHintName = '', actor = null
 
   const hint = clean(rawHintName, 160)
   let rawEntries
+  let singleFileUpload = false
   if (rawBuf.length >= 4 && rawBuf.readUInt32LE(0) === 0x04034b50) {
     rawEntries = parseZipBuffer(rawBuf)
   } else {
@@ -1869,6 +1907,7 @@ export async function acceptSkillPackage(request, rawHintName = '', actor = null
     const text = rawBuf.toString('utf8')
     if (!text.trim()) fail('上传的 Skill 文件内容为空')
     rawEntries = [{ path: 'SKILL.md', data: rawBuf }]
+    singleFileUpload = true
   }
 
   const inspected = inspectSkillEntries(rawEntries)
@@ -1891,6 +1930,7 @@ export async function acceptSkillPackage(request, rawHintName = '', actor = null
     detectedName,
     detectedSlug,
     detectedCategory,
+    singleFileUpload,
     contentHash: inspected.contentHash,
     frontmatterDescription: inspected.frontmatterDescription,
     skillMarkdown: inspected.skillMarkdown,
@@ -1920,6 +1960,7 @@ export async function acceptSkillPackage(request, rawHintName = '', actor = null
     detectedName,
     detectedSlug,
     detectedCategory,
+    singleFileUpload,
     contentHash: inspected.contentHash,
     frontmatterDescription: inspected.frontmatterDescription,
     skillMarkdown: inspected.skillMarkdown,
@@ -2009,11 +2050,16 @@ function decorateRecord(item) {
   const name = skillDisplayName(item) || item.name
   const category = normalizeSkillCategory(item.category, { ...item, name })
   const versionHash = item.contentHash || item.versionHash || fallbackVersionHash(item)
+  const legacyVersionHash = item.legacyVersionHash
+    || ((!item.contentHash || (item.builtin && (!item.updatedBy || item.updatedBy.id === 'team-builtin')))
+      ? computeSeedVersionHash(item, '')
+      : '')
   return {
     ...item,
     name,
     category,
     versionHash,
+    ...(legacyVersionHash ? { legacyVersionHash } : {}),
   }
 }
 
@@ -2080,6 +2126,7 @@ async function hydrateMissingStoredPackageHashes(currentData) {
       if (!patch || row.contentHash || (row.updatedAt || '') !== patch.expectedUpdatedAt) continue
       rows[i] = decorateRecord({
         ...row,
+        legacyVersionHash: row.legacyVersionHash || computeSeedVersionHash(row, ''),
         contentHash: patch.contentHash,
         files: patch.files,
         fileCount: patch.fileCount,
@@ -2261,6 +2308,7 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
     const current = await ensureSkillsInitialized()
     const total = (current.items || []).filter(item => item.githubUrl).length
     return {
+      readOnly: true,
       total,
       checked: 0,
       skipped: true,
@@ -2269,6 +2317,11 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
       failedCount: 0,
       failedNames: [],
       errors: [],
+      diffs: [],
+      pullableCount: 0,
+      pullableNames: [],
+      unpushedCount: 0,
+      unpushedNames: [],
       updatedCount: 0,
       updatedNames: [],
       pushedCount: 0,
@@ -2283,21 +2336,17 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
     await activeGithubCheck.catch(() => {})
   }
 
+  // 决策 7：严格只读检查 GitHub 差异，绝不在检查动作中反向推送包到 GitHub，也绝不静默覆盖工作台已有数据。
   activeGithubCheck = (async () => {
-    const [initial, authInfo] = await Promise.all([
-      ensureSkillsInitialized(),
-      getEffectiveGithubToken(),
-    ])
-    const activeGhToken = authInfo.token || ''
+    const initial = await ensureSkillsInitialized()
     let passCandidates = (initial.items || []).filter(item => item.githubUrl)
     const verifiedIds = new Set()
     const failedById = new Map()
-    const updatedById = new Map()
-    const pushedById = new Map()
+    const diffsById = new Map()
     let finalItems = initial.items || []
     let finalRevision = initial.revision || 0
 
-    // 若同步期间某条 Skill 被并发换绑/新增关联仓库，自动对未核对的新仓库补查一轮；若仍并发变化则归入 staleCount，绝不误计入 checked
+    // 若检查期间某条 Skill 被并发换绑/新增关联仓库，自动对未核对的新仓库补查一轮；若仍并发变化则归入 staleCount，绝不误计入 checked
     for (let pass = 0; pass < 2; pass++) {
       if (pass > 0 && !passCandidates.length) break
       const outcomes = []
@@ -2317,150 +2366,113 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
           try {
             const hadCommit = Boolean(snap.githubCommit)
             const packageStored = await hasPackageStored(item.id)
-
-            // 防回滚与待推送补推：工作台已存有未推送到 GitHub 的安装包（!githubCommit && packageStored）时，
-            // 后台自动检查绝不用远端旧提交反向覆盖本地新包；手动点击「检查 GitHub」且令牌已就绪时自动补推至 GitHub
-            if (!hadCommit && packageStored) {
-              const storedZip = await readPackageBuffer(item.id)
-              const storedInspected = storedZip
-                ? inspectSkillEntries(parseZipBuffer(storedZip), '', { requireSkillDoc: false })
-                : null
-              const hasUnpushedHumanUpload = Boolean(
-                item.pendingGithubPush ||
-                (item.updatedBy?.id && item.updatedBy.id !== 'team-builtin'),
-              )
-              if (storedZip && storedInspected?.entries?.length) {
-                if (force && activeGhToken) {
-                  try {
-                    const pushRes = await pushSkillPackageToGithub({
-                      githubUrl: snap.githubUrl,
-                      entries: storedInspected.entries,
-                      skillName: item.name,
-                      skillDescription: item.description || '',
-                      actor,
-                    })
-                    return {
-                      ok: true,
-                      snap,
-                      patch: {
-                        id: item.id,
-                        targetZip: null,
-                        commitChanged: false,
-                        pushedToGithub: Boolean(pushRes.pushed),
-                        githubUrl: pushRes.canonicalUrl || snap.githubUrl,
-                        githubCommit: pushRes.commit,
-                        contentHash: storedInspected.contentHash,
-                        files: storedInspected.files,
-                        fileCount: storedInspected.fileCount,
-                        packageSize: storedZip.length,
-                        skillMarkdown: storedInspected.skillMarkdown,
-                      },
-                    }
-                  } catch (pushErr) {
-                    const isReadOnlyExternal = pushErr?.code === 'GITHUB_NO_PUSH_PERMISSION' || pushErr?.code === 'GITHUB_AUTH_FORBIDDEN'
-                    if (!isReadOnlyExternal || hasUnpushedHumanUpload) {
-                      throw pushErr
-                    }
-                    // 对团队令牌无写入权限的外部只读公开仓库且非人工上传稿，继续走下方远端拉取核对
-                  }
-                } else {
-                  const remote = await fetchGithubLatestCommitInfo(snap.githubUrl)
-                  if (remote.emptyRepo) {
-                    return {
-                      ok: true,
-                      snap,
-                      patch: !snap.contentHash && storedInspected.contentHash
-                        ? {
-                            id: item.id,
-                            targetZip: null,
-                            commitChanged: false,
-                            githubCommit: '',
-                            contentHash: storedInspected.contentHash,
-                            files: storedInspected.files,
-                            fileCount: storedInspected.fileCount,
-                            packageSize: storedZip.length,
-                            skillMarkdown: storedInspected.skillMarkdown,
-                          }
-                        : null,
-                    }
-                  }
-                  if (!force || hasUnpushedHumanUpload) {
-                    if (remote.commit) {
-                      const pkg = await fetchGithubSkillPackage(snap.githubUrl)
-                      if (pkg.contentHash && pkg.contentHash === storedInspected.contentHash) {
-                        return {
-                          ok: true,
-                          snap,
-                          patch: {
-                            id: item.id,
-                            targetZip: null,
-                            commitChanged: false,
-                            githubCommit: remote.commit || pkg.githubCommit,
-                            contentHash: storedInspected.contentHash,
-                            files: storedInspected.files,
-                            fileCount: storedInspected.fileCount,
-                            packageSize: storedZip.length,
-                            skillMarkdown: storedInspected.skillMarkdown,
-                          },
-                        }
-                      }
-                    }
-                    return {
-                      ok: true,
-                      snap,
-                      patch: !snap.contentHash && storedInspected.contentHash
-                        ? {
-                            id: item.id,
-                            targetZip: null,
-                            commitChanged: false,
-                            githubCommit: '',
-                            contentHash: storedInspected.contentHash,
-                            files: storedInspected.files,
-                            fileCount: storedInspected.fileCount,
-                            packageSize: storedZip.length,
-                            skillMarkdown: storedInspected.skillMarkdown,
-                          }
-                        : null,
-                    }
-                  }
-                }
-              }
-            }
+            const storedZip = (!hadCommit && packageStored) ? await readPackageBuffer(item.id) : null
+            const storedInspected = storedZip
+              ? inspectSkillEntries(parseZipBuffer(storedZip), '', { requireSkillDoc: false })
+              : null
+            const localBaselineHash = snap.contentHash || storedInspected?.contentHash || ''
 
             const remote = await fetchGithubLatestCommitInfo(snap.githubUrl)
             if (remote.emptyRepo) {
+              if (packageStored && storedInspected?.entries?.length) {
+                return {
+                  ok: true,
+                  snap,
+                  diff: {
+                    id: item.id,
+                    slug: item.slug,
+                    name: item.name,
+                    category: item.category,
+                    githubUrl: snap.githubUrl,
+                    direction: 'push',
+                    localCommit: '',
+                    remoteCommit: '',
+                    localContentHash: localBaselineHash,
+                    remoteContentHash: '',
+                    localFileCount: storedInspected.fileCount || item.fileCount || 0,
+                    remoteFileCount: 0,
+                    emptyRemoteRepo: true,
+                    hasRemoteCommit: false,
+                    canPull: false,
+                    summary: 'GitHub 仓库尚无提交记录，工作台版本尚未推送到 GitHub',
+                  },
+                }
+              }
               return { ok: false, snap, error: 'GitHub 仓库尚无任何提交记录' }
             }
             if (!remote.commit) {
               return { ok: false, snap, error: '未获取到版本信息' }
             }
+
+            // 工作台已存有未推送的安装包（!githubCommit && packageStored）：只读比对远端内容，不自动反推也不自动回滚覆盖
+            if (!hadCommit && packageStored && storedInspected?.entries?.length) {
+              const pkg = await fetchGithubSkillPackage(snap.githubUrl)
+              if (pkg.contentHash && pkg.contentHash === storedInspected.contentHash) {
+                return { ok: true, snap, diff: null }
+              }
+              const remoteCommitShort = remote.commit || pkg.githubCommit || ''
+              return {
+                ok: true,
+                snap,
+                diff: {
+                  id: item.id,
+                  slug: item.slug,
+                  name: item.name,
+                  category: item.category,
+                  githubUrl: snap.githubUrl,
+                  direction: 'push',
+                  localCommit: '',
+                  remoteCommit: remoteCommitShort,
+                  localContentHash: storedInspected.contentHash || localBaselineHash,
+                  remoteContentHash: pkg.contentHash || '',
+                  localFileCount: storedInspected.fileCount || item.fileCount || 0,
+                  remoteFileCount: pkg.fileCount || 0,
+                  emptyRemoteRepo: false,
+                  hasRemoteCommit: Boolean(remoteCommitShort),
+                  canPull: true,
+                  summary: remoteCommitShort
+                    ? `工作台版本尚未推送到 GitHub（远端当前提交 ${remoteCommitShort}）`
+                    : '工作台版本尚未推送到 GitHub',
+                },
+              }
+            }
+
             const commitChanged = hadCommit && snap.githubCommit !== remote.commit
             const needsPackageVerify = !hadCommit || !snap.contentHash || !packageStored
 
             if (commitChanged || needsPackageVerify) {
               const pkg = await fetchGithubSkillPackage(snap.githubUrl)
-              const targetZip = pkg.detectedSlug === item.slug
-                ? pkg.zipBuffer
-                : wrapEntriesWithSlug(pkg.entries, item.slug)
               const baselineHash = await resolveBaselineContentHash(item, pkg)
               const meaningfullyUpdated = baselineHash ? baselineHash !== pkg.contentHash : true
-              return {
-                ok: true,
-                snap,
-                patch: {
-                  id: item.id,
-                  targetZip,
-                  commitChanged: meaningfullyUpdated,
-                  githubCommit: remote.commit || pkg.githubCommit,
-                  contentHash: pkg.contentHash,
-                  files: pkg.files,
-                  fileCount: pkg.fileCount,
-                  packageSize: targetZip.length,
-                  skillMarkdown: pkg.skillMarkdown,
-                },
+              if (meaningfullyUpdated || !packageStored) {
+                const remoteCommitShort = remote.commit || pkg.githubCommit || ''
+                return {
+                  ok: true,
+                  snap,
+                  diff: {
+                    id: item.id,
+                    slug: item.slug,
+                    name: item.name,
+                    category: item.category,
+                    githubUrl: snap.githubUrl,
+                    direction: 'pull',
+                    localCommit: snap.githubCommit || '',
+                    remoteCommit: remoteCommitShort,
+                    localContentHash: baselineHash || localBaselineHash,
+                    remoteContentHash: pkg.contentHash || '',
+                    localFileCount: item.fileCount || 0,
+                    remoteFileCount: pkg.fileCount || 0,
+                    emptyRemoteRepo: false,
+                    hasRemoteCommit: Boolean(remoteCommitShort),
+                    canPull: true,
+                    summary: snap.githubCommit && remoteCommitShort && snap.githubCommit !== remoteCommitShort
+                      ? `GitHub 有新提交可拉取（${snap.githubCommit} → ${remoteCommitShort}）`
+                      : `GitHub 有新版本可拉取${remoteCommitShort ? `（${remoteCommitShort}）` : ''}`,
+                  },
+                }
               }
             }
-            return { ok: true, snap, patch: null }
+            return { ok: true, snap, diff: null }
           } catch (err) {
             return { ok: false, snap, error: err?.message || '连接失败' }
           }
@@ -2468,83 +2480,44 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
         outcomes.push(...batchRes)
       }
 
-      const passSummary = await queueWrite(async () => {
-        const { data, etag } = await readJson(skillsFile, emptySkills, true)
-        const items = Array.isArray(data.items) ? data.items : []
-        const isoNow = new Date().toISOString()
-        let appliedCount = 0
+      const latestLoaded = await readJson(skillsFile, emptySkills)
+      const latestItems = sortSkillsByCategory((latestLoaded.data.items || []).map(decorateRecord))
 
-        for (const outcome of outcomes) {
-          const idx = items.findIndex(row => row.id === outcome.snap.id)
-          if (idx < 0) {
-            verifiedIds.delete(outcome.snap.id)
-            failedById.delete(outcome.snap.id)
-            continue
-          }
-          const prev = items[idx]
-          if (!prev.githubUrl) {
-            verifiedIds.delete(prev.id)
-            failedById.delete(prev.id)
-            continue
-          }
-          // 同步下载期间若发生换绑、解绑或手动修改，旧快照检查与旧包下载结果均已失效：绝不落盘旧包，也不计入已成功核对
-          if (!sameSkillSyncBaseline(prev, outcome.snap)) {
-            verifiedIds.delete(prev.id)
-            failedById.delete(prev.id)
-            continue
-          }
-          if (!outcome.ok) {
-            verifiedIds.delete(prev.id)
-            failedById.set(prev.id, { name: prev.name, error: outcome.error })
-            continue
-          }
+      for (const outcome of outcomes) {
+        const prev = latestItems.find(row => row.id === outcome.snap.id)
+        if (!prev || !prev.githubUrl) {
+          verifiedIds.delete(outcome.snap.id)
+          failedById.delete(outcome.snap.id)
+          diffsById.delete(outcome.snap.id)
+          continue
+        }
+        // 检查期间若发生换绑、解绑或手动修改，旧快照检查结果已失效，不计入已成功核对
+        if (!sameSkillSyncBaseline(prev, outcome.snap)) {
+          verifiedIds.delete(prev.id)
           failedById.delete(prev.id)
-          if (outcome.patch) {
-            const { patch } = outcome
-            if (patch.targetZip) {
-              await writePackageAtomic(prev.id, patch.targetZip)
-            }
-            const next = decorateRecord({
-              ...prev,
-              ...(patch.githubUrl ? { githubUrl: patch.githubUrl } : {}),
-              githubCommit: patch.githubCommit !== undefined ? (patch.githubCommit || '') : prev.githubCommit,
-              ...(patch.contentHash ? {
-                contentHash: patch.contentHash,
-                files: patch.files,
-                fileCount: patch.fileCount,
-                packageSize: patch.packageSize,
-                skillMarkdown: patch.skillMarkdown || prev.skillMarkdown,
-              } : {}),
-              ...(patch.commitChanged || patch.pushedToGithub ? { updatedAt: isoNow } : {}),
-            })
-            items[idx] = next
-            appliedCount++
-            if (patch.commitChanged) updatedById.set(next.id, next.name)
-            if (patch.pushedToGithub) pushedById.set(next.id, next.name)
-          }
-          verifiedIds.add(prev.id)
+          diffsById.delete(prev.id)
+          continue
         }
-
-        if (appliedCount > 0) {
-          data.items = sortSkillsByCategory(items.map(decorateRecord))
-          data.revision = (data.revision || 0) + 1
-          await writeJson(skillsFile, data, etag)
+        if (!outcome.ok) {
+          verifiedIds.delete(prev.id)
+          diffsById.delete(prev.id)
+          failedById.set(prev.id, { name: prev.name, error: outcome.error })
+          continue
+        }
+        failedById.delete(prev.id)
+        if (outcome.diff) {
+          diffsById.set(prev.id, { ...outcome.diff, name: prev.name, category: prev.category })
         } else {
-          data.items = sortSkillsByCategory(items.map(decorateRecord))
+          diffsById.delete(prev.id)
         }
+        verifiedIds.add(prev.id)
+      }
 
-        const latestLinked = data.items.filter(row => row.githubUrl)
-        const unverified = latestLinked.filter(row => !verifiedIds.has(row.id) && !failedById.has(row.id))
-        return {
-          items: data.items,
-          revision: data.revision || 0,
-          unverified,
-        }
-      })
-
-      finalItems = passSummary.items
-      finalRevision = passSummary.revision
-      passCandidates = passSummary.unverified
+      const latestLinked = latestItems.filter(row => row.githubUrl)
+      const unverified = latestLinked.filter(row => !verifiedIds.has(row.id) && !failedById.has(row.id))
+      finalItems = latestItems
+      finalRevision = latestLoaded.data.revision || 0
+      passCandidates = unverified
     }
 
     const finalLinked = finalItems.filter(row => row.githubUrl)
@@ -2557,14 +2530,16 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
     const staleEntries = finalLinked.filter(row => !verifiedIds.has(row.id) && !failedById.has(row.id))
     const staleCount = staleEntries.length
     const staleNames = staleEntries.map(row => row.name)
-    const updatedNames = [...updatedById.values()]
-    const pushedNames = [...pushedById.values()]
+    const diffs = finalLinked.filter(row => diffsById.has(row.id)).map(row => diffsById.get(row.id))
+    const pullableNames = diffs.filter(d => d.direction === 'pull').map(d => d.name)
+    const unpushedNames = diffs.filter(d => d.direction === 'push').map(d => d.name)
 
     if ((total === 0 || checked > 0) && staleCount === 0) {
       lastGithubCheckAt = Date.now()
     }
 
     return {
+      readOnly: true,
       total,
       checked,
       staleCount,
@@ -2572,10 +2547,15 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
       failedCount,
       failedNames,
       errors,
-      updatedCount: updatedNames.length,
-      updatedNames,
-      pushedCount: pushedNames.length,
-      pushedNames,
+      diffs,
+      pullableCount: pullableNames.length,
+      pullableNames,
+      unpushedCount: unpushedNames.length,
+      unpushedNames,
+      updatedCount: 0,
+      updatedNames: [],
+      pushedCount: 0,
+      pushedNames: [],
       revision: finalRevision,
       items: finalItems,
     }
@@ -2586,6 +2566,57 @@ export async function checkGithubSkillUpdates({ force = false, actor = null } = 
   return activeGithubCheck
 }
 
+async function mergeSingleDocIntoExistingSkill(singleDocPkg, targetExisting) {
+  if (!singleDocPkg || !targetExisting) return singleDocPkg
+  const singleEntries = Array.isArray(singleDocPkg.entries) && singleDocPkg.entries.length
+    ? singleDocPkg.entries
+    : inspectSkillEntries(parseZipBuffer(singleDocPkg.zipBuffer)).entries
+
+  let baseEntries = null
+  const existingZip = await readPackageBuffer(targetExisting.id)
+  if (existingZip && existingZip.length) {
+    try {
+      baseEntries = inspectSkillEntries(parseZipBuffer(existingZip), '', { requireSkillDoc: false }).entries
+    } catch {}
+  } else if (
+    targetExisting.githubUrl &&
+    ((targetExisting.fileCount || 0) > 1 || (Array.isArray(targetExisting.files) && targetExisting.files.length > 1))
+  ) {
+    try {
+      const fetchedBase = await fetchGithubSkillPackage(targetExisting.githubUrl)
+      baseEntries = fetchedBase.entries
+    } catch {}
+  }
+
+  if (!Array.isArray(baseEntries) || !baseEntries.length) {
+    return {
+      ...singleDocPkg,
+      entries: singleEntries,
+      singleDocEntries: singleEntries,
+      isSingleFilePatch: true,
+    }
+  }
+
+  const preservedOthers = baseEntries.filter(e => e.path.toLowerCase() !== 'skill.md')
+  const mergedRaw = [...preservedOthers, ...singleEntries]
+  const mergedInspected = inspectSkillEntries(mergedRaw)
+  const targetSlug = targetExisting.slug || singleDocPkg.detectedSlug
+  const mergedZip = wrapEntriesWithSlug(mergedInspected.entries, targetSlug)
+  return {
+    ...singleDocPkg,
+    zipBuffer: mergedZip,
+    entries: mergedInspected.entries,
+    singleDocEntries: singleEntries,
+    isSingleFilePatch: true,
+    contentHash: mergedInspected.contentHash,
+    skillMarkdown: mergedInspected.skillMarkdown,
+    frontmatterDescription: mergedInspected.frontmatterDescription,
+    files: mergedInspected.files,
+    fileCount: mergedInspected.fileCount,
+    packageSize: mergedZip.length,
+  }
+}
+
 export async function saveSkill(input, actor) {
   await assertSkillAdmin(actor)
   await ensureSkillsInitialized()
@@ -2593,13 +2624,16 @@ export async function saveSkill(input, actor) {
   const id = clean(input?.id, 72)
   const packageToken = clean(input?.packageToken, 72)
   const rawGithubUrl = clean(input?.githubUrl, 600)
-  const clearGithub = Boolean(input?.clearGithub)
+  const hasExplicitEmptyGithub = Object.prototype.hasOwnProperty.call(input || {}, 'githubUrl') && !rawGithubUrl
+  const clearGithub = Boolean(input?.clearGithub || hasExplicitEmptyGithub)
+  const skipGithubPush = Boolean(input?.skipGithubPush)
   const syncGithub = Boolean(input?.syncGithub || (!id && !packageToken && rawGithubUrl))
-  const pushToGithubOnly = Boolean(input?.pushToGithub && !packageToken && !syncGithub && !clearGithub)
+  const pushToGithubOnly = Boolean(input?.pushToGithub && !packageToken && !syncGithub && !clearGithub && !skipGithubPush)
   const hasDescField = Object.prototype.hasOwnProperty.call(input || {}, 'description')
   const manualDesc = clean(input?.description, 1200)
   const clientAiDesc = clean(input?.clientAiDescription, 1200)
   const overwriteExisting = Boolean(input?.overwriteExisting)
+  const preserveExistingFiles = Boolean(input?.preserveExistingFiles)
   const inputName = clean(input?.name, 100)
   const expectedUpdatedAt = clean(input?.expectedUpdatedAt, 64)
 
@@ -2683,19 +2717,30 @@ export async function saveSkill(input, actor) {
     }
   }
 
-  const preTargetGithubUrl = clearGithub
+  // 决策 7.2：对已有 Skill 仅单独补交单个 SKILL.md 文件时，完整保留原包内其余所有脚本与资源文件
+  const isSingleDocUpload = Boolean(packageToken && pkg && (pkg.singleFileUpload || preserveExistingFiles))
+  if (isSingleDocUpload && preTargetExisting) {
+    pkg = await mergeSingleDocIntoExistingSkill(pkg, preTargetExisting)
+  }
+
+  // 决策 5.3：新建仅存工作台（未填 GitHub 地址）遇到重名直接更新时，严禁自动恢复旧绑定的仓库地址去推送 GitHub
+  const omitGithubOnCreateOverwrite = Boolean(!id && overwriteExisting && !parsedInputGithub && !syncGithub && !pushToGithubOnly)
+  const preTargetGithubUrl = (clearGithub || skipGithubPush || omitGithubOnCreateOverwrite)
     ? ''
     : (parsedInputGithub?.canonicalUrl || preTargetExisting?.githubUrl || '')
 
   let githubSync = null
-  if (!clearGithub && !syncGithub && preTargetGithubUrl && (packageToken || pushToGithubOnly) && pkg) {
-    const pushEntries = Array.isArray(pkg.entries) && pkg.entries.length
+  if (!clearGithub && !skipGithubPush && !syncGithub && preTargetGithubUrl && (packageToken || pushToGithubOnly) && pkg) {
+    const fullEntries = Array.isArray(pkg.entries) && pkg.entries.length
       ? pkg.entries
       : inspectSkillEntries(parseZipBuffer(pkg.zipBuffer)).entries
-    pkg.entries = pushEntries
+    pkg.entries = fullEntries
+    const isPartialGithubPatch = Boolean(pkg.isSingleFilePatch && Array.isArray(pkg.singleDocEntries) && pkg.singleDocEntries.length)
     githubSync = await pushSkillPackageToGithub({
       githubUrl: preTargetGithubUrl,
-      entries: pushEntries,
+      entries: isPartialGithubPatch ? pkg.singleDocEntries : fullEntries,
+      fallbackFullEntries: isPartialGithubPatch ? fullEntries : null,
+      preserveExistingFiles: isPartialGithubPatch,
       skillName: preEffectiveName,
       skillDescription: manualDesc || clientAiDesc || preTargetExisting?.description || '',
       actor,
@@ -2758,6 +2803,10 @@ export async function saveSkill(input, actor) {
       }
     }
 
+    if (isSingleDocUpload && existing && !pkg?.isSingleFilePatch) {
+      pkg = await mergeSingleDocIntoExistingSkill(pkg, existing)
+    }
+
     const targetId = existing?.id || randomUUID()
     const effectiveSlug = existing?.slug || desiredSlug
 
@@ -2766,6 +2815,8 @@ export async function saveSkill(input, actor) {
     let repoSwitchedWithoutNewPkg = false
     if (clearGithub) {
       githubUrl = ''
+      githubCommit = ''
+    } else if (skipGithubPush || omitGithubOnCreateOverwrite) {
       githubCommit = ''
     } else if (githubSync) {
       githubUrl = githubSync.canonicalUrl || parsedInputGithub?.canonicalUrl || existing?.githubUrl || ''
@@ -2882,6 +2933,15 @@ export async function saveSkill(input, actor) {
 
     const now = new Date().toISOString()
     const person = { id: actor.id, name: actor.name, username: actor.username }
+    const effectiveContentHash = finalZipBuffer
+      ? finalContentHash
+      : (repoSwitchedWithoutNewPkg ? '' : (finalContentHash || existing?.contentHash || ''))
+    const keepLegacySeed = Boolean(
+      existing?.legacyVersionHash &&
+      !repoSwitchedWithoutNewPkg &&
+      effectiveContentHash &&
+      effectiveContentHash === (existing.contentHash || '')
+    )
     const record = decorateRecord({
       id: targetId,
       name: effectiveName,
@@ -2892,9 +2952,10 @@ export async function saveSkill(input, actor) {
       builtin: Boolean(existing?.builtin),
       githubUrl,
       githubCommit,
+      ...(keepLegacySeed ? { legacyVersionHash: existing.legacyVersionHash } : {}),
       // 内置技能尚未下载完整包时，版本标识默认包含修改时间。单改资料沿用原文件版本。
       ...(!pkg && existing && githubUrl === existing.githubUrl && !clearGithub ? { versionHash: existing.versionHash } : {}),
-      contentHash: finalZipBuffer ? finalContentHash : (repoSwitchedWithoutNewPkg ? '' : (finalContentHash || existing?.contentHash || '')),
+      contentHash: effectiveContentHash,
       fileCount: effectiveFileCount,
       packageSize: finalPackageSize,
       files: effectiveFiles,
