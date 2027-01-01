@@ -24,8 +24,11 @@
   border: 1px solid var(--vf-danger-border);
   background: var(--vf-danger-soft);
   overflow: hidden;
-  max-width: min(390px, 48vw);
+  max-width: min(390px, 44vw);
   flex-shrink: 1;
+}
+.topbar-meeting-mobile-live-btn {
+  display: none;
 }
 .topbar-meeting-live-trigger {
   appearance: none;
@@ -46,9 +49,10 @@
   background: color-mix(in srgb, var(--vf-danger) 10%, transparent);
 }
 .topbar-meeting-live-trigger:focus-visible,
-.topbar-meeting-claim-btn:focus-visible {
+.topbar-meeting-claim-btn:focus-visible,
+.topbar-meeting-mobile-live-btn:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 .tm-live-dot {
   width: 8px;
@@ -96,7 +100,9 @@
   background: var(--accent);
   color: var(--accent-foreground);
 }
-.tm-claim-short {
+
+/* 手机窄屏选题列表顶部的通栏实时会议条（桌面端隐藏） */
+.tm-mobile-live-banner {
   display: none;
 }
 
@@ -136,19 +142,10 @@
   max-height: min(88dvh, 860px);
 }
 .tm-dialog-head {
-  padding: 18px var(--tm-inset) 14px;
+  padding: 16px var(--tm-inset);
   padding-right: calc(var(--tm-inset) + 42px);
   border-bottom: 1px solid var(--border);
-}
-.tm-head-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.tm-head-sub {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--muted-foreground);
+  flex-shrink: 0;
 }
 
 /* 场次切换栏（紧凑行统一 32px） */
@@ -160,6 +157,7 @@
   padding: 10px var(--tm-inset);
   border-bottom: 1px solid var(--border);
   background: var(--card);
+  flex-shrink: 0;
 }
 .tm-session-pills {
   display: flex;
@@ -232,11 +230,12 @@
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 18px var(--tm-inset) 22px;
+  padding: 18px var(--tm-inset);
   background: var(--canvas);
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-height: 0;
 }
 
 .tm-start-card,
@@ -265,20 +264,20 @@
   flex-wrap: wrap;
 }
 
-/* 实时进行中工具栏（标准按钮行统一 36px） */
+/* 实时进行中工具栏（标准按钮行统一 36px，主信息保留可读最小宽度自动换行不挤碎） */
 .tm-live-toolbar {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 .tm-live-status-main {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  min-width: 0;
-  flex: 1;
+  min-width: min(280px, 100%);
+  flex: 1 1 280px;
 }
 .tm-live-badge {
   display: inline-flex;
@@ -300,13 +299,16 @@
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+  flex: 1;
 }
 .tm-live-who strong {
   font-size: 14.5px;
   color: var(--foreground);
+  overflow-wrap: anywhere;
 }
 .tm-live-who span {
   font-size: 12.5px;
+  line-height: 1.5;
   color: var(--muted-foreground);
 }
 .tm-live-controls {
@@ -314,6 +316,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .tm-segments-box {
@@ -525,7 +528,7 @@
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 36px 20px;
+  padding: 34px 20px;
 }
 .tm-analyzing-panel strong {
   font-size: 15px;
@@ -535,6 +538,14 @@
   font-size: 13px;
   color: var(--muted-foreground);
   max-width: 460px;
+}
+.tm-analyzing-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
 /* 分析完成：概览、飞书会议视频播放器与逐条结论卡片 */
@@ -695,23 +706,31 @@
   gap: 6px;
   flex-wrap: wrap;
 }
-.tm-seek-pill {
-  appearance: none;
+.tm-seek-pill,
+.tm-time-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
   border-radius: 6px;
-  border: 1px solid var(--vf-info-border);
-  background: var(--vf-info-soft);
-  color: var(--vf-info);
   font-size: 12px;
   font-weight: 620;
   font-variant-numeric: tabular-nums;
+}
+.tm-seek-pill {
+  appearance: none;
+  border: 1px solid var(--vf-info-border);
+  background: var(--vf-info-soft);
+  color: var(--vf-info);
   cursor: pointer;
 }
 .tm-seek-pill:hover {
   background: color-mix(in srgb, var(--vf-info) 22%, var(--card));
+}
+.tm-time-pill {
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
 }
 
 /* 结论选择与定题立项同一排统一 36px 高度 */
@@ -756,28 +775,39 @@
 .tm-utterance-list li {
   overflow-wrap: anywhere;
 }
-.tm-utt-time {
-  appearance: none;
-  border: 0;
-  background: var(--card);
-  color: var(--vf-info);
+.tm-utt-time,
+.tm-utt-time-static {
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 4px;
   margin-right: 6px;
+}
+.tm-utt-time {
+  appearance: none;
+  border: 0;
+  background: var(--card);
+  color: var(--vf-info);
   cursor: pointer;
 }
+.tm-utt-time-static {
+  display: inline-block;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
 
+/* 弹窗底部常驻操作栏 */
 .tm-dialog-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding-top: 12px;
+  padding: 12px var(--tm-inset);
   border-top: 1px solid var(--border);
+  background: var(--card);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .tm-foot-right {
   display: flex;
@@ -806,10 +836,10 @@
   color: var(--vf-danger);
 }
 
-/* 窄屏与手机端适配（390px / 360px 零横向滚动） */
-@media (max-width: 820px) {
+/* 窄屏与手机端适配（390px / 360px 零挤压、零重叠、零横向滚动） */
+@media (max-width: 900px) {
   .tm-live-summary {
-    max-width: 96px;
+    max-width: 110px;
   }
 }
 
@@ -818,30 +848,106 @@
     --tm-inset: 14px;
   }
   .topbar-meeting-btn {
-    padding-inline: 8px !important;
+    width: 32px !important;
+    padding-inline: 0 !important;
   }
   .topbar-meeting-label {
     display: none;
   }
+  /* 手机顶栏隐藏长胶囊，改用 32×32 红点图标按钮，彻底保护「选题中台」标题与左侧品牌图标 */
   .topbar-meeting-live-group {
-    max-width: 175px;
+    display: none !important;
   }
-  .tm-live-summary {
-    display: none;
+  .topbar-meeting-mobile-live-btn {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--vf-danger-border);
+    background: var(--vf-danger-soft);
+    color: var(--vf-danger);
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
   }
-  .tm-claim-full {
-    display: none;
+  .tm-mobile-live-corner-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--vf-danger);
+    animation: tm-pulse 1.8s ease-in-out infinite;
   }
-  .tm-claim-short {
-    display: inline;
+
+  /* 选题中台内容区顶部的手机专用实时状态与「切我投屏」通栏条 */
+  .tm-mobile-live-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--vf-danger-border);
+    background: var(--vf-danger-soft);
+    min-width: 0;
   }
-  .topbar-meeting-live-trigger {
-    padding-inline: 8px;
-    gap: 5px;
+  .tm-mobile-banner-info {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+    text-align: left;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 560;
+    cursor: pointer;
   }
-  .topbar-meeting-claim-btn {
-    padding-inline: 8px;
+  .tm-mobile-banner-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
+  .tm-mobile-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* 进行中弹窗主控栏在窄屏垂直分排，彻底消除文字挤成竖条与按钮压字 */
+  .tm-live-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .tm-live-status-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    flex: none;
+    width: 100%;
+  }
+  .tm-live-who {
+    width: 100%;
+  }
+  .tm-live-controls {
+    width: 100%;
+  }
+  .tm-live-controls > button {
+    flex: 1 1 auto;
+  }
+
   .tm-session-bar {
     flex-wrap: wrap;
   }

@@ -26,6 +26,7 @@ const labels = {
   'topicMeetings.focusTopic': '记录选题会当前视频', 'topicMeetings.pauseTopic': '暂停选题会记题',
   'topicMeetings.removeSegment': '移除选题会时间片段', 'topicMeetings.end': '结束选题会记录',
   'topicMeetings.discoverFeishu': '检索飞书会议录制', 'topicMeetings.analyze': '分析飞书会议记录',
+  'topicMeetings.cancelAnalysis': '取消会议后台分析',
   'topicMeetings.refreshMedia': '刷新飞书会议视频直链', 'topicMeetings.saveDraft': '编辑选题会纪要草稿',
   'topicMeetings.applyDecisions': '回填选题会结论', 'topicMeetings.delete': '删除选题会记录',
   'video.begin': '开始上传视频', 'video.upload': '上传视频文件', 'video.commit': '保存视频版本', 'video.delete': '删除视频版本',

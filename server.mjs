@@ -62,6 +62,7 @@ import {
 import {
   analyzeTopicMeeting,
   applyTopicMeetingDecisions,
+  cancelTopicMeetingAnalysis,
   claimTopicMeetingPresenter,
   deleteTopicMeeting,
   discoverFeishuMeetingsForSession,
@@ -2137,6 +2138,12 @@ export async function api(request, response) {
     if (body.action === 'topicMeetings.analyze') {
       assertModuleAccess(actor, 'topics')
       const result = await analyzeTopicMeeting(body.input, actor)
+      activityTarget = result.meeting?.title || ''
+      return await success(result)
+    }
+    if (body.action === 'topicMeetings.cancelAnalysis') {
+      assertModuleAccess(actor, 'topics')
+      const result = await cancelTopicMeetingAnalysis(body.input, actor)
       activityTarget = result.meeting?.title || ''
       return await success(result)
     }

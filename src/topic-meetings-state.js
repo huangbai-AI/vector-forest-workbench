@@ -42,6 +42,8 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   const revRef = useRef(-1)
   const inflightFetchRef = useRef(null)
   const lastAutoFocusKeyRef = useRef('')
+  const openerElementRef = useRef(null)
+  const suppressRestoreFocusRef = useRef(false)
   const callbacksRef = useRef({ refreshAuth, onTopicsUpdated, onNotify })
   callbacksRef.current = { refreshAuth, onTopicsUpdated, onNotify }
 
@@ -160,7 +162,14 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
     return payload
   }, [commitState])
 
-  const openDialog = useCallback((targetId = '') => {
+  const openDialog = useCallback((targetId = '', triggerEl = null) => {
+    if (typeof document !== 'undefined') {
+      const candidate = triggerEl instanceof HTMLElement ? triggerEl : document.activeElement
+      if (candidate instanceof HTMLElement && candidate !== document.body) {
+        openerElementRef.current = candidate
+      }
+    }
+    suppressRestoreFocusRef.current = false
     setCreatingNew(false)
     if (targetId) {
       setSelectedMeetingId(targetId)
@@ -254,13 +263,18 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
     return await postMeetingAction('topicMeetings.discoverFeishu', { meetingId })
   }, [postMeetingAction])
 
-  const analyzeMeeting = useCallback(async ({ meetingId, minuteUrl, manualTranscript }) => {
+  const analyzeMeeting = useCallback(async ({ meetingId, minuteUrl, manualTranscript, skipAi = false }) => {
     const res = await postMeetingAction('topicMeetings.analyze', {
       meetingId,
       minuteUrl,
       manualTranscript,
+      skipAi,
     })
     return res
+  }, [postMeetingAction])
+
+  const cancelAnalysis = useCallback(async meetingId => {
+    return await postMeetingAction('topicMeetings.cancelAnalysis', { meetingId })
   }, [postMeetingAction])
 
   const refreshMediaUrl = useCallback(async meetingId => {
@@ -278,6 +292,7 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   }, [postMeetingAction])
 
   const requestPromoteTopic = useCallback((topicId, meetingNote = '') => {
+    suppressRestoreFocusRef.current = true
     setDialogOpen(false)
     setPendingPromote({ topicId, meetingNote, ts: Date.now() })
   }, [])
@@ -287,6 +302,7 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   }, [])
 
   const requestOpenTopicDetail = useCallback(topicId => {
+    suppressRestoreFocusRef.current = true
     setDialogOpen(false)
     setPendingOpenTopicId(topicId)
   }, [])
@@ -318,9 +334,12 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
     deleteMeeting,
     discoverFeishu,
     analyzeMeeting,
+    cancelAnalysis,
     refreshMediaUrl,
     saveDraft,
     applyDecisions,
+    openerElementRef,
+    suppressRestoreFocusRef,
     pendingPromote,
     requestPromoteTopic,
     consumePendingPromote,

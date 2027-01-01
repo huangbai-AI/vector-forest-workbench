@@ -1,9 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { build } from 'vite'
+
+const run = promisify(execFile)
 
 const tempDir = await mkdtemp(join(tmpdir(), 'workbench-topic-meetings-'))
 const dataDir = join(tempDir, 'data')
@@ -524,4 +530,169 @@ test('跨时段历史妙记复盘自动启用相对进度对齐，且无大模�
   assert.match(aligned.aggregated[0].matchedUtterances[0].text, /确定定题/)
   assert.equal(aligned.aggregated[1].matchedUtterances.length, 1)
   assert.match(aligned.aggregated[1].matchedUtterances[0].text, /直接放弃/)
+})
+
+test('WebKit 多宽度实机回归（BLK-01/02/03）：360px/390px 台下视角顶栏零挤压不挡Logo、进行中弹窗文字与按钮分排零重叠、Esc关窗焦点回到触发按钮', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'vf-tm-webkit-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+
+  const user = { id: 'u-spec', name: '测试主讲甲', username: 'm1@qa.local', role: 'admin', isSuperAdmin: true }
+  const liveMeeting = {
+    id: 'mtg_live_ui_1',
+    title: '手机窄屏测试会',
+    status: 'live',
+    startedAt: new Date(Date.now() - 45_000).toISOString(),
+    endedAt: null,
+    presenterId: 'u-other',
+    presenterName: '测试投屏乙',
+    currentTopicId: 't-sample-1',
+    segments: [
+      {
+        id: 'seg_ui_1',
+        topicId: 't-sample-1',
+        topicTitle: '年度工作流工具横评对比',
+        topicCategory: '选题',
+        topicPlatform: '原创选题',
+        presenterId: 'u-other',
+        presenterName: '测试投屏乙',
+        startedAt: new Date(Date.now() - 35_000).toISOString(),
+        endedAt: null,
+      },
+    ],
+    topicReviews: [],
+  }
+
+  const { output } = await build({ logLevel: 'error', publicDir: false, build: { write: false } })
+  const files = new Map(output.map(f => [f.fileName, f]))
+
+  const uiServer = createServer((req, res) => {
+    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1')
+    res.setHeader('Cache-Control', 'no-store')
+    if (pathname !== '/api/workbench') {
+      const file = files.get(pathname === '/' ? 'index.html' : pathname.slice(1))
+      if (!file) { res.writeHead(404).end(); return }
+      res.setHeader('Content-Type', pathname.endsWith('.js') ? 'application/javascript' : pathname.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8')
+      res.end(file.code ?? file.source)
+      return
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    if (searchParams.has('account')) return res.end(JSON.stringify({ user, policy: {} }))
+    if (searchParams.has('topicMeetings')) {
+      return res.end(JSON.stringify({ revision: 3, activeMeetingId: liveMeeting.id, items: [liveMeeting] }))
+    }
+    if (searchParams.has('topics')) {
+      return res.end(JSON.stringify({
+        revision: 1,
+        items: [{
+          id: 't-sample-1',
+          category: '选题',
+          title: '年度工作流工具横评对比',
+          description: '拿三款常用工具走同一套真实项目素材对比。',
+          createdAt: new Date().toISOString(),
+          owner: user,
+          favorites: [],
+          comments: [],
+          recommendations: [],
+        }],
+      }))
+    }
+    if (searchParams.size) return res.end('{"items":[]}')
+    res.end(JSON.stringify({ currentAccount: user, members: [user], projects: [], stages: [], revision: 1 }))
+  })
+  await new Promise(resolve => uiServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => uiServer.close())
+
+  const runner = join(dir, 'runner')
+  const toolsSDK = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+  const sdk = process.env.SDKROOT || (existsSync(toolsSDK) ? toolsSDK : (await run('xcrun', ['--show-sdk-path'])).stdout.trim())
+  await run('clang', ['-isysroot', sdk, '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'WebKit', 'tests/browser/WebKit.m', '-o', runner])
+
+  const scriptPath = join(dir, 'check-tm-ui.js')
+  await writeFile(scriptPath, `
+    const sleep = ms => new Promise(r => setTimeout(r, ms))
+    const issues = []
+    while (!document.querySelector('.topic-toolbar')) await sleep(25)
+    while (!document.querySelector('.topbar-meeting-live-trigger, .topbar-meeting-mobile-live-btn')) await sleep(25)
+    await sleep(60)
+
+    const w = window.innerWidth
+    if (document.documentElement.scrollWidth > w + 1) {
+      issues.push('page horizontal overflow at ' + w)
+    }
+
+    // 1. 检查顶栏标题与左侧品牌 Logo 不被挤压或覆盖（BLK-MEETING-02）
+    const h1 = document.querySelector('.breadcrumbs h1')
+    const h1Rect = h1?.getBoundingClientRect()
+    if (!h1Rect || h1Rect.width < 48) {
+      issues.push('topbar h1 squeezed too narrow at ' + w + ': width=' + (h1Rect?.width ?? 0))
+    }
+    const brand = document.querySelector('.mobile-app-brand')
+    const actions = document.querySelector('.topbar-actions')
+    if (brand && getComputedStyle(brand).display !== 'none' && actions) {
+      const brandR = brand.getBoundingClientRect()
+      const actionsR = actions.getBoundingClientRect()
+      if (actionsR.left < brandR.right + 4) {
+        issues.push('topbar actions overlap mobile brand icon at ' + w + ': brandRight=' + brandR.right + ' actionsLeft=' + actionsR.left)
+      }
+    }
+
+    const trigger = w <= 720
+      ? document.querySelector('.topbar-meeting-mobile-live-btn')
+      : document.querySelector('.topbar-meeting-live-trigger')
+    if (!trigger || trigger.getBoundingClientRect().width < 28) {
+      issues.push('missing visible topbar meeting trigger at ' + w)
+    } else {
+      if (w <= 720) {
+        const banner = document.querySelector('.tm-mobile-live-banner')
+        if (!banner || getComputedStyle(banner).display === 'none') {
+          issues.push('mobile live banner not visible at ' + w)
+        }
+      }
+
+      // 2. 打开进行中会议弹窗，检查文字宽度与按钮不压字（BLK-MEETING-01）
+      trigger.focus()
+      trigger.click()
+      await sleep(80)
+
+      const dialog = document.querySelector('.topic-meeting-dialog')
+      if (!dialog) {
+        issues.push('failed to open topic-meeting-dialog at ' + w)
+      } else {
+        const who = dialog.querySelector('.tm-live-who')
+        const controls = dialog.querySelector('.tm-live-controls')
+        const whoR = who?.getBoundingClientRect()
+        const ctrlR = controls?.getBoundingClientRect()
+        if (!whoR || whoR.width < 180) {
+          issues.push('tm-live-who squeezed too narrow at ' + w + ': width=' + (whoR?.width ?? 0))
+        }
+        if (whoR && ctrlR) {
+          const horizOverlap = Math.min(whoR.right, ctrlR.right) - Math.max(whoR.left, ctrlR.left)
+          const vertOverlap = Math.min(whoR.bottom, ctrlR.bottom) - Math.max(whoR.top, ctrlR.top)
+          if (horizOverlap > 1 && vertOverlap > 1) {
+            issues.push('tm-live-controls overlaps tm-live-who text at ' + w)
+          }
+        }
+
+        // 3. 按 Escape（或点击关闭按钮）关闭弹窗后，焦点必须回到原触发按钮而非 BODY（BLK-MEETING-03）
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+        await sleep(80)
+        if (document.querySelector('.topic-meeting-dialog')) {
+          dialog.querySelector('.dialog-close')?.click()
+          await sleep(80)
+        }
+        const activeTag = document.activeElement?.tagName
+        if (document.activeElement !== trigger) {
+          issues.push('focus did not return to trigger at ' + w + ': activeTag=' + activeTag + ' class=' + (document.activeElement?.className || ''))
+        }
+      }
+    }
+
+    window.navigationIssues = issues
+  `)
+
+  const port = uiServer.address().port
+  for (const width of [1440, 390, 360]) {
+    const { stdout } = await run(runner, [`http://127.0.0.1:${port}/#topics`, scriptPath, String(width)])
+    assert.deepEqual(JSON.parse(stdout), [], `width ${width}: ${stdout}`)
+  }
 })

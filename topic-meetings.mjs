@@ -906,7 +906,7 @@ export async function discoverFeishuMeetingsForSession(input = {}) {
         return {
           ok: false,
           needsManualLink: true,
-          message: '当前飞书尚未勾选「搜索妙记列表」权限，直接把飞书发来的妙记链接粘贴到下方输入框即可读取音视频与逐字稿。',
+          message: '当前飞书尚未勾选「搜索妙记列表」权限，直接把飞书发来的妙记链接粘贴到上方链接框即可读取音视频与逐字稿。',
           candidates: [],
         }
       }
@@ -916,7 +916,7 @@ export async function discoverFeishuMeetingsForSession(input = {}) {
   return {
     ok: false,
     needsManualLink: true,
-    message: '请将飞书会议结束后推送的「妙记链接」粘贴到下方，即可自动拉取会议音视频与带时间戳逐字稿。',
+    message: '请将飞书会议结束后推送的「妙记链接」粘贴到上方链接框，即可自动拉取会议音视频与带时间戳逐字稿。',
     candidates: [],
   }
 }
@@ -1125,7 +1125,7 @@ function buildHeuristicReviews(aggregated, unassignedUtterances, feishuSummary =
   return { reviews, overviewSummary, provider: '时间轴规则归档' }
 }
 
-async function summarizeAlignedReviews(meeting, aligned, feishuData, actorId = '') {
+async function summarizeAlignedReviews(meeting, aligned, feishuData, actorId = '', { skipAi = false } = {}) {
   if (customMeetingAnalyzer) {
     return await customMeetingAnalyzer({ meeting, aligned, feishuData, actorId })
   }
@@ -1134,7 +1134,7 @@ async function summarizeAlignedReviews(meeting, aligned, feishuData, actorId = '
   if (!aligned.aggregated.length && !aligned.unassignedUtterances.length) {
     return heuristic
   }
-  if (process.env.VF_DISABLE_MEETING_AI === '1') {
+  if (skipAi || process.env.VF_DISABLE_MEETING_AI === '1') {
     return heuristic
   }
 
@@ -1166,12 +1166,19 @@ async function summarizeAlignedReviews(meeting, aligned, feishuData, actorId = '
   const prompt = `会议名称：${meeting.title}\n${feishuData.summary ? `飞书原始摘要参考：${feishuData.summary}\n` : ''}\n${topicBlocks}${extraTalk}`
 
   try {
-    const { text, provider } = await completeWorkbenchTextWithMeta({
-      system,
-      prompt,
-      maxOutputTokens: 2600,
-      actorId,
-    })
+    let timer = null
+    const aiTimeoutMs = Math.max(5000, Number(process.env.VF_MEETING_AI_TIMEOUT_MS) || 35000)
+    const { text, provider } = await Promise.race([
+      completeWorkbenchTextWithMeta({
+        system,
+        prompt,
+        maxOutputTokens: 2600,
+        actorId,
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('会议模型分析超时')), aiTimeoutMs)
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer) })
     const parsed = extractJsonObject(text)
     if (!parsed || typeof parsed !== 'object') return heuristic
     const aiById = new Map(
@@ -1205,7 +1212,7 @@ async function summarizeAlignedReviews(meeting, aligned, feishuData, actorId = '
   }
 }
 
-async function runBackgroundMeetingAnalysis({ meetingId, minuteRef, manualTranscript, actor }) {
+async function runBackgroundMeetingAnalysis({ meetingId, runToken, minuteRef, manualTranscript, skipAi = false, actor }) {
   try {
     let feishuData
     if (minuteRef) {
@@ -1239,16 +1246,16 @@ async function runBackgroundMeetingAnalysis({ meetingId, minuteRef, manualTransc
       readJson(MEETINGS_PATH, emptyMeetings),
     ])
     const currentMeeting = latestMeetings.data?.items?.find(m => m.id === meetingId)
-    if (!currentMeeting) return
+    if (!currentMeeting || (runToken && currentMeeting.analysisRunToken !== runToken)) return
 
     const topicsById = new Map((topicsSnapshot?.items || []).map(t => [t.id, t]))
     const aligned = alignTranscriptToSegments(currentMeeting, feishuData, topicsById)
-    const summarized = await summarizeAlignedReviews(currentMeeting, aligned, feishuData, actor?.id || '')
+    const summarized = await summarizeAlignedReviews(currentMeeting, aligned, feishuData, actor?.id || '', { skipAi })
 
     await runMeetingWrite(async () => {
       const { data, etag } = await readJson(MEETINGS_PATH, emptyMeetings, true)
       const target = data.items?.find(m => m.id === meetingId)
-      if (!target) return
+      if (!target || (runToken && target.analysisRunToken !== runToken)) return
       const nowIso = new Date().toISOString()
       target.status = 'analyzed'
       target.analysisError = ''
@@ -1281,7 +1288,7 @@ async function runBackgroundMeetingAnalysis({ meetingId, minuteRef, manualTransc
     await runMeetingWrite(async () => {
       const { data, etag } = await readJson(MEETINGS_PATH, emptyMeetings, true)
       const target = data.items?.find(m => m.id === meetingId)
-      if (!target) return
+      if (!target || (runToken && target.analysisRunToken !== runToken)) return
       target.status = 'analysis_failed'
       target.analysisError = errMessage
       target.updatedAt = new Date().toISOString()
@@ -1304,6 +1311,8 @@ export async function analyzeTopicMeeting(input = {}, actor) {
   }
   const minuteRef = rawMinuteInput ? parseFeishuMinuteInput(rawMinuteInput) : null
   const waitSync = Boolean(input.sync)
+  const skipAi = Boolean(input.skipAi)
+  const runToken = randomUUID()
 
   const queued = await runMeetingWrite(async () => {
     const { data, etag } = await readJson(MEETINGS_PATH, emptyMeetings, true)
@@ -1316,6 +1325,8 @@ export async function analyzeTopicMeeting(input = {}, actor) {
       meeting.currentTopicId = ''
     }
     meeting.status = 'analyzing'
+    meeting.analysisRunToken = runToken
+    meeting.analysisSourceKind = minuteRef ? 'feishu' : 'manual_transcript'
     meeting.analysisStartedAt = nowIso
     meeting.analysisError = ''
     if (minuteRef) {
@@ -1336,8 +1347,10 @@ export async function analyzeTopicMeeting(input = {}, actor) {
 
   const job = runBackgroundMeetingAnalysis({
     meetingId,
+    runToken,
     minuteRef,
     manualTranscript,
+    skipAi,
     actor,
   }).finally(() => {
     if (activeAnalysisJobs.get(meetingId) === job) activeAnalysisJobs.delete(meetingId)
@@ -1355,6 +1368,29 @@ export async function analyzeTopicMeeting(input = {}, actor) {
   }
 
   return queued
+}
+
+export function cancelTopicMeetingAnalysis(input = {}, actor) {
+  if (!actor?.id) fail('请先登录账号', 401)
+  const meetingId = clean(input.meetingId, 80)
+  if (!meetingId) fail('缺少选题会记录标识')
+
+  return runMeetingWrite(async () => {
+    const { data, etag } = await readJson(MEETINGS_PATH, emptyMeetings, true)
+    const meeting = data.items?.find(m => m.id === meetingId)
+    if (!meeting) fail('找不到这场选题会记录', 404)
+    if (meeting.status === 'analyzing') {
+      meeting.analysisRunToken = ''
+      meeting.status = Array.isArray(meeting.topicReviews) && meeting.topicReviews.length ? 'analyzed' : 'ended'
+      meeting.updatedAt = new Date().toISOString()
+      data.revision = (Number(data.revision) || 0) + 1
+      await writeJson(MEETINGS_PATH, data, etag)
+    }
+    return {
+      ...meetingsView(data),
+      meeting,
+    }
+  })
 }
 
 export async function refreshTopicMeetingMediaUrl(input = {}, actor) {

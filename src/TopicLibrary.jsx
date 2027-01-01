@@ -18,6 +18,7 @@ import {
 } from './topic-cover-preloader.js'
 import './topics.css'
 import TopicPlayer, { OriginalTopicLink, uploadTopicSupplementVideo } from './TopicPlayer.jsx'
+import { TopicMeetingMobileBanner } from './TopicMeetingDialog.jsx'
 import FavoriteSync from './FavoriteSync.jsx'
 import { formatWeeklyHotSchedule } from './WeeklyHotConfigPanel.jsx'
 import { instagramCode } from './favorite-rules.js'
@@ -1656,6 +1657,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }
 
   return <section className="topic-workspace">
+    {meetingState && <TopicMeetingMobileBanner user={user} meetingState={meetingState}/>}
     {/* D1/D5：严格拆分为完全独立的「选题库」与「参考视频库」两大分区，不混排展示，也不挂关联项目框 */}
     <div className="topic-library-tabs" role="tablist" aria-label="选题中台分区">
       <button type="button" role="tab" className="topic-library-tab"

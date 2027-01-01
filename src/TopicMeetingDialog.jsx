@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import {
   ArrowUpRight,
   Check,
+  Clock,
   FolderPlus,
   Mic,
   Pause,
@@ -99,41 +100,55 @@ export function TopicMeetingTopbarControl({ user, meetingState }) {
       try {
         await claimPresenter(activeMeeting.id)
       } catch {
-        openDialog(activeMeeting.id)
+        openDialog(activeMeeting.id, event.currentTarget)
       } finally {
         setClaiming(false)
       }
     }
 
     return (
-      <div className="topbar-meeting-live-group" role="group" aria-label="进行中的选题会">
-        <button
-          type="button"
-          className="topbar-meeting-live-trigger"
-          onClick={() => openDialog(activeMeeting.id)}
-          title={currentSeg ? `${presenterShort} · 正在讲：${currentSeg.topicTitle}` : `${presenterShort} · 点击打开选题会记录`}
-        >
-          <span className="tm-live-dot" aria-hidden="true"/>
-          <span className="tm-live-clock">{timerText}</span>
-          <span className="tm-live-summary">
-            {presenterShort}
-            {currentSeg?.topicTitle ? ` · ${currentSeg.topicTitle}` : ''}
-          </span>
-        </button>
-        {!isMePresenting && (
+      <>
+        {/* 桌面端宽屏展示完整红点计时与投屏接力胶囊 */}
+        <div className="topbar-meeting-live-group" role="group" aria-label="进行中的选题会">
           <button
             type="button"
-            className="topbar-meeting-claim-btn"
-            disabled={claiming}
-            onClick={handleQuickClaim}
-            title="接管电视投屏记录权，接下来你点开的视频将自动记入时间轴"
+            className="topbar-meeting-live-trigger"
+            onClick={e => openDialog(activeMeeting.id, e.currentTarget)}
+            title={currentSeg ? `${presenterShort} · 正在讲：${currentSeg.topicTitle}` : `${presenterShort} · 点击打开选题会记录`}
           >
-            <Tv size={13}/>
-            <span className="tm-claim-full">{claiming ? '切换中' : '切我投屏'}</span>
-            <span className="tm-claim-short">{claiming ? '…' : '切我'}</span>
+            <span className="tm-live-dot" aria-hidden="true"/>
+            <span className="tm-live-clock">{timerText}</span>
+            <span className="tm-live-summary">
+              {presenterShort}
+              {currentSeg?.topicTitle ? ` · ${currentSeg.topicTitle}` : ''}
+            </span>
           </button>
-        )}
-      </div>
+          {!isMePresenting && (
+            <button
+              type="button"
+              className="topbar-meeting-claim-btn"
+              disabled={claiming}
+              onClick={handleQuickClaim}
+              title="接管电视投屏记录权，接下来你点开的视频将自动记入时间轴"
+            >
+              <Tv size={13}/>
+              <span>{claiming ? '切换中' : '切我投屏'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* 手机窄屏顶栏仅保留 32×32 纯图标红点入口，避免挤压页面标题与左上角品牌图标；计时与「切我投屏」放在选题列表顶部的通栏条 */}
+        <button
+          type="button"
+          className="topbar-meeting-mobile-live-btn"
+          aria-label={`选题会进行中 ${timerText}`}
+          title={`${presenterShort} · 点击查看选题会记录`}
+          onClick={e => openDialog(activeMeeting.id, e.currentTarget)}
+        >
+          <Mic size={15}/>
+          <span className="tm-mobile-live-corner-dot" aria-hidden="true"/>
+        </button>
+      </>
     )
   }
 
@@ -146,7 +161,7 @@ export function TopicMeetingTopbarControl({ user, meetingState }) {
       variant="ghost"
       size="sm"
       className="topbar-meeting-btn"
-      onClick={() => openDialog()}
+      onClick={e => openDialog('', e.currentTarget)}
       aria-label="会议记录"
       title={hasAnalyzing ? '会议记录后台分析中' : pendingReview ? '选题会分析已完成，待确认写回结论' : '会议记录'}
     >
@@ -161,6 +176,78 @@ export function TopicMeetingTopbarControl({ user, meetingState }) {
         />
       )}
     </Button>
+  )
+}
+
+export function TopicMeetingMobileBanner({ user, meetingState }) {
+  const activeMeeting = meetingState?.activeMeeting
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [claiming, setClaiming] = useState(false)
+
+  useEffect(() => {
+    if (!activeMeeting || activeMeeting.status !== 'live') return
+    setNowMs(Date.now())
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [activeMeeting?.id, activeMeeting?.status, activeMeeting?.startedAt])
+
+  if (!user || !activeMeeting || activeMeeting.status !== 'live') return null
+
+  const isMePresenting = activeMeeting.presenterId === user.id
+  const currentSeg = activeMeeting.currentTopicId
+    ? [...(activeMeeting.segments || [])].reverse().find(s => s.topicId === activeMeeting.currentTopicId && !s.endedAt)
+    : null
+  const timerText = formatElapsedTimer(activeMeeting.startedAt, nowMs)
+  const presenterShort = isMePresenting ? '我正在投屏' : `${activeMeeting.presenterName || '同事'}投屏`
+
+  async function handleMobileClaim() {
+    if (claiming) return
+    setClaiming(true)
+    try {
+      await meetingState.claimPresenter(activeMeeting.id)
+    } catch {
+      meetingState.openDialog(activeMeeting.id)
+    } finally {
+      setClaiming(false)
+    }
+  }
+
+  return (
+    <div className="tm-mobile-live-banner" role="region" aria-label="进行中的选题会状态栏">
+      <button
+        type="button"
+        className="tm-mobile-banner-info"
+        onClick={e => meetingState.openDialog(activeMeeting.id, e.currentTarget)}
+      >
+        <span className="tm-live-dot" aria-hidden="true"/>
+        <span className="tm-live-clock">{timerText}</span>
+        <span className="tm-mobile-banner-text">
+          {presenterShort}
+          {currentSeg?.topicTitle ? ` · ${currentSeg.topicTitle}` : ''}
+        </span>
+      </button>
+      <div className="tm-mobile-banner-actions">
+        {!isMePresenting && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={claiming}
+            onClick={handleMobileClaim}
+          >
+            <Tv size={13}/>{claiming ? '切换中' : '切我投屏'}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={e => meetingState.openDialog(activeMeeting.id, e.currentTarget)}
+        >
+          记录
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -182,9 +269,12 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     deleteMeeting,
     discoverFeishu,
     analyzeMeeting,
+    cancelAnalysis,
     refreshMediaUrl,
     saveDraft,
     applyDecisions,
+    openerElementRef,
+    suppressRestoreFocusRef,
     requestPromoteTopic,
     requestOpenTopicDetail,
   } = meetingState
@@ -199,8 +289,8 @@ export default function TopicMeetingDialog({ user, meetingState }) {
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false)
   const [discoverNotice, setDiscoverNotice] = useState('')
   const [discoverCandidates, setDiscoverCandidates] = useState([])
+  const [lastSubmittedManualTx, setLastSubmittedManualTx] = useState('')
 
-  // 待写回结论编辑态：按 meetingId 记忆本地改动与勾选
   const [draftEdits, setDraftEdits] = useState({})
   const [checkedIds, setCheckedIds] = useState(() => new Set())
   const [confirmDeleteId, setConfirmDeleteId] = useState('')
@@ -238,7 +328,6 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     return () => clearInterval(timer)
   }, [dialogOpen, currentMeeting?.id, currentMeeting?.status])
 
-  // 切换查看不同场次的会议时同步对应的妙记链接与待写回草稿
   useEffect(() => {
     setActionError('')
     setConfirmDeleteId('')
@@ -261,7 +350,6 @@ export default function TopicMeetingDialog({ user, meetingState }) {
         nextChecked.add(r.topicId)
       }
     }
-    // 如果全部都已经写回过，默认全选方便二次微调覆盖
     if (!nextChecked.size && reviews.length) {
       for (const r of reviews) {
         if (r.suggestedDecision || r.suggestedNote) nextChecked.add(r.topicId)
@@ -270,6 +358,24 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     setDraftEdits(nextEdits)
     setCheckedIds(nextChecked)
   }, [currentMeeting?.id, currentMeeting?.analyzedAt])
+
+  function handleDialogCloseAutoFocus(event) {
+    if (suppressRestoreFocusRef?.current) {
+      suppressRestoreFocusRef.current = false
+      return
+    }
+    if (typeof document === 'undefined') return
+    event.preventDefault()
+    const saved = openerElementRef?.current
+    if (saved && saved.isConnected && saved.offsetWidth > 0 && saved.offsetHeight > 0) {
+      saved.focus({ preventScroll: true })
+      return
+    }
+    const fallback = Array.from(
+      document.querySelectorAll('.topbar-meeting-mobile-live-btn, .topbar-meeting-live-trigger, .topbar-meeting-btn')
+    ).find(el => el.offsetWidth > 0 && el.offsetHeight > 0)
+    fallback?.focus({ preventScroll: true })
+  }
 
   async function handleStartMeeting(event) {
     event.preventDefault()
@@ -351,7 +457,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
         setMinuteUrlInput(list[0].url)
         setDiscoverNotice(`已找到今日飞书妙记「${list[0].title}」，可直接点击开始分析。`)
       } else if (!list.length) {
-        setDiscoverNotice(res?.message || '暂未检索到同日飞书妙记，请直接粘贴飞书妙记链接。')
+        setDiscoverNotice(res?.message || '暂未检索到同日飞书妙记，请直接粘贴飞书妙记链接到上方链接框。')
       }
     } catch (err) {
       setActionError(err.message)
@@ -360,14 +466,17 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     }
   }
 
-  async function handleAnalyze(event, forceTranscriptOnly = false) {
+  async function handleAnalyze(event, { forceTranscriptOnly = false, skipAi = false } = {}) {
     event?.preventDefault()
     if (!currentMeeting || busyAction) return
     const urlVal = forceTranscriptOnly ? '' : minuteUrlInput.trim()
-    const txVal = manualTranscriptInput.trim()
+    const txVal = manualTranscriptInput.trim() || lastSubmittedManualTx
     if (!urlVal && !txVal) {
       setActionError('请粘贴飞书会议妙记链接，或展开下方粘贴会议逐字稿')
       return
+    }
+    if (manualTranscriptInput.trim()) {
+      setLastSubmittedManualTx(manualTranscriptInput.trim())
     }
     setBusyAction('analyze')
     setActionError('')
@@ -376,8 +485,46 @@ export default function TopicMeetingDialog({ user, meetingState }) {
         meetingId: currentMeeting.id,
         minuteUrl: urlVal,
         manualTranscript: txVal,
+        skipAi,
       })
       setReanalyzeOpen(false)
+    } catch (err) {
+      setActionError(err.message)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function handleCancelAnalyzing() {
+    if (!currentMeeting || busyAction) return
+    setBusyAction('cancel')
+    setActionError('')
+    try {
+      await cancelAnalysis(currentMeeting.id)
+    } catch (err) {
+      setActionError(err.message)
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function handleFastRuleArchive() {
+    if (!currentMeeting || busyAction) return
+    const urlVal = currentMeeting.feishu?.minuteUrl || minuteUrlInput.trim()
+    const txVal = manualTranscriptInput.trim() || lastSubmittedManualTx
+    if (!urlVal && !txVal) {
+      await handleCancelAnalyzing()
+      return
+    }
+    setBusyAction('fast-archive')
+    setActionError('')
+    try {
+      await analyzeMeeting({
+        meetingId: currentMeeting.id,
+        minuteUrl: urlVal,
+        manualTranscript: txVal,
+        skipAi: true,
+      })
     } catch (err) {
       setActionError(err.message)
     } finally {
@@ -509,12 +656,23 @@ export default function TopicMeetingDialog({ user, meetingState }) {
       (currentMeeting.status === 'analyzed' && reanalyzeOpen)
     )
   )
+  const hasPlayableOrExternalMedia = Boolean(
+    currentMeeting?.feishu?.mediaUrl || currentMeeting?.feishu?.minuteUrl
+  )
+  const isManualTranscriptSource =
+    currentMeeting?.analysisSourceKind === 'manual_transcript' ||
+    currentMeeting?.feishu?.fetchedVia === 'manual_transcript'
+  const showFooter = Boolean(!creatingNew && currentMeeting)
 
   return (
     <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay"/>
-        <Dialog.Content className="dialog-content dialog-page topic-meeting-dialog" aria-describedby={undefined}>
+        <Dialog.Content
+          className="dialog-content dialog-page topic-meeting-dialog"
+          aria-describedby={undefined}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
+        >
           <div className="dialog-head tm-dialog-head">
             <Dialog.Title>选题会记录</Dialog.Title>
             <Dialog.Close asChild>
@@ -721,7 +879,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                       </Alert>
                     )}
 
-                    <form className="tm-feishu-form" onSubmit={e => handleAnalyze(e, false)}>
+                    <form className="tm-feishu-form" onSubmit={e => handleAnalyze(e, { forceTranscriptOnly: false })}>
                       <Field label="飞书会议妙记链接">
                         <Input
                           value={minuteUrlInput}
@@ -781,7 +939,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                             type="button"
                             variant="outline"
                             disabled={Boolean(busyAction) || !manualTranscriptInput.trim()}
-                            onClick={e => handleAnalyze(e, true)}
+                            onClick={e => handleAnalyze(e, { forceTranscriptOnly: true })}
                           >
                             按逐字稿开始分析
                           </Button>
@@ -821,8 +979,34 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                 {currentMeeting.status === 'analyzing' && (
                   <section className="tm-analyzing-panel" role="status" aria-live="polite">
                     <RefreshCw size={24} className="spin"/>
-                    <strong>正在读取飞书会议记录并按时间轴提炼每条选题结论…</strong>
+                    <strong>
+                      {isManualTranscriptSource
+                        ? '正在按时间轴对齐会议发言并提炼每条选题结论…'
+                        : '正在读取飞书会议记录并按时间轴提炼每条选题结论…'}
+                    </strong>
                     <p>可先关闭此窗口继续看题，后台整理完成后会自动保存并在右上角提示确认回填。</p>
+                    <div className="tm-analyzing-actions">
+                      {(currentMeeting.feishu?.minuteUrl || minuteUrlInput.trim() || manualTranscriptInput.trim() || lastSubmittedManualTx) && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(busyAction)}
+                          onClick={handleFastRuleArchive}
+                        >
+                          {busyAction === 'fast-archive' ? '正在快速归档…' : '改用时间轴快速归档'}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={Boolean(busyAction)}
+                        onClick={handleCancelAnalyzing}
+                      >
+                        取消返回修改
+                      </Button>
+                    </div>
                   </section>
                 )}
 
@@ -837,9 +1021,6 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                           )}
                           {currentMeeting.feishu?.utteranceCount > 0 && (
                             <span className="tm-meta-chip">共解析 {currentMeeting.feishu.utteranceCount} 段发言</span>
-                          )}
-                          {currentMeeting.analyzedProvider && (
-                            <span className="tm-meta-chip">{currentMeeting.analyzedProvider}</span>
                           )}
                         </div>
                         {currentMeeting.overviewSummary && (
@@ -880,7 +1061,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
 
                     {reviews.length === 0 ? (
                       <div className="tm-empty-segments">
-                        本次选题会期间没有记录到点开的具体视频卡片，可点击右上角「重新关联分析」或查看飞书原妙记。
+                        本次选题会期间没有记录到点开的具体视频卡片，可点击上方「重新关联分析」或查看飞书原妙记。
                       </div>
                     ) : (
                       <div className="tm-review-list">
@@ -890,6 +1071,9 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                             note: rev.suggestedNote || '',
                           }
                           const isChecked = checkedIds.has(rev.topicId)
+                          const rangesList = rev.ranges?.length
+                            ? rev.ranges
+                            : [{ offsetStartSec: rev.offsetStartSec, offsetEndSec: rev.offsetEndSec, label: `${formatOffsetLabel(rev.offsetStartSec)} - ${formatOffsetLabel(rev.offsetEndSec)}` }]
                           return (
                             <article key={rev.topicId} className={'tm-review-card' + (isChecked ? ' is-checked' : '')}>
                               <div className="tm-review-top">
@@ -916,17 +1100,24 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                                   </button>
                                 </div>
                                 <div className="tm-review-badges">
-                                  {(rev.ranges?.length ? rev.ranges : [{ offsetStartSec: rev.offsetStartSec, offsetEndSec: rev.offsetEndSec, label: `${formatOffsetLabel(rev.offsetStartSec)} - ${formatOffsetLabel(rev.offsetEndSec)}` }]).map((rg, rIdx) => (
-                                    <button
-                                      key={rIdx}
-                                      type="button"
-                                      className="tm-seek-pill"
-                                      onClick={() => seekToSeconds(rg.offsetStartSec, rev.topicTitle)}
-                                      title={currentMeeting.feishu?.mediaUrl ? '跳转播放这段会议音视频' : '打开飞书妙记查看该时段'}
-                                    >
-                                      <Play size={11}/>
-                                      <span>{rg.label}</span>
-                                    </button>
+                                  {rangesList.map((rg, rIdx) => (
+                                    hasPlayableOrExternalMedia ? (
+                                      <button
+                                        key={rIdx}
+                                        type="button"
+                                        className="tm-seek-pill"
+                                        onClick={() => seekToSeconds(rg.offsetStartSec, rev.topicTitle)}
+                                        title={currentMeeting.feishu?.mediaUrl ? '跳转播放这段会议音视频' : '打开飞书妙记查看该时段'}
+                                      >
+                                        <Play size={11}/>
+                                        <span>{rg.label}</span>
+                                      </button>
+                                    ) : (
+                                      <span key={rIdx} className="tm-time-pill">
+                                        <Clock size={11}/>
+                                        <span>{rg.label}</span>
+                                      </span>
+                                    )
                                   ))}
                                   <span className="tm-meta-chip">
                                     {rev.topicCategory}{rev.topicPlatform ? ` · ${rev.topicPlatform}` : ''}
@@ -981,17 +1172,25 @@ export default function TopicMeetingDialog({ user, meetingState }) {
 
                               {rev.matchedUtterances?.length > 0 && (
                                 <details className="tm-utterances-details">
-                                  <summary>查看该时段飞书发言原话（{rev.matchedUtterances.length} 句）</summary>
+                                  <summary>
+                                    {isManualTranscriptSource
+                                      ? `查看该时段会议发言原话（${rev.matchedUtterances.length} 句）`
+                                      : `查看该时段飞书发言原话（${rev.matchedUtterances.length} 句）`}
+                                  </summary>
                                   <ul className="tm-utterance-list">
                                     {rev.matchedUtterances.map((u, uIdx) => (
                                       <li key={uIdx}>
-                                        <button
-                                          type="button"
-                                          className="tm-utt-time"
-                                          onClick={() => seekToSeconds(u.offsetSec, u.speaker)}
-                                        >
-                                          {u.timeLabel}
-                                        </button>
+                                        {hasPlayableOrExternalMedia ? (
+                                          <button
+                                            type="button"
+                                            className="tm-utt-time"
+                                            onClick={() => seekToSeconds(u.offsetSec, u.speaker)}
+                                          >
+                                            {u.timeLabel}
+                                          </button>
+                                        ) : (
+                                          <span className="tm-utt-time-static">{u.timeLabel}</span>
+                                        )}
                                         <strong>{u.speaker}：</strong>
                                         <span>{u.text}</span>
                                       </li>
@@ -1006,61 +1205,63 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                     )}
                   </section>
                 )}
-
-                {/* 底部管理与批量回填栏 */}
-                <div className="tm-dialog-foot">
-                  <div className="tm-foot-left">
-                    {confirmDeleteId === currentMeeting.id ? (
-                      <div className="tm-delete-confirm">
-                        <span>确认删除这场会议记录？（已写回选题卡片的结论不受影响）</span>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="destructive"
-                          disabled={busyAction === 'delete'}
-                          onClick={() => handleDeleteConfirmed(currentMeeting.id)}
-                        >
-                          确认删除
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setConfirmDeleteId('')}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="tm-delete-trigger"
-                        onClick={() => setConfirmDeleteId(currentMeeting.id)}
-                      >
-                        <Trash2 size={14}/>删除此记录
-                      </Button>
-                    )}
-                  </div>
-
-                  {currentMeeting.status === 'analyzed' && !reanalyzeOpen && reviews.length > 0 && (
-                    <div className="tm-foot-right">
-                      <span className="tm-selected-count">已选 {checkedIds.size} / {reviews.length} 条</span>
-                      <Button
-                        type="button"
-                        disabled={busyAction === 'apply' || checkedIds.size === 0}
-                        onClick={handleApplySelected}
-                      >
-                        <Check size={15}/>
-                        {busyAction === 'apply' ? '正在写回…' : '一键写回选题卡片'}
-                      </Button>
-                    </div>
-                  )}
-                </div>
               </>
             )}
           </div>
+
+          {/* 固定常驻底部操作栏：打开弹窗无需滚动到底部即可一键写回卡片 */}
+          {showFooter && (
+            <div className="tm-dialog-foot">
+              <div className="tm-foot-left">
+                {confirmDeleteId === currentMeeting.id ? (
+                  <div className="tm-delete-confirm">
+                    <span>确认删除这场会议记录？（已写回选题卡片的结论不受影响）</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={busyAction === 'delete'}
+                      onClick={() => handleDeleteConfirmed(currentMeeting.id)}
+                    >
+                      确认删除
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setConfirmDeleteId('')}
+                    >
+                      取消
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="tm-delete-trigger"
+                    onClick={() => setConfirmDeleteId(currentMeeting.id)}
+                  >
+                    <Trash2 size={14}/>删除此记录
+                  </Button>
+                )}
+              </div>
+
+              {currentMeeting.status === 'analyzed' && !reanalyzeOpen && reviews.length > 0 && (
+                <div className="tm-foot-right">
+                  <span className="tm-selected-count">已选 {checkedIds.size} / {reviews.length} 条</span>
+                  <Button
+                    type="button"
+                    disabled={busyAction === 'apply' || checkedIds.size === 0}
+                    onClick={handleApplySelected}
+                  >
+                    <Check size={15}/>
+                    {busyAction === 'apply' ? '正在写回…' : '一键写回选题卡片'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
