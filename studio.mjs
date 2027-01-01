@@ -145,6 +145,10 @@ export function saveStudioStep(data, project, input, checkedLink, progress, auth
     const blockers = workflowBlockers(project, stages, input.key, progress)
     if (blockers.length) fail('请先确认「' + blockers.map(key => workflowSteps[key].label).join('、') + '」', 422)
     if (!hasContent) fail('请填写交付内容或链接后再确认')
+    if (input.key === 'publish' && project.status !== '已发布') {
+      project.status = '已发布'
+      project.updatedAt = now
+    }
     entry.status = 'done'
     entry.confirmedAt = now
     entry.upstreamAckAt = now

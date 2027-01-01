@@ -25,3 +25,36 @@
   .timeline-nodes .stage-chip { padding: 7px; }
   .timeline-nodes .stage-chip > svg { display: none; }
 }
+
+.timeline-head .timeline-shift-toggle[aria-pressed="true"] { color: var(--vf-info); background: var(--vf-info-soft); border-color: var(--vf-info-border); }
+.timeline-slot-hover {
+  position: absolute;
+  inset-block: 0;
+  width: var(--half-width);
+  z-index: 2;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--vf-info) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--vf-info-border);
+}
+/* 日期和操作提示放在排期条上方，靠近两边时限制在可见日期区。 */
+.timeline-slot-hint {
+  --hint-width: min(164px, calc(100cqi - var(--fixed) - 4px));
+  position: absolute;
+  top: 2px;
+  width: var(--hint-width);
+  left: clamp(calc(var(--view-start) + 2px), calc(50% - var(--hint-width) / 2), calc(var(--view-start) + 100cqi - var(--fixed) - var(--hint-width) - 2px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 5px;
+  background: var(--vf-info);
+  color: var(--card);
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 315px) {
+  .timeline-slot-hint { gap: 3px; font-size: 11px; }
+}

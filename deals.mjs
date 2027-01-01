@@ -136,7 +136,7 @@ export function saveDeal(input = {}, actor, members = []) {
   })
 }
 
-export function linkDealToProject(dealId, projectId, actor) {
+export function linkDealToProject(dealId, projectId, actor, completed = false) {
   const id = clean(dealId, 80)
   if (!id) fail('缺少商单编号')
   return runWrite(async data => {
@@ -145,7 +145,9 @@ export function linkDealToProject(dealId, projectId, actor) {
     const clashing = projectId && data.items.find(item => !item.deletedAt && item.id !== id && item.projectId === projectId)
     if (clashing) fail(`该项目已关联商单「${clashing.client}」，商单与项目为一对一绑定`, 409)
     existing.projectId = projectId
-    if (['待提案', '已发提案', '客户反馈中'].includes(existing.status)) {
+    if (completed && existing.status !== '已终止') {
+      existing.status = '已交付'
+    } else if (['待提案', '已发提案', '客户反馈中'].includes(existing.status)) {
       existing.status = '已定题'
     }
     existing.updatedAt = new Date().toISOString()

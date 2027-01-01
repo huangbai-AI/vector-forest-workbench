@@ -15,6 +15,7 @@ import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, Calend
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
+import CooperationSync from './CooperationSync.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
 import { CoverWorkspace } from './Creation.jsx'
@@ -748,7 +749,8 @@ function App() {
         if (page === 'studio') navigate('studio')
       }
       const material = action === 'workflow.step' && ['topic', 'brief', 'share'].includes(input?.key)
-      notify({
+      if (next.titleWarning) notify('项目已保存，飞书标题未同步。' + next.titleWarning, true)
+      else notify({
         'project.save': '项目已保存',
         'project.delete': '项目已删除',
         'stage.save': '阶段已保存',
@@ -770,7 +772,7 @@ function App() {
     const response = await fetch('/api/workbench', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, input }) })
     const result = await response.json()
     if (response.status === 401) await refresh()
-    if (!response.ok) throw new Error(result.error || '操作失败，请稍后重试')
+    if (!response.ok) throw Object.assign(new Error(result.error || '操作失败，请稍后重试'), { scheduleImpact: result.scheduleImpact })
     return result
   }
 
@@ -1194,7 +1196,8 @@ function App() {
           )}
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
-              <Timeline data={data} filters={filters} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
+              <Timeline data={data} filters={filters}
+                syncControl={projects => <CooperationSync projects={projects} request={request} refresh={refresh} editProject={editProject}/>} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}
         </> : <Card className="panel empty">{problem ? <><p>{problem}</p><Button variant="outline" onClick={() => refresh().catch(error => setProblem(error.message))}>重新读取</Button></> : '正在读取项目…'}</Card>}

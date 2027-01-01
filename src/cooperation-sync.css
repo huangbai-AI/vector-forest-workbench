@@ -1,0 +1,16 @@
+.vf-modal.cooperation-sync { width: min(600px, calc(100vw - 24px)); grid-template-rows: auto auto minmax(0,1fr) auto; }
+.cooperation-results { min-width: 0; overflow-y: auto; overscroll-behavior: contain; max-height: 62dvh; }
+.cooperation-results section { display: grid; gap: 6px; padding: 12px 4px; border-top: 1px solid var(--border); }
+.cooperation-results header, .cooperation-results label { display: flex; align-items: center; gap: 8px; }
+.cooperation-results header { justify-content: space-between; }
+.cooperation-results header span, .cooperation-results small, .cooperation-sync .vf-modal-actions span { color: var(--muted-foreground); font-size: 12px; }
+.cooperation-results header span, .cooperation-results label small { flex: none; margin-left: auto; }
+.cooperation-results label { min-height: 30px; cursor: pointer; }
+.cooperation-results input { flex: none; width: 16px; height: 16px; accent-color: var(--primary); }
+.cooperation-results a, .cooperation-results [data-slot="button"] { color: var(--vf-info); justify-self: start; padding-inline: 0; }
+.cooperation-results p { color: var(--vf-danger); font-size: 13px; margin: 0; }
+.cooperation-sync .vf-modal-actions span { align-self: center; margin-right: auto; }
+@media (max-width: 640px) {
+  .cooperation-results label { min-height: 44px; }
+  .cooperation-sync .vf-modal-actions span:not(:empty) { flex-basis: 100%; }
+}

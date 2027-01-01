@@ -8,7 +8,7 @@ import { ArrowUpRight, Check, ChevronDown, Trash2, X } from 'lucide-react'
 import { VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, materialKind, readMaterial } from './project-material.js'
 import { linkedStepKey, milestoneKinds, stageReviewLocks, timelineKinds, timelineLabel, workflowStageStatus } from './studio-model.js'
-import { assignableMembers, categories, defaultStageKinds, monthLabel, platforms, projectCategories, projectOwnerIds, projectStates, release, stageStates, reviewKinds, halfLabel, stagePoint, milestoneStatus } from './model.js'
+import { assignableMembers, categories, isProjectClosed, isProjectFinished, defaultStageKinds, monthLabel, platforms, projectCategories, projectOwnerIds, projectStates, release, stageStates, reviewKinds, halfLabel, stagePoint, milestoneStatus } from './model.js'
 
 export const options = values => values.map(value => <option key={value} value={value}>{value}</option>)
 
@@ -438,7 +438,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
             {selected ? <>
               {dateField('end', isRelease ? '计划发布日期' : '计划完成日期', { required: true, min: (isRelease ? effectiveStart : form.start) || undefined })}
               <div className="milestone-summary">
-                {!['已完成', '已取消'].includes(project.status) && <span>阶段状态 · {selected.status}</span>}
+                {!isProjectClosed(project) && <span>阶段状态 · {selected.status}</span>}
                 {selected.slot !== null && <small>原排期 {halfLabel(selected.slot, true)}</small>}
               </div>
             </> : <>
@@ -463,7 +463,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
               {!isRelease && !kindLocked && customKindMode && (
                 <label>自定义类型<input required value={form.kind || ''} placeholder="输入阶段类型名称" onChange={event => set('kind', event.target.value)}/></label>
               )}
-              <label>{project.status === '已完成' ? '完结前的阶段状态' : '阶段状态'}{managedStatus ? <input value={currentStatus?.startsWith('项目') ? videoStage.status : currentStatus || form.status} readOnly title="由项目协作或视频审核更新"/> : select('status', options(stageStates))}</label>
+              <label>{isProjectFinished(project) ? '完结前的阶段状态' : '阶段状态'}{managedStatus ? <input value={currentStatus?.startsWith('项目') ? videoStage.status : currentStatus || form.status} readOnly title="由项目协作或视频审核更新"/> : select('status', options(stageStates))}</label>
               <label>执行人{select('ownerId', <OwnerOptions members={data.members} currentId={form.ownerId} empty="沿用项目负责人"/>)}</label>
               <label>审核人{select('reviewerId', <OwnerOptions members={data.members} currentId={form.reviewerId} empty="沿用项目审核人"/>)}</label>
               {isRelease ? dateField('end', '发布日期', { min: effectiveStart || undefined }) : <>

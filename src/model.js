@@ -1,4 +1,6 @@
-import { roughKind, fineKinds, linkedStepKey, linkedStage, latestStageVideo, workflowStageStatus, workflowStatus } from './studio-model.js'
+import { isProjectClosed, roughKind, fineKinds, linkedStepKey, linkedStage, latestStageVideo, workflowStageStatus, workflowStatus } from './studio-model.js'
+
+export { isProjectClosed, isProjectFinished } from './studio-model.js'
 
 export const categories = ['AIGC 类', '设计类', 'Coding 类', '办公类', '其他']
 
@@ -24,7 +26,7 @@ export function assignableMembers(members = [], keepIds = []) {
   return (members || []).filter(member => member && (!member.disabled || keep.has(member.id)))
 }
 
-export const projectStates = ['未排期', '暂定', '已排期', '进行中', '已完成', '已取消']
+export const projectStates = ['未排期', '暂定', '已排期', '进行中', '已完成', '已发布', '已取消']
 export const stageStates = ['未开始', '进行中', '已完成', '已停滞', '已跳过']
 export const dealStates = ['待提案', '已发提案', '客户反馈中', '已定题', '已交付', '已终止']
 export const topicDecisions = ['候选', '已定题', '暂缓', '放弃']
@@ -69,7 +71,7 @@ export function isProjectOverdue(project, today = todayDate()) {
   return Boolean(
     project &&
     project.end &&
-    !['已完成', '已取消'].includes(project.status) &&
+    !isProjectClosed(project) &&
     project.end < today
   )
 }
@@ -86,13 +88,13 @@ export function milestoneStatus(project, stages, stage) {
     state = { review: '待审核', changes: '待修改' }[progress] || workflowStageStatus[progress] || state
   }
   if (state === '已跳过' || state === '已完成') return state
-  if (project.status === '已完成' || project.status === '已取消') return '项目' + project.status
+  if (isProjectClosed(project)) return '项目' + project.status
   return state
 }
 
 export function isStageOverdue(stage, project, today = todayDate()) {
   if (!stage || ['已完成', '已跳过'].includes(stage.status)) return false
-  if (project && ['已完成', '已取消'].includes(project.status)) return false
+  if (isProjectClosed(project)) return false
   const due = stageEnd(stage, project)
   return Boolean(due && due < today)
 }
@@ -102,7 +104,7 @@ export function isCarryoverProject(project, month) {
     month &&
     project?.month &&
     project.month < month &&
-    !['已完成', '已取消'].includes(project.status)
+    !isProjectClosed(project)
   )
 }
 
@@ -132,10 +134,9 @@ export function filterCollabProjects(projects = [], { month = '', includeCarryov
 
 // 甘特图按连续日期浏览，不使用总览的月份范围。已结束项目放在后面，最近结束的在前。
 export function timelineProjects(projects, filters) {
-  const closed = project => ['已完成', '已取消'].includes(project.status)
   return filterCollabProjects(projects, { filters }).sort((a, b) => {
-    if (closed(a) !== closed(b)) return closed(a) ? 1 : -1
-    return closed(a) ? (b.end || '').localeCompare(a.end || '') : 0
+    if (isProjectClosed(a) !== isProjectClosed(b)) return isProjectClosed(a) ? 1 : -1
+    return isProjectClosed(a) ? (b.end || '').localeCompare(a.end || '') : 0
   })
 }
 
@@ -351,7 +352,7 @@ export function analyzeScheduleImpact(
   const ownerConflicts = []
   const seenConflictKeys = new Set()
   for (const otherProject of (data?.projects || [])) {
-    if ((projectId && otherProject.id === projectId) || ['已完成', '已取消'].includes(otherProject.status)) continue
+    if ((projectId && otherProject.id === projectId) || isProjectClosed(otherProject)) continue
     const otherStages = (data?.stages || []).filter(s => s.projectId === otherProject.id && !['已完成', '已跳过'].includes(s.status))
     const otherProjectOwners = projectOwnerIds(otherProject)
     for (const st of otherStages) {
@@ -437,7 +438,7 @@ export function analyzeStageImpact(data, project, stageId, stageInput) {
   const seen = new Set()
   if (assignedOwners.length) {
     for (const otherProject of (data?.projects || [])) {
-      if (['已完成', '已取消'].includes(otherProject.status)) continue
+      if (isProjectClosed(otherProject)) continue
       const otherProjectOwners = projectOwnerIds(otherProject)
       const stages = (data?.stages || []).filter(s =>
         s.projectId === otherProject.id &&
