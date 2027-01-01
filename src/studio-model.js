@@ -52,25 +52,35 @@ export function canSkipStep(key) {
   return Boolean(workflowSteps[key] && key !== 'publish' && !extras[key])
 }
 
+// 排期沿用旧项目的阶段名，新增节点按协作页的顺序和名称选择。
+const stageTypes = {
+  topic: ['选题'], demo: ['跑 Demo'], outline: ['大纲审核'], script: ['脚本审核'],
+  materials: ['素材与录制'], aroll: [roughKind], fine: fineKinds, cover: ['封面与文案'],
+  publish: ['发布／发稿'], comments: ['互动维护'], retrospective: ['数据复盘'],
+}
+export const milestoneKinds = Object.values(stageTypes).flat()
+
 export function stageTypesFor(key) {
-  if (key === 'aroll') return [roughKind]
-  if (key === 'fine') return fineKinds
-  return { collect: ['选题'], topic: ['选题'], outline: ['大纲审核'], script: ['脚本审核'], publish: ['发布／发稿'] }[key] || []
+  return Object.hasOwn(stageTypes, key) ? stageTypes[key] : key === 'collect' ? stageTypes.topic : []
 }
 
 export function linkedStage(stages, key) {
-  const kind = ['topic', 'outline', 'script', 'publish'].includes(key) ? stageTypesFor(key)[0] : undefined
-  if (!kind) return undefined
+  const kind = !workflowSteps[key]?.video && stageTypesFor(key)[0]
+  if (!kind || key === 'collect') return undefined
   const matches = stages.filter(stage => stage.kind === kind)
-  // Prefer a stage with scheduled dates if legacy duplicate stages exist.
   return matches.find(stage => stage.end || stage.start) || matches[0]
 }
 
 export function linkedStepKey(kind) {
-  if (kind === roughKind) return 'aroll'
-  if (fineKinds.includes(kind)) return 'fine'
-  return ['topic', 'outline', 'script', 'publish'].find(key => stageTypesFor(key)[0] === kind)
+  return Object.keys(stageTypes).find(key => stageTypes[key].includes(kind))
 }
+
+export function milestoneName(kind) {
+  const key = linkedStepKey(kind)
+  return key && key !== 'fine' ? workflowSteps[key].label : kind
+}
+
+export const workflowStageStatus = { done: '已完成', draft: '进行中', todo: '未开始', paused: '已停滞', skipped: '已跳过' }
 
 const isArchivedApproval = video => video.reason === 'auto_cleanup_3d' && video.review?.status === 'approved'
 
@@ -152,7 +162,7 @@ export function syncedOwner(project, stages, members, key, progress) {
   const active = workflowSteps[key].video && latestStageVideo(stages, key)
   const stage = active?.stage || (workflowSteps[key].video
     ? stages.find(item => stageTypesFor(key).includes(item.kind) && item.ownerId)
-    : linkedStage(stages, key === 'retrospective' ? 'publish' : key))
+    : linkedStage(stages, key) || (key === 'retrospective' && linkedStage(stages, 'publish')))
   const assigned = member(active?.video.review?.rework?.ownerId) || member(stage?.ownerId) || member(project.workflow?.steps?.[key]?.ownerId)
   if (assigned) return assigned
   const names = list => [...new Set(list?.map(item => item.owner).filter(Boolean))].join('、')

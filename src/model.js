@@ -1,4 +1,4 @@
-import { roughKind, fineKinds } from './studio-model.js'
+import { roughKind, fineKinds, linkedStepKey, linkedStage, latestStageVideo, workflowStageStatus, workflowStatus } from './studio-model.js'
 
 export const categories = ['AIGC 类', '设计类', 'Coding 类', '办公类', '其他']
 
@@ -72,6 +72,22 @@ export function isProjectOverdue(project, today = todayDate()) {
     !['已完成', '已取消'].includes(project.status) &&
     project.end < today
   )
+}
+
+// 项目完结只收起排期待办，不能据此确认工作稿或通过审片。
+export function milestoneStatus(project, stages, stage) {
+  const key = linkedStepKey(stage.kind)
+  let state = stage.status
+  if (key && linkedStage(stages, key) === stage) {
+    state = workflowStageStatus[workflowStatus(project, stages, key)] || state
+  } else if (key && latestStageVideo(stages, key)?.stage === stage) {
+    // 初稿和修改共用一个协作步骤，只有最新版本所属的排期点跟随当前审核。
+    const progress = workflowStatus(project, stages, key)
+    state = { review: '待审核', changes: '待修改' }[progress] || workflowStageStatus[progress] || state
+  }
+  if (state === '已跳过' || state === '已完成') return state
+  if (project.status === '已完成' || project.status === '已取消') return '项目' + project.status
+  return state
 }
 
 export function isStageOverdue(stage, project, today = todayDate()) {

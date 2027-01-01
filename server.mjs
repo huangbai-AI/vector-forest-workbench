@@ -39,7 +39,7 @@ import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
 import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, projectOwnerIds, projectStates, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
-import { linkedStepKey, stageReviewLocks } from './src/studio-model.js'
+import { linkedStepKey, milestoneKinds, stageReviewLocks, workflowStageStatus } from './src/studio-model.js'
 import {
   applyBatchTopicEnrichments, cleanupTopicMedia, healTopicCoversAndPreviews, importFavorites, importWeeklyHot, addTopic,
   addTopicComment, enrichTopic, findTopicById, getTopicMediaUrlPayload, getTopicsAgentIndex,
@@ -392,15 +392,27 @@ function changeData(data, { action, id, input, revision }, actor, source) {
     const project = data.projects.find(record => record.id === projectId)
     if (!project) fail('请先选择一个项目')
     const kind = existing?.kind === release ? release : string(input.kind, 45)
-    // A5: When adding a default stage without id, update an existing unscheduled stage of the same kind instead of duplicating.
-    if (!existing && kind !== release && kinds.includes(kind) && !input.allowDuplicateKind) {
-      const unscheduled = data.stages.find(st => st.projectId === projectId && st.kind === kind && !st.start && !st.end)
-      if (unscheduled) existing = unscheduled
+    if (kind === release && input.baseProjectUpdatedAt !== undefined && input.baseProjectUpdatedAt !== (project.updatedAt || '')) {
+      fail('项目排期刚刚有更新，请重新打开发布节点核对时间', 409)
+    }
+    if (!existing && milestoneKinds.includes(kind) && !input.allowDuplicateKind) {
+      const matches = data.stages.filter(st => st.projectId === projectId && st.kind === kind)
+      if (input.milestone && matches.length) fail('这个阶段已存在，请重新打开节点选择日期', 409)
+      if (kind !== release) existing = matches.find(st => !st.start && !st.end)
     }
     const { kindLocked, statusLocked } = stageReviewLocks(existing)
     if (kindLocked && kind !== existing.kind) fail('已有审片视频或保留审核结果的节点不能更换类型')
     const name = string(input.name || kind)
     if (!kind || !name || !stageStates.includes(input.status)) fail('请填写阶段名称和状态')
+    const stepKey = linkedStepKey(kind)
+    const managed = project.workflow?.steps?.[stepKey]
+    const managedStatus = managed && !['aroll', 'fine'].includes(stepKey) && workflowStageStatus[managed.status]
+    let status = input.status
+    if (existing && (statusLocked || input.milestone || (managedStatus && !['topic', 'publish'].includes(stepKey)))) {
+      status = existing.status
+    } else if (!existing && managedStatus) {
+      status = managedStatus
+    }
     const dates = dateFields(input)
     if (kind === release && data.stages.some(stage => stage.projectId === projectId && stage.kind === release && stage.id !== existing?.id)) fail('此项目已有发布节点')
     const checkedOwnerId = ownerId(data, input.ownerId, existing?.ownerId ? [existing.ownerId] : [])
@@ -432,7 +444,7 @@ function changeData(data, { action, id, input, revision }, actor, source) {
         projectId,
         kind,
         name,
-        status: input.status,
+        status,
         ownerId: checkedOwnerId,
         ...dates,
       })
@@ -444,17 +456,14 @@ function changeData(data, { action, id, input, revision }, actor, source) {
         })
       }
     }
-    const stepKey = linkedStepKey(kind)
-    const managed = project.workflow?.steps?.[stepKey]
-    const statusManaged = (managed && !['topic', 'publish', 'aroll', 'fine'].includes(stepKey)) || statusLocked
     const stage = {
-      projectId, kind, name, ...dates, status: statusManaged && existing ? existing.status : input.status,
+      projectId, kind, name, ...dates, status,
       ownerId: checkedOwnerId,
       ...(checkedReviewerId !== undefined ? { reviewerId: checkedReviewerId } : {}),
       link: checkedLink(input.link), reviewUrl: checkedLink(input.reviewUrl),
       updatedAt: now,
     }
-    if (managed && !['aroll', 'fine'].includes(stepKey)) managed.ownerId = stage.ownerId
+    if (managed && !input.milestone && !['aroll', 'fine'].includes(stepKey)) managed.ownerId = stage.ownerId
     if (existing) Object.assign(existing, stage)
     else data.stages.push({ id: randomUUID(), ...stage })
   } else fail('找不到该操作', 404)

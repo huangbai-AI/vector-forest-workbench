@@ -2,7 +2,7 @@ import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronRight, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
-import { assignableMembers, dateRange, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
+import { assignableMembers, dateRange, halfLabel, stagePoint, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
 import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, nextHandoverActions, releaseDeliverables, syncedOwner, stageTypesFor, upstreamUpdates, workflowBlockers, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { VideoUpload } from './VideoReview.jsx'
@@ -409,8 +409,12 @@ export default function ProjectStudio({ project, projects, stages, members, step
     <div className="studio-detail" key={project.id} ref={detail}>
       <div className="studio-steps" aria-label={group.label + '节点'}>{group.items.map(item => {
         const hasStale = upstreamUpdates(project, item.key).length > 0
+        const deadlines = projectStages.filter(stage => stageTypesFor(item.key).includes(stage.kind) && stage.status !== '已跳过')
+          .map(stage => ({ stage, slot: stagePoint(stage, project) })).filter(item => item.slot !== null)
         return <button type="button" key={item.key} aria-pressed={item.key === step.key} onClick={() => onStep(item.key)}>
-          <span>{item.label}{hasStale && <em className="studio-stale-dot" title="上游内容有更新，待核对">待核对</em>}</span>
+          <span>{item.label}{hasStale && <em className="studio-stale-dot" title="上游内容有更新，待核对">待核对</em>}
+            {deadlines.map(({ stage, slot }) => <small key={stage.id} className="studio-step-deadline">{deadlines.length > 1 ? stage.name || stage.kind : '计划'} {halfLabel(slot, true)}</small>)}
+          </span>
           <Status value={status(item.key)} step={item.key}/><ChevronRight size={14}/>
         </button>
       })}</div>
