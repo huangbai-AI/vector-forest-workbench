@@ -25,7 +25,7 @@ export const WORKBENCH_MODULES = [
   { id: 'expenses', label: '报销', section: '行政', description: '提交有发票或无发票报销。' },
   { id: 'attendance', label: '请假加班', section: '行政', description: '填报加班工时与休假申请。' },
   { id: 'feedback', label: '问题反馈', section: '反馈', description: '提交工作台问题、体验优化与功能建议，随时跟进处理进度。' },
-  { id: 'monitor', label: '运维监控', section: '运维', description: '设备与云服务、平台账号、任务配置、队列运行记录与身份配置。' },
+  { id: 'monitor', label: '运维监控', section: '运维', description: '设备与云服务、监控平台、任务配置、队列运行记录与身份配置。' },
 ]
 
 export const MODULE_BY_ID = new Map(WORKBENCH_MODULES.map(item => [item.id, item]))

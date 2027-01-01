@@ -1533,7 +1533,9 @@ export function AiCurationMonitorModule({ config, activeDealsSummary = null, ref
       setSubmitted(true)
       setSection(problem.section)
       requestAnimationFrame(() => {
-        const input = document.querySelector('.sc-dialog[data-kind="strategy"] [name="' + problem.field + '"]')
+        const panel = document.querySelector('.sc-dialog[data-kind="strategy"] .sc-panel')
+        if (problem.section === section) panel?.scrollTo(0, 0)
+        const input = panel?.querySelector('[name="' + problem.field + '"]')
         input?.focus({ preventScroll: true })
         input?.scrollIntoView({ block: 'nearest' })
       })
@@ -1588,7 +1590,7 @@ export function AiCurationMonitorModule({ config, activeDealsSummary = null, ref
         open={open} onOpenChange={setOpen} kind="strategy" title="规则设置"
         description={`每轮 ${draft.keepPerRun} 条 · 高热 ${draft.hotSlots} 条 · 黑马 ${draft.darkHorseSlots} 条`}
         switchChecked={draft.enabled} switchLabel="启用 AI 精筛"
-        onSwitchChange={enabled => setDraft(cur => ({ ...cur, enabled }))}
+        onSwitchChange={enabled => { setError(''); setDraft(cur => ({ ...cur, enabled })) }}
         sections={strategySections} section={section} onSectionChange={setSection}
         onSubmit={handleSave} error={error} saving={saving} dirty={isDirty}
       >

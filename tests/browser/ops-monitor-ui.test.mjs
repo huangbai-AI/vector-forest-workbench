@@ -486,6 +486,17 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       }
       await openSettings('.ops-curation-module-head', '规则设置', 'strategy')
       checkRanking()
+      // 验证 92ecbb9 交互：无效数字跨栏保留，点击保存自动跳回对应栏目并聚焦错误输入框
+      setInputVal(find('.sc-panel input[name="keepPerRun"]'), '99')
+      await frame()
+      await showSection('deals', '商单联动')
+      buttonByText('.sc-bottom', '保存').click()
+      await until(() => find('.sc-panel[data-section="ranking"] input[name="keepPerRun"][aria-invalid="true"]'), '保存无效数字跳回并标红 keepPerRun')
+      await frame()
+      const invalidKeepInput = find('.sc-panel input[name="keepPerRun"]')
+      if (invalidKeepInput?.value !== '99' || document.activeElement !== invalidKeepInput) {
+        issues.push('无效数字未保留原文或未自动聚焦错误字段: val=' + invalidKeepInput?.value + ' active=' + document.activeElement?.name)
+      }
       setInputVal(find('.sc-panel input[name="otherInspirationMaxPercent"]'), '30')
       await frame()
       setInputVal(find('.sc-panel input[name="keepPerRun"]'), '15')
