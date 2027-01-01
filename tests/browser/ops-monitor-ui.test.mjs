@@ -158,6 +158,16 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       return dialog
     }
     const showSection = async (id, label) => {
+      const dlg = find('.sc-dialog')
+      if (dlg?.dataset.kind === 'rule') {
+        const sec = dlg.querySelector('.cr-section[data-rule-section="' + id + '"]')
+        const toggle = sec?.querySelector('.cr-section-toggle')
+        if (!toggle) throw new Error('找不到单栏任务模块 ' + label)
+        if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click()
+        await until(() => sec.querySelector('[data-section-body="' + id + '"]'), label)
+        await frame()
+        return
+      }
       if (window.innerWidth <= 720) {
         const select = find('.sc-dialog select[aria-label="设置栏目"]')
         if (!select?.offsetWidth || !Array.from(select.options).some(o => o.value === id && o.textContent.trim() === label)) {
@@ -405,12 +415,19 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       }
       const ruleCount = document.querySelectorAll('.ops-parallel-rule-row').length
       const ruleDialog = await openSettings('.ops-parallel-rule-row', '编辑任务', 'rule')
-      const modePicker = ruleDialog.querySelector('.sc-panel[data-section="basic"] select')
+      if (ruleDialog.querySelector('nav[aria-label="设置栏目"]') || ruleDialog.querySelector('select[aria-label="设置栏目"]') || ruleDialog.querySelector('.sc-next')) {
+        issues.push('任务弹窗应为单栏无左侧边栏与跳页项')
+      }
+      const modePicker = ruleDialog.querySelector('[data-section-body="basic"] select')
       const modes = Array.from(modePicker.options, option => option.value)
       if (!['search', 'feed', 'favorites', 'trending', 'target', 'summary'].every(mode => modes.includes(mode))) {
         issues.push('任务类型不全 ' + modes.join(','))
       }
       await showSection('conditions', '平台与条件')
+      // 展开「平台与条件」后，「基本设置」仍可同时保持展开，且再点可收起
+      if (!ruleDialog.querySelector('[data-section-body="basic"]')) {
+        issues.push('展开平台与条件时不应强制关闭基本设置')
+      }
       const keywords = find('.sc-panel textarea[name="keywords"]')
       setInputVal(keywords, keywords.value + '，电影感提示词')
       await frame()
@@ -422,6 +439,26 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       if (!ruleDialog.querySelector('.sc-top').innerText.includes('2,500')) {
         issues.push('任务顶部摘要未反映修改后的点赞门槛')
       }
+      // 回归校验：收起「平台与条件」时若高级选项有非法值，点击保存必须自动展开模块与高级选项并聚焦错误字段
+      const advBtnBeforeSave = find('.cr-advanced > button')
+      advBtnBeforeSave.click()
+      await frame()
+      const maxRunInput = find('input[name="maxItemsPerRun"]')
+      const savedMaxRun = maxRunInput.value
+      setInputVal(maxRunInput, '999')
+      await frame()
+      advBtnBeforeSave.click()
+      await frame()
+      ruleDialog.querySelector('.cr-section[data-rule-section="conditions"] .cr-section-toggle').click()
+      await until(() => !ruleDialog.querySelector('[data-section-body="conditions"]'), '收起平台与条件')
+      buttonByText('.sc-bottom', '保存').click()
+      await until(() => ruleDialog.querySelector('[data-section-body="conditions"] input[name="maxItemsPerRun"]'), '报错自动展开平台与条件及高级选项')
+      await frame()
+      if (document.activeElement !== find('input[name="maxItemsPerRun"]')) {
+        issues.push('任务保存报错未自动聚焦错误字段 maxItemsPerRun')
+      }
+      setInputVal(find('input[name="maxItemsPerRun"]'), savedMaxRun)
+      await frame()
       await showSection('schedule', '运行时间')
       const twiceBtn = buttonByText('.sc-panel', '每周多次')
       twiceBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
@@ -1244,6 +1281,9 @@ test('WebKit 全栈验证：每周高赞卡片筛选展示 + 侧边栏 #ef4444 �
       }
     }
     const ruleDlg = await openSettings('.ops-parallel-rule-row', '编辑任务', 'rule')
+    if (ruleDlg.querySelector('nav[aria-label="设置栏目"]') || ruleDlg.querySelector('select[aria-label="设置栏目"]')) {
+      issues.push('任务弹窗在宽度 ' + window.innerWidth + ' 仍渲染了侧边栏或下拉栏目')
+    }
     checkDialogBounds(ruleDlg)
     await showSection('conditions', '平台与条件')
     checkDialogBounds(ruleDlg)
