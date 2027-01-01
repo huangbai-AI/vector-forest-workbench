@@ -1046,7 +1046,7 @@ export default function WeeklyHotConfigPanel({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [ruleDraft, setRuleDraft] = useState(() => rulesList[0] || createFreshRuleDraft('search'))
   const [baseline, setBaseline] = useState(ruleDraft)
-  const [section, setSection] = useState('basic')
+  const [openSections, setOpenSections] = useState({ basic: true, conditions: false, schedule: false })
   const modeDrafts = useRef({})
   const fields = useRef(null)
   const [targetPlatformChoice, setTargetPlatformChoice] = useState('auto')
@@ -1062,6 +1062,7 @@ export default function WeeklyHotConfigPanel({
   const isDirty = JSON.stringify(ruleDraft) !== JSON.stringify(baseline) || (mode === 'target' && Boolean(targetInput.trim()))
   const showGeneralKeywords = mode === 'search' && (platforms.some(key => key !== 'x') || !platforms.length)
   const showXKeywords = mode === 'search' && platforms.includes('x')
+  const basicBrief = RULE_MODE_OPTIONS.find(item => item.value === mode)?.label || '关键词检索'
   const scheduleBrief = ruleDraft.frequency === 'twice_weekly' && !ruleDraft.weekdays.length
     ? '待选星期 ' + (ruleDraft.runTime || '待选时间')
     : formatRuleScheduleText({ ...ruleDraft, runTime: ruleDraft.runTime || '待选时间' })
@@ -1093,7 +1094,7 @@ export default function WeeklyHotConfigPanel({
     if (togglingRuleId) return
     const draft = editingDraft(rule)
     modeDrafts.current = {}
-    setSection('basic')
+    setOpenSections({ basic: true, conditions: false, schedule: false })
     setEditingIsNew(isNew)
     setRuleDraft(draft)
     setBaseline(draft)
@@ -1137,8 +1138,12 @@ export default function WeeklyHotConfigPanel({
     })
   }
 
+  function toggleSection(id) {
+    setOpenSections(cur => ({ ...cur, [id]: !cur[id] }))
+  }
+
   function invalid(message, field, targetSection = 'conditions', advanced = false) {
-    setSection(targetSection)
+    setOpenSections(cur => ({ ...cur, [targetSection]: true }))
     if (advanced) setAdvancedOpen(true)
     setError(message)
     requestAnimationFrame(() => {
@@ -1432,55 +1437,92 @@ export default function WeeklyHotConfigPanel({
         canSave={editingIsNew || isDirty}
         error={error}
         onDelete={!editingIsNew && rulesList.length > 1 ? handleDeleteCurrentRule : undefined}
-        sections={RULE_SECTIONS}
-        section={section}
-        onSectionChange={setSection}
       >
-        <div className="cr-form" ref={fields}>
-          {section === 'basic' && <>
-            <Field label="任务类型" hint={RULE_MODE_OPTIONS.find(item => item.value === mode)?.hint}>
-              <Select value={mode} onChange={e => switchRuleMode(e.target.value)}>
-                {RULE_MODE_OPTIONS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
-              </Select>
-            </Field>
-            <Field label="任务名称">
-              <Input name="taskName" value={ruleDraft.name} placeholder="输入任务名称" maxLength={60}
-                onChange={e => update({ name: e.target.value })}/>
-            </Field>
-          </>}
-          {section === 'conditions' && <>
-            {RULE_PLATFORMS[mode] && <PlatformRows rule={ruleDraft} update={update}/>}
-            {showGeneralKeywords && <KeywordField value={ruleDraft.keywords} onChange={keywords => update({ keywords })}/>}
-            {showXKeywords && <KeywordField x value={overseas.xSearchKeywords}
-              onChange={xSearchKeywords => update({ overseas: { ...overseas, xSearchKeywords } })}/>}
-            {mode === 'feed' && <>
-              <FeedSteps rule={ruleDraft} update={update}/>
-              <Checkbox label="在原平台收藏达标内容（YouTube 加入稍后观看）" checked={overseas.autoBookmark}
-                onCheckedChange={autoBookmark => update({ overseas: { ...overseas, autoBookmark } })}/>
-              {platforms.includes('youtube') && <small>读取 YouTube 首页推荐前，请先在抓取机登录对应账号。</small>}
-            </>}
-            {mode === 'favorites' && <>
-              <Checkbox label="只同步符合选题方向的视频" checked={!overseas.skipThemeFilter}
-                onCheckedChange={checked => update({ overseas: { ...overseas, skipThemeFilter: !checked } })}/>
-              <small>请先在抓取机登录 YouTube，已收录的视频会自动去重。</small>
-            </>}
-            {mode === 'target' && <RuleTargets targets={ruleDraft.targets}
-              choice={targetPlatformChoice} setChoice={choice => { setError(''); setTargetPlatformChoice(choice) }}
-              text={targetInput} setText={text => { setError(''); setTargetInput(text) }}
-              onAdd={addTargets} onRemove={id => update({ targets: ruleDraft.targets.filter(t => t.id !== id) })}/>}
-            {mode === 'summary'
-              ? <RuleSummaryFields summary={summaryConfig} onChange={summaryConfig => update({ summaryConfig })}/>
-              : <RuleAdvanced rule={ruleDraft} update={update} open={advancedOpen} setOpen={setAdvancedOpen}/>}
-          </>}
-          {section === 'schedule' && <RuleSchedule rule={ruleDraft} update={update}
-            legacyFrequency={baseline?.frequency === 'every_3_days'}/>}
+        <div className="cr-form cr-sections" ref={fields}>
+          <section className="cr-section" data-rule-section="basic">
+            <button
+              type="button"
+              className="cr-section-toggle"
+              aria-expanded={Boolean(openSections.basic)}
+              onClick={() => toggleSection('basic')}
+            >
+              <span className="cr-section-title">{RULE_SECTIONS[0].label}</span>
+              <span className="cr-section-summary">{basicBrief}</span>
+              <ChevronRight size={16} className="cr-section-arrow" aria-hidden="true"/>
+            </button>
+            {openSections.basic && (
+              <div className="cr-section-body" data-section-body="basic">
+                <Field label="任务类型" hint={RULE_MODE_OPTIONS.find(item => item.value === mode)?.hint}>
+                  <Select value={mode} onChange={e => switchRuleMode(e.target.value)}>
+                    {RULE_MODE_OPTIONS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                  </Select>
+                </Field>
+                <Field label="任务名称">
+                  <Input name="taskName" value={ruleDraft.name} placeholder="输入任务名称" maxLength={60}
+                    onChange={e => update({ name: e.target.value })}/>
+                </Field>
+              </div>
+            )}
+          </section>
+
+          <section className="cr-section" data-rule-section="conditions">
+            <button
+              type="button"
+              className="cr-section-toggle"
+              aria-expanded={Boolean(openSections.conditions)}
+              onClick={() => toggleSection('conditions')}
+            >
+              <span className="cr-section-title">{RULE_SECTIONS[1].label}</span>
+              <span className="cr-section-summary">{conditionsBrief}</span>
+              <ChevronRight size={16} className="cr-section-arrow" aria-hidden="true"/>
+            </button>
+            {openSections.conditions && (
+              <div className="cr-section-body" data-section-body="conditions">
+                {RULE_PLATFORMS[mode] && <PlatformRows rule={ruleDraft} update={update}/>}
+                {showGeneralKeywords && <KeywordField value={ruleDraft.keywords} onChange={keywords => update({ keywords })}/>}
+                {showXKeywords && <KeywordField x value={overseas.xSearchKeywords}
+                  onChange={xSearchKeywords => update({ overseas: { ...overseas, xSearchKeywords } })}/>}
+                {mode === 'feed' && <>
+                  <FeedSteps rule={ruleDraft} update={update}/>
+                  <Checkbox label="在原平台收藏达标内容（YouTube 加入稍后观看）" checked={overseas.autoBookmark}
+                    onCheckedChange={autoBookmark => update({ overseas: { ...overseas, autoBookmark } })}/>
+                  {platforms.includes('youtube') && <small>读取 YouTube 首页推荐前，请先在抓取机登录对应账号。</small>}
+                </>}
+                {mode === 'favorites' && <>
+                  <Checkbox label="只同步符合选题方向的视频" checked={!overseas.skipThemeFilter}
+                    onCheckedChange={checked => update({ overseas: { ...overseas, skipThemeFilter: !checked } })}/>
+                  <small>请先在抓取机登录 YouTube，已收录的视频会自动去重。</small>
+                </>}
+                {mode === 'target' && <RuleTargets targets={ruleDraft.targets}
+                  choice={targetPlatformChoice} setChoice={choice => { setError(''); setTargetPlatformChoice(choice) }}
+                  text={targetInput} setText={text => { setError(''); setTargetInput(text) }}
+                  onAdd={addTargets} onRemove={id => update({ targets: ruleDraft.targets.filter(t => t.id !== id) })}/>}
+                {mode === 'summary'
+                  ? <RuleSummaryFields summary={summaryConfig} onChange={summaryConfig => update({ summaryConfig })}/>
+                  : <RuleAdvanced rule={ruleDraft} update={update} open={advancedOpen} setOpen={setAdvancedOpen}/>}
+              </div>
+            )}
+          </section>
+
+          <section className="cr-section" data-rule-section="schedule">
+            <button
+              type="button"
+              className="cr-section-toggle"
+              aria-expanded={Boolean(openSections.schedule)}
+              onClick={() => toggleSection('schedule')}
+            >
+              <span className="cr-section-title">{RULE_SECTIONS[2].label}</span>
+              <span className="cr-section-summary">{scheduleBrief}</span>
+              <ChevronRight size={16} className="cr-section-arrow" aria-hidden="true"/>
+            </button>
+            {openSections.schedule && (
+              <div className="cr-section-body" data-section-body="schedule">
+                <RuleSchedule rule={ruleDraft} update={update}
+                  legacyFrequency={baseline?.frequency === 'every_3_days'}/>
+              </div>
+            )}
+          </section>
         </div>
-        {section === 'basic' && <div className="sc-next">
-          {RULE_SECTIONS.slice(1).map(({ id, label }) => <button key={id} type="button" onClick={() => setSection(id)}>
-            <span>{label}</span><span>{id === 'conditions' ? conditionsBrief : scheduleBrief}</span>
-            <ChevronRight size={16} aria-hidden="true"/>
-          </button>)}
-        </div>}
       </ConfigDialogFrame>
     </>
   )
@@ -1533,7 +1575,9 @@ export function AiCurationMonitorModule({ config, activeDealsSummary = null, ref
       setSubmitted(true)
       setSection(problem.section)
       requestAnimationFrame(() => {
-        const input = document.querySelector('.sc-dialog[data-kind="strategy"] [name="' + problem.field + '"]')
+        const panel = document.querySelector('.sc-dialog[data-kind="strategy"] .sc-panel')
+        if (problem.section === section) panel?.scrollTo(0, 0)
+        const input = panel?.querySelector('[name="' + problem.field + '"]')
         input?.focus({ preventScroll: true })
         input?.scrollIntoView({ block: 'nearest' })
       })
@@ -1588,7 +1632,7 @@ export function AiCurationMonitorModule({ config, activeDealsSummary = null, ref
         open={open} onOpenChange={setOpen} kind="strategy" title="规则设置"
         description={`每轮 ${draft.keepPerRun} 条 · 高热 ${draft.hotSlots} 条 · 黑马 ${draft.darkHorseSlots} 条`}
         switchChecked={draft.enabled} switchLabel="启用 AI 精筛"
-        onSwitchChange={enabled => setDraft(cur => ({ ...cur, enabled }))}
+        onSwitchChange={enabled => { setError(''); setDraft(cur => ({ ...cur, enabled })) }}
         sections={strategySections} section={section} onSectionChange={setSection}
         onSubmit={handleSave} error={error} saving={saving} dirty={isDirty}
       >

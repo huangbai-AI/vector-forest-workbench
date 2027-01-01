@@ -1,10 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { build } from 'vite'
+
+const runAsync = promisify(execFile)
 
 const tempDir = await mkdtemp(join(tmpdir(), 'workbench-ops-weekly-summary-'))
 process.env.WORKBENCH_DATA = tempDir
@@ -581,4 +586,266 @@ print(json.dumps({"ok": True, "sk1": sk1}))
   assert.equal(fallbackBriefRes.json.summary.weekStart, futureEmptyWeek)
   assert.ok(fallbackBriefRes.json.summary.analyzedRefCount >= 4)
   assert.ok(fallbackBriefRes.json.summary.proposals.length >= 1)
+})
+
+test('WebKit 交互验证：简报有待办默认展开、全部处理完自动收起窄条、多关联参考并排封面点播与详情联动', { skip: process.platform !== 'darwin' }, async t => {
+  const uiDir = await mkdtemp(join(tmpdir(), 'vf-weekly-brief-ui-'))
+  const runner = join(uiDir, 'runner')
+  const runnerSrc = join(uiDir, 'WebKitRunner.m')
+  const scriptFile = join(uiDir, 'verify-brief-ui.js')
+  const webkitSrc = (await readFile('tests/browser/WebKit.m', 'utf8')).replace(
+    '[window orderBack:nil];',
+    'window.alphaValue = 0.01; window.ignoresMouseEvents = YES; [window orderFront:nil];'
+  )
+  await writeFile(runnerSrc, webkitSrc, 'utf8')
+  const toolsSDK = '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+  const sdk = process.env.SDKROOT || (existsSync(toolsSDK) ? toolsSDK : (await runAsync('xcrun', ['--show-sdk-path'])).stdout.trim())
+  await runAsync('clang', ['-isysroot', sdk, '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'WebKit', runnerSrc, '-o', runner])
+
+  const { output } = await build({ logLevel: 'error', publicDir: false, build: { write: false } })
+  const files = new Map(output.map(file => [file.fileName, file]))
+
+  const uiServer = createServer((req, res) => {
+    if (cookie && !req.headers.cookie) req.headers.cookie = cookie
+    if (req.url?.startsWith('/api/')) return api(req, res)
+    const { pathname } = new URL(req.url, 'http://localhost')
+    const key = pathname === '/' ? 'index.html' : pathname.slice(1)
+    const file = files.get(key) || (!pathname.includes('.') ? files.get('index.html') : null)
+    if (!file) { res.writeHead(404).end(); return }
+    res.setHeader('Content-Type', pathname.endsWith('.js') ? 'application/javascript' :
+      pathname.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8')
+    res.end(file.code ?? file.source)
+  })
+  await new Promise(r => uiServer.listen(0, '127.0.0.1', r))
+  t.after(async () => {
+    uiServer.closeAllConnections?.()
+    await new Promise(r => uiServer.close(r))
+    await rm(uiDir, { recursive: true, force: true }).catch(() => {})
+  })
+  const uiBase = `http://127.0.0.1:${uiServer.address().port}`
+
+  const authHeaders = { 'X-VF-Automation-Key': 'vf-weekly-summary-test-secret' }
+  const onePxJpg = 'data:image/jpeg;base64,' + Buffer.concat([
+    Buffer.from('ffd8ffe000104a46494600010101004800480000ffdb004300080606070605080707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20242e2720222c231c1c2837292c30313434341f27393d38323c2e333432ffc0000b080001000101011100ffc40014000100000000000000000000000000000008ffc40014100100000000000000000000000000000000ffda0008010100003f00d2cf20ffd9', 'hex'),
+    Buffer.alloc(520),
+  ]).toString('base64')
+
+  const ytImport = await call('/api/workbench', {
+    method: 'POST',
+    useCookie: false,
+    headers: authHeaders,
+    body: {
+      action: 'topics.importWeeklyHot',
+      input: {
+        runId: 'seed-ui-multiref',
+        platforms: ['youtube', 'instagram', 'x'],
+        items: [
+          {
+            platform: 'youtube',
+            url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            sourcePostId: 'youtube:dQw4w9WgXcQ',
+            title: 'YouTube 多参考第一条视频实测',
+            author: 'yt_creator',
+            likes: 12000,
+            thumbnail: onePxJpg,
+            typeTags: ['AIGC教程'],
+          },
+          {
+            platform: 'instagram',
+            url: 'https://www.instagram.com/reel/MultiRefIg02/',
+            sourcePostId: 'instagram:MultiRefIg02',
+            title: 'Instagram 多参考第二条光线实测',
+            author: 'ig_creator',
+            likes: 23000,
+            thumbnail: onePxJpg,
+            typeTags: ['AIGC教程'],
+          },
+          {
+            platform: 'x',
+            url: 'https://x.com/multi_x/status/1992000000000000303',
+            sourcePostId: 'x:1992000000000000303',
+            title: 'X 多参考第三条音效对比',
+            author: 'multi_x',
+            likes: 9800,
+            thumbnail: onePxJpg,
+            typeTags: ['AIGC教程'],
+          },
+        ],
+      },
+    },
+  })
+  assert.equal(ytImport.status, 200)
+
+  const snapBefore = await call('/api/workbench?topics=1')
+  const threeRefs = snapBefore.json.items.filter(it => !it.deletedAt && it.category === '参考' && /多参考第/.test(it.title))
+  assert.equal(threeRefs.length, 3)
+
+  // 写入当前周简报：包含 2 个全新未处理提案（提案 A 关联全部 3 条视频参考，提案 B 关联 1 条参考）
+  const currentWk = snapBefore.json.weeklySummaries.find(s => s.weekStart !== snapBefore.json.weeklySummaries[0]?.weekStart)?.weekStart
+    || threeRefs[0].weekStart
+  const freshSave = await call('/api/workbench', {
+    method: 'POST',
+    useCookie: false,
+    headers: authHeaders,
+    body: {
+      action: 'topics.saveWeeklySummary',
+      input: {
+        runId: 'ui-brief-fresh-run',
+        weekStart: currentWk,
+        resetDismissed: true,
+        generationMode: 'ai',
+        trendOverview: '本周三条跨平台视频参考组合实测。',
+        hotKeywords: ['三参考并排'],
+        proposals: [
+          {
+            id: 'prop-ui-three-refs',
+            title: '三参考并排对照点播正式选题测试',
+            track: 'self_media',
+            typeTags: ['AIGC教程'],
+            angle: '串联三条不同平台参考视频直接点播对照',
+            description: '验证采纳含三条参考的提案后，卡片与详情均并排展示全部三条参考且点小封面直接触发播放预览。',
+            references: [
+              { topicId: threeRefs[0].id, role: '主参考', borrowPoint: '开头结构' },
+              { topicId: threeRefs[1].id, role: '辅助参考', borrowPoint: '光线对比' },
+              { topicId: threeRefs[2].id, role: '补充参考', borrowPoint: '音效节奏' },
+            ],
+          },
+          {
+            id: 'prop-ui-last-pending',
+            title: '最后一条待办提案处理完自动收起测试',
+            track: 'self_media',
+            typeTags: ['设计教程'],
+            angle: '测试全部提案处理完毕后自动折叠成一行窄条',
+            description: '当本条也被标记暂不考虑或采纳后，简报应自动收起并保留手动展开能力。',
+            references: [
+              { topicId: threeRefs[0].id, role: '主参考', borrowPoint: '画面排版' },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  assert.equal(freshSave.status, 200)
+
+  // 将该周旧已采纳正式选题先清理或确认至少有上述 2 条未处理提案
+  const verifyPending = freshSave.json.summary.proposals.filter(p => !p.adoptedTopicId && !p.dismissedAt)
+  assert.equal(verifyPending.length, 2)
+
+  const browserScript = `
+    const issues = [];
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    async function until(fn, label, timeout = 6000) {
+      const end = performance.now() + timeout;
+      while (!fn()) {
+        if (performance.now() > end) throw new Error('Timeout: ' + label);
+        await sleep(30);
+      }
+    }
+
+    location.hash = '#topics';
+    await until(() => document.querySelector('.weekly-brief-card .weekly-brief-toggle-head'), 'weekly brief mounted');
+
+    // 1. 有未处理候选提案时：进入页面默认展开
+    const toggleBtn = document.querySelector('.weekly-brief-toggle-head');
+    if (toggleBtn.getAttribute('aria-expanded') !== 'true' || !document.querySelector('.weekly-brief-body')) {
+      issues.push('expected brief expanded by default when pending proposals exist');
+    }
+
+    // 2. 采纳含 3 条参考的提案 A（此时还剩提案 B 未处理，简报保持展开）
+    const propCards = [...document.querySelectorAll('.weekly-brief-proposal-card')];
+    const targetPropA = propCards.find(el => el.innerText.includes('三参考并排对照点播正式选题测试'));
+    if (!targetPropA) throw new Error('missing targetPropA');
+    const adoptBtnA = [...targetPropA.querySelectorAll('button')].find(b => b.innerText.includes('采纳进选题库'));
+    adoptBtnA.click();
+    await until(() => targetPropA.innerText.includes('已入选题库'), 'propA adopted');
+    if (document.querySelector('.weekly-brief-toggle-head').getAttribute('aria-expanded') !== 'true') {
+      issues.push('brief should stay expanded while 1 pending proposal still remains');
+    }
+
+    // 3. 将最后一条未处理提案 B 标记「暂不考虑」 -> 所有提案处理完毕，简报必须自动收起成一行窄条！
+    const remainingPendingCards = [...document.querySelectorAll('.weekly-brief-proposal-card')].filter(el => !el.classList.contains('is-adopted'));
+    for (const card of remainingPendingCards) {
+      const dismissBtn = [...card.querySelectorAll('button')].find(b => b.innerText.includes('暂不考虑'));
+      if (dismissBtn) {
+        dismissBtn.click();
+        await sleep(120);
+      }
+    }
+    await until(() => document.querySelector('.weekly-brief-card.is-collapsed') && !document.querySelector('.weekly-brief-body'), 'brief auto-collapsed after all proposals handled');
+    const collapsedPillText = document.querySelector('.weekly-brief-pill')?.innerText || '';
+    if (!collapsedPillText.includes('全部已处理')) {
+      issues.push('expected 全部已处理 pill on auto-collapsed bar, got: ' + collapsedPillText);
+    }
+
+    // 4. 验证自动收起后用户仍可随时手动点击标题栏展开与再次收起
+    document.querySelector('.weekly-brief-toggle-head').click();
+    await until(() => document.querySelector('.weekly-brief-body'), 'manual expand after auto-collapse');
+    document.querySelector('.weekly-brief-toggle-head').click();
+    await until(() => !document.querySelector('.weekly-brief-body'), 'manual collapse again');
+
+    // 5. 验证正式选题卡片上并排展示全部 3 条关联参考（带缩略封面、平台与标题），点小封面直接触发站内播放预览对照
+    const topicRows = [...document.querySelectorAll('.topic-row')];
+    const adoptedRow = topicRows.find(el => el.innerText.includes('三参考并排对照点播正式选题测试'));
+    if (!adoptedRow) throw new Error('missing adopted formal topic row');
+    const miniCardsOnRow = [...adoptedRow.querySelectorAll('.topic-linked-ref-card')];
+    if (miniCardsOnRow.length !== 3) {
+      issues.push('expected all 3 linked references rendered on formal topic card, got ' + miniCardsOnRow.length);
+    }
+    if (miniCardsOnRow.length >= 2) {
+      const r0 = miniCardsOnRow[0].getBoundingClientRect();
+      const r1 = miniCardsOnRow[1].getBoundingClientRect();
+      if (Math.abs(r0.top - r1.top) > 6) {
+        issues.push('expected linked reference mini cards side-by-side on desktop row, tops: ' + r0.top + ' vs ' + r1.top);
+      }
+    }
+
+    // 点击第 2 条参考的小封面 -> 直接打开站内播放窗并展示同选题关联参考对照切换条
+    miniCardsOnRow[1].querySelector('.topic-linked-ref-thumb').click();
+    await until(() => document.querySelector('.topic-player-dialog'), 'player opened from card mini thumb');
+    if (!document.querySelector('.topic-player-dialog').innerText.includes('Instagram 多参考第二条光线实测')) {
+      issues.push('player did not open clicked 2nd reference');
+    }
+    const compareBtns = [...document.querySelectorAll('.topic-player-compare-btn')];
+    if (compareBtns.length !== 3) {
+      issues.push('expected 3 sibling switcher buttons in player sidebar, got ' + compareBtns.length);
+    } else {
+      compareBtns[0].click();
+      await until(() => document.querySelector('.topic-player-dialog').innerText.includes('YouTube 多参考第一条视频实测'), 'switched to 1st reference inside player');
+    }
+    document.querySelector('.topic-player-side-close').click();
+    await until(() => !document.querySelector('.topic-player-dialog'), 'player closed');
+
+    // 6. 打开该正式选题详情弹窗 -> 验证详情内同样并排展示全部 3 条参考，点小封面在详情之上直接打开播放窗（z-index 更高且关闭播放窗后详情仍保留），点文字可看参考详情并一键返回正式选题
+    adoptedRow.click();
+    await until(() => document.querySelector('.topic-detail'), 'formal topic detail opened');
+    const miniCardsInDetail = [...document.querySelectorAll('.topic-detail .topic-linked-ref-card')];
+    if (miniCardsInDetail.length !== 3) {
+      issues.push('expected 3 linked references in formal topic detail modal, got ' + miniCardsInDetail.length);
+    }
+    miniCardsInDetail[0].querySelector('.topic-linked-ref-thumb').click();
+    await until(() => document.querySelector('.topic-player-dialog'), 'player opened on top of detail modal');
+    const detailZ = Number(getComputedStyle(document.querySelector('.topic-detail')).zIndex) || 0;
+    const playerZ = Number(getComputedStyle(document.querySelector('.topic-player-dialog')).zIndex) || 0;
+    if (playerZ <= detailZ) {
+      issues.push('player z-index (' + playerZ + ') must be higher than detail modal z-index (' + detailZ + ')');
+    }
+    document.querySelector('.topic-player-side-close').click();
+    await until(() => !document.querySelector('.topic-player-dialog') && document.querySelector('.topic-detail'), 'detail modal preserved underneath after closing player');
+
+    // 点第 3 条参考的文字区 -> 切到该参考拆解详情，再点「← 返回正式选题」回到原正式选题详情
+    document.querySelectorAll('.topic-detail .topic-linked-ref-card')[2].querySelector('.topic-linked-ref-body').click();
+    await until(() => document.querySelector('.topic-detail')?.innerText.includes('X 多参考第三条音效对比'), 'switched to 3rd reference breakdown detail');
+    const backBtn = [...document.querySelectorAll('.topic-detail button')].find(b => b.innerText.includes('返回正式选题'));
+    if (!backBtn) {
+      issues.push('missing 返回正式选题 button when viewing reference detail from formal topic');
+    } else {
+      backBtn.click();
+      await until(() => document.querySelector('.topic-detail')?.innerText.includes('三参考并排对照点播正式选题测试'), 'returned to formal topic detail');
+    }
+
+    window.navigationIssues = issues;
+  `
+  await writeFile(scriptFile, browserScript, 'utf8')
+  const { stdout } = await runAsync(runner, [`${uiBase}/#topics`, scriptFile, '1360', '900'])
+  assert.deepEqual(JSON.parse(stdout.trim()), [])
 })

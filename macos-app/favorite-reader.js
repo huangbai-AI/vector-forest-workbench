@@ -135,221 +135,17 @@ async function redDetail(page, id) {
   return row
 }
 
-async function readYoutubeFavorites(page, known, cache, report, stopped, options = {}) {
-  const skipThemeFilter = Boolean(options.skipThemeFilter)
-  const fullScan = Boolean(options.fullScan)
-  const minLikes = Number.isFinite(options.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES.youtube ?? 500)
-  const repeatStopStreak = Number.isFinite(options.repeatStopStreak) && options.repeatStopStreak > 0
-    ? options.repeatStopStreak
-    : REPEAT_STOP_STREAK
-  const previouslySynced = new Set(known)
-  for (const entry of cache) {
-    if (!entry) continue
-    if (entry.startsWith('theme:')) {
-      if (!skipThemeFilter) previouslySynced.add(entry.slice(6))
-    } else {
-      previouslySynced.add(entry)
-    }
-  }
-  const stats = { platform: 'youtube', read: 0, duplicates: 0, unknown: 0, filtered: 0, added: 0, message: '正在打开 YouTube 点赞与稍后观看' }
-  const seen = new Set()
-  const today = day(Date.now())
-  let batch = []
-  function flush(message) {
-    stats.message = message
-    report({ ...stats, items: batch })
-    batch = []
-  }
-  const restricted = 'YouTube 需要登录或完成验证，请在 Ego Lite 登录 YouTube 后重试'
-  flush(stats.message)
-
-  const playlists = [
-    { id: 'LL', label: '赞过的视频' },
-    { id: 'WL', label: '稍后观看' },
-  ]
-  try {
-    for (let pIdx = 0; pIdx < playlists.length; pIdx++) {
-      if (stopped()) return flush('已停止')
-      const pl = playlists[pIdx]
-      await page.goto('https://www.youtube.com/playlist?list=' + pl.id)
-      await page.waitForTimeout(2400)
-      const loginGate = await page.evaluate(() => {
-        const href = String(location.href || '')
-        const host = String(location.hostname || '').toLowerCase()
-        const bodyText = (document.body?.innerText || '').slice(0, 1400)
-        if (/accounts\.google\.com/i.test(host) || /\/ServiceLogin|\/v3\/signin|\/sorry\/index/i.test(href) ||
-            /confirm you['’]re not a robot|请登录以确认您不是机器人/i.test(bodyText)) return true
-        const loggedIn = Boolean((window.ytcfg?.data_?.LOGGED_IN === true) || document.querySelector('#avatar-btn, ytd-topbar-menu-button-renderer img#img'))
-        const signInLink = !!document.querySelector('ytd-masthead a[href*="accounts.google.com/ServiceLogin"]')
-        return !loggedIn || signInLink
-      })
-      if (loginGate) return flush(restricted)
-
-      let idle = 0, consecutiveRepeated = 0
-      for (let round = 0; round < 10; round++) {
-        if (stopped()) return flush('已停止')
-        const rows = await page.evaluate(() => {
-          const cards = [...document.querySelectorAll('ytd-playlist-video-renderer')]
-          const out = []
-          for (const card of cards) {
-            const a = card.querySelector('a#video-title[href*="/watch?v="], a[href*="/watch?v="]')
-            if (!a) continue
-            const vid = (a.getAttribute('href') || '').match(/[?&]v=([A-Za-z0-9_-]{11})/)?.[1]
-            if (!vid) continue
-            const title = (a.getAttribute('title') || a.textContent || '').replace(/\s+/g, ' ').trim()
-            if (!title || /^\[(?:已删除视频|私享视频|Deleted video|Private video)\]$/i.test(title)) continue
-            const ch = card.querySelector('ytd-channel-name a, .ytd-channel-name a')
-            const author = ch ? (ch.textContent || '').replace(/\s+/g, ' ').trim() : ''
-            const handle = ch ? ((ch.getAttribute('href') || '').match(/\/@([A-Za-z0-9._-]{2,40})/)?.[1] || '') : ''
-            out.push({ id: vid, title, author, authorId: handle })
-          }
-          return out
-        })
-        let fresh = 0
-        for (const row of rows) {
-          if (!row.id || seen.has(row.id)) continue
-          seen.add(row.id)
-          fresh++
-          const key = 'youtube:' + row.id
-          stats.read++
-          if (known.has(key)) {
-            stats.duplicates++
-            if (previouslySynced.has(key)) {
-              consecutiveRepeated++
-              if (!fullScan && consecutiveRepeated >= repeatStopStreak) break
-            }
-            continue
-          }
-          const ownPost = isOwnAuthor(row.author, row.authorId, 'youtube')
-          const hardCached = cache.has(key)
-          const themeCached = !skipThemeFilter && cache.has('theme:' + key)
-          if (ownPost || hardCached || themeCached) {
-            if (ownPost) { cache.add(key); cache.delete('theme:' + key) }
-            stats.filtered++
-            if (previouslySynced.has(key)) {
-              consecutiveRepeated++
-              if (!fullScan && consecutiveRepeated >= repeatStopStreak) break
-            }
-            continue
-          }
-          consecutiveRepeated = 0
-          if (stopped()) return flush('已停止')
-          const meta = await page.evaluate(async vid => {
-            const out = { publishedAt: '', likesRaw: null, views: 0, description: '', author: '', authorId: '', coverDataUrl: '' }
-            try {
-              const res = await fetch('https://www.youtube.com/watch?v=' + encodeURIComponent(vid) + '&hl=en', {
-                credentials: 'same-origin',
-                signal: AbortSignal.timeout(9000),
-              })
-              if (res.ok) {
-                const html = await res.text()
-                out.publishedAt = html.match(/"(?:publishDate|uploadDate)"\s*:\s*"(\d{4}-\d{2}-\d{2})/)?.[1] || ''
-                out.views = Number(html.match(/"viewCount"\s*:\s*"(\d+)"/)?.[1] || 0)
-                const descM = html.match(/"shortDescription"\s*:\s*"((?:[^"\\]|\\.)*)"/)
-                if (descM) { try { out.description = JSON.parse('"' + descM[1] + '"').slice(0, 1000) } catch {} }
-                const exactLike = html.match(/"likeCount"\s*:\s*"?(\d{1,11})"?/)?.[1]
-                if (exactLike) out.likesRaw = Number(exactLike)
-                else {
-                  const ariaLike = html.match(/like this video along with ([\d,]+) other/i)?.[1]
-                    || html.match(/"label"\s*:\s*"([\d,]+)\s+likes"/i)?.[1]
-                    || html.match(/"iconName"\s*:\s*"LIKE"[\s\S]{0,260}?"title"\s*:\s*"([\d,.]+\s*[KkMmWw万]?)"/)?.[1]
-                  if (ariaLike) out.likesRaw = ariaLike
-                }
-              }
-              const covRes = await fetch('https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg', { credentials: 'omit', signal: AbortSignal.timeout(6000) })
-              if (covRes.ok) {
-                let blob = await covRes.blob()
-                if (blob.size > 140 * 1024 && typeof createImageBitmap === 'function') {
-                  const bmp = await createImageBitmap(blob)
-                  const scale = Math.min(1, 480 / Math.max(bmp.width || 480, bmp.height || 360))
-                  const canvas = document.createElement('canvas')
-                  canvas.width = Math.max(1, Math.round(bmp.width * scale))
-                  canvas.height = Math.max(1, Math.round(bmp.height * scale))
-                  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height)
-                  const comp = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.72))
-                  if (comp) blob = comp
-                }
-                if (blob.size <= 160 * 1024) {
-                  const rd = new FileReader()
-                  out.coverDataUrl = await new Promise((resolve, reject) => {
-                    rd.onload = () => resolve(String(rd.result || ''))
-                    rd.onerror = reject
-                    rd.readAsDataURL(blob)
-                  })
-                }
-              }
-            } catch {}
-            return out
-          }, row.id)
-
-          let finalLikes = parseFavoriteLikes(meta.likesRaw)
-          if (finalLikes === null && meta.views >= minLikes * 25) {
-            finalLikes = Math.max(minLikes, Math.round(meta.views * 0.03))
-          }
-          if (!meta.publishedAt || finalLikes === null) {
-            stats.unknown++
-          } else {
-            const item = {
-              sourcePostId: key,
-              type: 'video',
-              likes: finalLikes,
-              views: meta.views || 0,
-              publishedAt: meta.publishedAt,
-              title: (row.title || '').trim().slice(0, 300),
-              description: (meta.description || '').slice(0, 1000),
-              author: (row.author || '').slice(0, 100),
-              authorId: row.authorId || '',
-              cover: 'https://i.ytimg.com/vi/' + row.id + '/hqdefault.jpg',
-              ...(meta.coverDataUrl ? { coverDataUrl: meta.coverDataUrl } : {}),
-            }
-            const { skip } = screenFavorite(item, today, { skipThemeFilter, minLikes })
-            if (skip === 'unknown' || skip === 'invalid') stats.unknown++
-            else if (skip) {
-              if (skip === 'low_likes' || skip === 'own' || skip === 'old') {
-                cache.add(key); cache.delete('theme:' + key)
-              } else if (skip === 'unrelated' && !skipThemeFilter) {
-                cache.add('theme:' + key)
-              }
-              stats.filtered++
-            } else {
-              known.add(key)
-              cache.delete('theme:' + key)
-              batch.push(item)
-              stats.added++
-            }
-          }
-          options.saveCache?.()
-          if (batch.length >= 8) flush(`正在读取 YouTube ${pl.label}`)
-          if (!await waitCalm(page, stopped, 380, 750)) return flush('已停止')
-        }
-        if (!fullScan && consecutiveRepeated >= repeatStopStreak) break
-        if (!fresh && ++idle >= 2) break
-        if (fresh) idle = 0
-        flush(`正在读取 YouTube ${pl.label}`)
-        await page.evaluate(() => window.scrollBy({ top: Math.max(700, window.innerHeight * 0.9), behavior: 'instant' }))
-        if (!await waitCalm(page, stopped, 2200, 3400)) return flush('已停止')
-      }
-    }
-    return flush('已读完')
-  } catch (error) {
-    flush('YouTube 读取中断，请检查登录、验证或网络')
-    if (error.code?.includes('CONTROL') || error.code?.includes('OWNERSHIP')) throw error
-  }
-}
-
 async function readList(page, platform, known, cache, report, stopped, repair, options = {}) {
-  if (platform === 'youtube') {
-    return readYoutubeFavorites(page, known, cache, report, stopped, options)
-  }
+  if (platform !== 'douyin' && platform !== 'xiaohongshu') return
   const dy = platform === 'douyin'
   const name = dy ? '抖音' : '小红书'
   const skipThemeFilter = Boolean(options.skipThemeFilter)
   const fullScan = Boolean(options.fullScan)
-  const minLikes = Number.isFinite(options.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 2000)
+  const minLikes = Number.isFinite(options.minLikes) ? options.minLikes : (FAVORITE_MIN_LIKES[platform] ?? 0)
   const repeatStopStreak = Number.isFinite(options.repeatStopStreak) && options.repeatStopStreak > 0
     ? options.repeatStopStreak
     : REPEAT_STOP_STREAK
-  // 仅将本次启动前就已在库内或本机历史已扫记录中的帖子算作“上次同步已读位置”；区分硬性跳过（低赞/超期/本人）与仅主题跳过（theme:前缀）
+  // 仅将本次启动前就已在库内或本机历史已扫记录中的帖子算作“上次同步已读位置”；区分硬性跳过（超期/本人）与仅主题跳过（theme:前缀）
   const previouslySynced = new Set(known)
   for (const entry of cache) {
     if (!entry) continue
@@ -441,9 +237,9 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
         // 这是上次同步之后新收藏的帖子（或开启不过滤主题后需重检的旧主题跳过帖），重置连续历史重复计数
         consecutiveRepeated = 0
 
-        // 参考 Mac mini 低频防风控：在列表卡片层直接读取点赞数，< 2000 赞直接在列表层记入硬性已扫记录并跳过，0 次详情点击！
+        // 个人主动收藏默认不设点赞门槛（minLikes=0）；仅在显式传入 minLikes > 0 时按点赞数前置过滤
         const listLikes = parseFavoriteLikes(row.likesRaw ?? row.likes)
-        if (listLikes !== null && listLikes < minLikes) {
+        if (minLikes > 0 && listLikes !== null && listLikes < minLikes) {
           cache.add(key)
           cache.delete('theme:' + key)
           stats.filtered++
@@ -460,7 +256,7 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
           if (row.blocked) return flush(restricted)
         }
         const finalLikes = parseFavoriteLikes(row.likesRaw ?? row.likes) ?? listLikes
-        if (!row.time || !Number.isFinite(row.time) || finalLikes === null) {
+        if (!row.time || !Number.isFinite(row.time) || (minLikes > 0 && finalLikes === null)) {
           stats.unknown++
           if (row.time && Number.isFinite(row.time)) missing = 0
           else missing++
@@ -471,7 +267,7 @@ async function readList(page, platform, known, cache, report, stopped, repair, o
             sourcePostId: key,
             noteToken,
             type: finalType,
-            likes: finalLikes,
+            ...(finalLikes !== null ? { likes: finalLikes } : {}),
             publishedAt: day(row.time),
             title: (row.title || '').trim().slice(0, 300),
             description: (row.description || '').slice(0, 1000),
@@ -540,9 +336,10 @@ async function syncFavorites(input) {
   const saveCache = () => writeFileSync(file, [...cache].join('\n'), { mode: 0o600 })
   const known = new Set(input.known)
   const stopped = () => existsSync(input.stopPath)
-  const platforms = Array.isArray(input.platforms) && input.platforms.length
-    ? input.platforms.filter(p => p === 'douyin' || p === 'xiaohongshu' || p === 'youtube')
-    : ['douyin', 'xiaohongshu']
+  const requested = Array.isArray(input.platforms)
+    ? input.platforms.filter(p => p === 'douyin' || p === 'xiaohongshu')
+    : []
+  const platforms = requested.length ? [...new Set(requested)] : ['douyin', 'xiaohongshu']
   const task = await taskSpace('向量森林 · 同步收藏 ' + Date.now())
   const page = task.page('p1')
   try {

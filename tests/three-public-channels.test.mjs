@@ -734,13 +734,13 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
     location.hash = '#topics'
     await until(() => document.querySelectorAll('.topic-row').length === 6, '6 ingested cards rendered in TopicLibrary')
 
-    // 校验「一键读取收藏夹」弹窗已体现 YouTube（点赞+稍后观看），且在五视口（含 320px）零横向溢出（P1-3）
+    // 校验「一键读取收藏夹」弹窗仅保留抖音与小红书选项（暂不显示 YouTube），且在各视口（含 320px）零横向溢出
     find('.favorite-sync-btn')?.click()
     await until(() => find('.vf-modal[role="dialog"]'), 'favorite sync modal open')
     const favModalEl = find('.vf-modal[role="dialog"]')
     const favModalText = favModalEl?.innerText || ''
-    if (!favModalText.includes('YouTube')) {
-      issues.push('FavoriteSync modal missing YouTube option: ' + favModalText)
+    if (!favModalText.includes('抖音 + 小红书') || favModalText.includes('YouTube')) {
+      issues.push('FavoriteSync modal unexpected platform options: ' + favModalText)
     }
     if (favModalEl && favModalEl.scrollWidth > favModalEl.clientWidth + 1) {
       issues.push('FavoriteSync modal horizontal overflow at ' + window.innerWidth + ': ' + favModalEl.scrollWidth + ' > ' + favModalEl.clientWidth)

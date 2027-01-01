@@ -9,7 +9,7 @@ import {
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
-import { Input, Select, Textarea, Tooltip } from './components/ui/controls.jsx'
+import { Checkbox, Input, Modal, Select, Switch, Textarea, Tooltip } from './components/ui/controls.jsx'
 import { MemberAvatar, MemberAvatarGroup } from './components/MemberAvatar.jsx'
 import {
   COVER_RETRY_DELAYS_MS,
@@ -34,7 +34,7 @@ import { CategoryChecks, OwnerChecks, OwnerOptions, options } from './editors.js
 import {
   TOPIC_SOURCE_FILTER_OPTIONS, TOPIC_TYPE_TAGS, classifyTopicSourceMethod, cleanScrapedTitleNoise,
   computeToggledTopicFavorites, displayCardTypeTags, extractVideoShare, formatLikes,
-  isAiProposedTopic, isAutoSyncedTopic, isFavoriteSyncTopic, isGenericSystemRecommendationText, isOpenSourceTopic,
+  isAiProposedTopic, isAutoSyncedTopic, isFavoriteSyncTopic, isGenericSystemRecommendationText, isOldAutoSyncedTopic, isOpenSourceTopic,
   isOverseasFeedTopic, isOverseasTopic, isPlayableTopicMedia, isSystemTopicSourceType, isTopicFavorited,
   isWeeklyHotTopic, isYoutubeFavoritesTopic, isYoutubeFeedTopic, isYoutubeSearchOrTargetTopic,
   itemActiveMonths, itemActiveWeeks, itemCollectedDate, itemMonth, itemWeekStart,
@@ -405,6 +405,101 @@ function TopicThumbBox({ item, index = 999, isTopic, isImageNote, isRepoNote = f
   )
 }
 
+function LinkedReferenceMiniCard({
+  refCard,
+  note = null,
+  index = 0,
+  showBorrowPoint = false,
+  onPlayThumb,
+  onOpenDetail,
+}) {
+  const sources = useMemo(
+    () => resolveTopicCoverSources(refCard),
+    [refCard?.id, refCard?.hasThumb, refCard?.thumbKey, refCard?.thumbUrl, refCard?.thumbnail, refCard?.thumbPreview, refCard?.thumbUpdatedAt],
+  )
+  const [attempt, setAttempt] = useState(0)
+  const [hdFailed, setHdFailed] = useState(false)
+  useEffect(() => {
+    setAttempt(0)
+    setHdFailed(false)
+  }, [refCard?.id, sources.directSrc, sources.fallbackSrc])
+
+  const activeSrc = resolveCoverAttemptUrl(sources, attempt)
+  const canShowImg = Boolean(sources.hasHighResCandidate && activeSrc && !hdFailed)
+  const isImage = refCard?.mediaType === 'image'
+  const isRepo = refCard?.mediaType === 'repo' || isOpenSourceTopic(refCard)
+  const playableVideo = isPlayableTopicMedia(refCard)
+  const plat = sourceLabel(refCard?.url, refCard)
+  const refTitle = resolveDisplayTopicTitle(refCard) || refCard?.title || '参考素材'
+  const roleLabel = note?.role || `参考 ${index + 1}`
+  const likesText = refCard?.likesLabel || formatLikes(refCard?.likes)
+
+  return (
+    <div className="topic-linked-ref-card">
+      <button
+        type="button"
+        className="topic-linked-ref-thumb"
+        aria-label={`播放${roleLabel}：${plat} ${refTitle}`}
+        title={playableVideo ? '点击直接站内播放预览' : '点击打开预览'}
+        onClick={e => {
+          e.stopPropagation()
+          onPlayThumb?.(refCard)
+        }}
+      >
+        {sources.previewSrc && !canShowImg && (
+          <span
+            className="topic-linked-ref-lqip"
+            style={{ backgroundImage: `url("${sources.previewSrc}")` }}
+          />
+        )}
+        {canShowImg ? (
+          <img
+            src={activeSrc}
+            alt={refTitle}
+            loading="lazy"
+            decoding="async"
+            onError={() => {
+              if (attempt < COVER_RETRY_DELAYS_MS.length) {
+                setAttempt(a => a + 1)
+              } else {
+                setHdFailed(true)
+              }
+            }}
+          />
+        ) : !sources.previewSrc ? (
+          <span className="topic-linked-ref-fallback">
+            {isImage ? <ImageIcon size={14}/> : isRepo ? <Layers size={14}/> : <Film size={14}/>}
+          </span>
+        ) : null}
+        <span className="topic-linked-ref-play-badge" aria-hidden="true">
+          {isImage ? <ImageIcon size={10}/> : (isRepo && !playableVideo) ? <Layers size={10}/> : <Play size={10} fill="currentColor"/>}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="topic-linked-ref-body"
+        aria-label={`查看参考拆解详情：${plat} ${refTitle}`}
+        title="点击查看该条参考完整拆解详情"
+        onClick={e => {
+          e.stopPropagation()
+          onOpenDetail?.(refCard)
+        }}
+      >
+        <span className="topic-linked-ref-meta">
+          <em className="topic-linked-ref-role">{roleLabel}</em>
+          <span className="topic-linked-ref-plat">{plat}</span>
+          {likesText && <span className="topic-linked-ref-likes">{isRepo ? '★' : '♥'} {likesText}</span>}
+        </span>
+        <strong className="topic-linked-ref-title">{refTitle}</strong>
+        {showBorrowPoint && note?.borrowPoint && (
+          <span className="topic-linked-ref-borrow">{sanitizeTopicWording(note.borrowPoint)}</span>
+        )}
+      </button>
+    </div>
+  )
+}
+
 function TopicRecommendationsPanel({ item, user, postAction, dark = false }) {
   const ask = useConfirm(item.id)
   const ownManual = ownManualRecommendation(item, user)
@@ -597,13 +692,21 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const [typeTagFilter, setTypeTagFilter] = usePageState('topics.typeTag', '')
   const [sourceChannel, setSourceChannel] = usePageState('topics.sourceChannel', '')
   const [decisionFilter, setDecisionFilter] = usePageState('topics.decision', '')
+  const [hideOldSynced, setHideOldSynced] = usePageState('topics.hideOldSynced', false)
   const [sortBy, setSortBy] = usePageState('topics.sort', 'recent')
   const [query, setQuery] = usePageState('topics.query', '')
+
+  const [selectedIds, setSelectedIds] = useState([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchNotice, setBatchNotice] = useState('')
+  const [batchDeleteConfirmIds, setBatchDeleteConfirmIds] = useState(null)
 
   const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH_SIZE)
   const [expandedSummaryIds, setExpandedSummaryIds] = useState(() => new Set())
   const [selectedId, setSelectedId] = useState(null)
+  const [detailReturnTopicId, setDetailReturnTopicId] = useState(null)
   const [playingId, setPlayingId] = useState(null)
+  const [playingParentTopicId, setPlayingParentTopicId] = useState(null)
   const mediaCache = useRef(new Map())
   const [enrichingId, setEnrichingId] = useState('')
   const pendingOwnWatchRef = useRef(new Set())
@@ -639,11 +742,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const [editError, setEditError] = useState('')
   const favInflightChainsRef = useRef(new Map())
 
-  // 本周选题分析总结简报状态（默认展开有待审阅候选的当前周简报，支持折叠、一键采纳与微调后采纳）
-  const [briefCollapsed, setBriefCollapsed] = useState(false)
+  // 本周选题分析总结简报状态（有未处理候选时默认展开，全部处理完自动收起成单行窄条，同时保留手动展开/收起覆盖）
+  const [briefCollapseOverrides, setBriefCollapseOverrides] = useState({})
   const [showDismissedProposals, setShowDismissedProposals] = useState(false)
   const [summaryGenerating, setSummaryGenerating] = useState(false)
-  const [proposalBusyId, setProposalBusyId] = useState('')
+  const [proposalBusyIds, setProposalBusyIds] = useState(() => new Set())
+  const proposalBusyRef = useRef(new Set())
   const [adoptEditDraft, setAdoptEditDraft] = useState(null)
   const [adoptEditError, setAdoptEditError] = useState('')
   const [supplementBusyId, setSupplementBusyId] = useState('')
@@ -953,16 +1057,23 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }, [sourceChannel, normalizedSourceChannel, platformFilter])
 
   const activeSourceChannel = activePartition === '选题' ? '' : normalizedSourceChannel
+  const activeHideOldSynced = activePartition === '参考' && periodMode !== 'deleted' && Boolean(hideOldSynced)
+  const oldSyncCutoffDate = useMemo(() => {
+    if (periodMode === 'week') return selectedWeek === 'all' ? currentWeek : selectedWeek
+    if (periodMode === 'month' && selectedMonth !== 'all') return `${selectedMonth}-01`
+    return currentWeek
+  }, [periodMode, selectedWeek, selectedMonth, currentWeek])
 
   const sourceMethodCounts = useMemo(() => {
     const counts = new Map(TOPIC_SOURCE_FILTER_OPTIONS.map(opt => [opt.value, 0]))
     for (const item of partitionScoped) {
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) continue
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) continue
       const method = classifyTopicSourceMethod(item)
       counts.set(method, (counts.get(method) || 0) + 1)
     }
     return counts
-  }, [partitionScoped, effectivePlatformFilter])
+  }, [partitionScoped, effectivePlatformFilter, activeHideOldSynced, oldSyncCutoffDate])
 
   // 预聚合各周与各月条数，避免左侧栏每个周按钮重复遍历全库
   const { weeksList, weekCounts } = useMemo(() => {
@@ -975,6 +1086,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     )
     for (const item of pool) {
       for (const wk of itemActiveWeeks(item)) {
+        if (activeHideOldSynced && isOldAutoSyncedTopic(item, wk)) continue
         counts.set(wk, (counts.get(wk) || 0) + 1)
       }
     }
@@ -982,7 +1094,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       weeksList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       weekCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, currentWeek])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, currentWeek])
 
   const { monthsList, monthCounts } = useMemo(() => {
     const counts = new Map()
@@ -994,6 +1106,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     )
     for (const item of pool) {
       for (const m of itemActiveMonths(item)) {
+        if (activeHideOldSynced && isOldAutoSyncedTopic(item, `${m}-01`)) continue
         counts.set(m, (counts.get(m) || 0) + 1)
       }
     }
@@ -1001,16 +1114,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       monthsList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       monthCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced])
 
   const sidebarTotalActiveCount = useMemo(() =>
     activeItems.filter(item =>
       (!activePartition || item.category === activePartition) &&
       matchesTopicMember(item, selectedMember, members) &&
       matchesTopicSourceChannel(item, activeSourceChannel) &&
-      (!effectivePlatformFilter || topicPlatformFilterLabel(item) === effectivePlatformFilter)
+      (!effectivePlatformFilter || topicPlatformFilterLabel(item) === effectivePlatformFilter) &&
+      (!activeHideOldSynced || !isOldAutoSyncedTopic(item, currentWeek))
     ).length,
-  [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter])
+  [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, currentWeek])
 
   const platformsList = useMemo(
     () => sortPlatformFilterOptions(partitionScoped.map(item => topicPlatformFilterLabel(item)).filter(Boolean)),
@@ -1030,12 +1144,28 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     for (const item of partitionScoped) {
       if (!matchesTopicSourceChannel(item, activeSourceChannel)) continue
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) continue
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) continue
       for (const tag of normalizeTopicTypeTags(item.typeTags)) {
         if (counts.has(tag)) counts.set(tag, (counts.get(tag) || 0) + 1)
       }
     }
     return counts
-  }, [partitionScoped, activeSourceChannel, effectivePlatformFilter])
+  }, [partitionScoped, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, oldSyncCutoffDate])
+
+  const oldAutoSyncedInScopeCount = useMemo(() => {
+    if (activePartition !== '参考' || periodMode === 'deleted') return 0
+    const q = query.trim().toLowerCase()
+    const qTokens = q ? q.split(/\s+/).filter(Boolean) : []
+    return partitionScoped.filter(item => {
+      if (!isOldAutoSyncedTopic(item, oldSyncCutoffDate)) return false
+      if (!matchesTopicSourceChannel(item, activeSourceChannel)) return false
+      if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) return false
+      if (effectiveTypeTagFilter && !normalizeTopicTypeTags(item.typeTags).includes(effectiveTypeTagFilter)) return false
+      if (!qTokens.length) return true
+      const hay = getTopicSearchHaystack(item)
+      return qTokens.every(tok => hay.includes(tok))
+    }).length
+  }, [activePartition, periodMode, partitionScoped, oldSyncCutoffDate, activeSourceChannel, effectivePlatformFilter, effectiveTypeTagFilter, query])
 
   const hasAnyTypeTags = useMemo(
     () => [...typeTagCounts.values()].some(v => v > 0),
@@ -1070,6 +1200,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     const qTokens = q ? q.split(/\s+/).filter(Boolean) : []
     const filtered = partitionScoped.filter(item => {
       if (!matchesTopicSourceChannel(item, activeSourceChannel)) return false
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) return false
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) return false
       if (effectiveTypeTagFilter && !normalizeTopicTypeTags(item.typeTags).includes(effectiveTypeTagFilter)) return false
       if (decisionFilter && activePartition !== '参考') {
@@ -1104,11 +1235,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       })
     }
     return filtered
-  }, [agentResult, partitionActiveItems, partitionScoped, activeSourceChannel, effectivePlatformFilter, effectiveTypeTagFilter, decisionFilter, activePartition, query, sortBy])
+  }, [agentResult, partitionActiveItems, partitionScoped, activeSourceChannel, activeHideOldSynced, oldSyncCutoffDate, effectivePlatformFilter, effectiveTypeTagFilter, decisionFilter, activePartition, query, sortBy])
 
   useEffect(() => {
     setVisibleLimit(PAGE_BATCH_SIZE)
-  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, sortBy, query, agentResult])
+  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, activeHideOldSynced, sortBy, query, agentResult])
+
+  useEffect(() => {
+    setSelectedIds([])
+    setBatchDeleteConfirmIds(null)
+    setBatchNotice('')
+  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, activeHideOldSynced, query, agentResult])
 
   useEffect(() => {
     if (shown.length > 0) {
@@ -1121,6 +1258,209 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }, [shown])
 
   const visibleItems = shown.slice(0, visibleLimit)
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const effectiveSelectedItems = useMemo(
+    () => shown.filter(item => selectedIdSet.has(item.id)),
+    [shown, selectedIdSet],
+  )
+  const effectiveSelectedIds = useMemo(
+    () => effectiveSelectedItems.map(item => item.id),
+    [effectiveSelectedItems],
+  )
+  const selectedCount = effectiveSelectedIds.length
+  const allShownSelected = shown.length > 0 && selectedCount === shown.length
+  const allSelectedFavorited = useMemo(
+    () => selectedCount > 0 && effectiveSelectedItems.every(it => isTopicFavorited(it, user)),
+    [selectedCount, effectiveSelectedItems, user],
+  )
+
+  const appliedFilterChips = useMemo(() => {
+    const chips = []
+    const qTrim = query.trim()
+    if (qTrim) {
+      chips.push({
+        key: 'query',
+        prefix: '关键词 · ',
+        value: qTrim,
+        onRemove: () => setQuery(''),
+      })
+    }
+    if (selectedMember !== 'all') {
+      chips.push({
+        key: 'member',
+        prefix: periodMode === 'favorites' ? '收藏范围 · ' : '成员 · ',
+        value: currentMember?.label || selectedMember,
+        onRemove: () => setSelectedMember('all'),
+      })
+    }
+    if (activePartition !== '参考' && decisionFilter) {
+      chips.push({
+        key: 'decision',
+        prefix: '会议结论 · ',
+        value: decisionFilter === 'pending' ? '待上会' : decisionFilter,
+        onRemove: () => setDecisionFilter(''),
+      })
+    }
+    if (effectivePlatformFilter) {
+      chips.push({
+        key: 'platform',
+        prefix: '平台 · ',
+        value: effectivePlatformFilter,
+        onRemove: () => setPlatformFilter(''),
+      })
+    }
+    if (activePartition !== '选题' && activeSourceChannel) {
+      const srcLabel = TOPIC_SOURCE_FILTER_OPTIONS.find(o => o.value === activeSourceChannel)?.label || activeSourceChannel
+      chips.push({
+        key: 'source',
+        prefix: '入库来源 · ',
+        value: srcLabel,
+        onRemove: () => setSourceChannel(''),
+      })
+    }
+    if (effectiveTypeTagFilter) {
+      chips.push({
+        key: 'typeTag',
+        prefix: '内容方向 · ',
+        value: effectiveTypeTagFilter,
+        onRemove: () => setTypeTagFilter(''),
+      })
+    }
+    if (activeHideOldSynced) {
+      chips.push({
+        key: 'hideOldSynced',
+        prefix: '',
+        value: '已隐藏收藏夹老视频',
+        onRemove: () => setHideOldSynced(false),
+      })
+    }
+    return chips
+  }, [
+    query,
+    selectedMember,
+    periodMode,
+    currentMember,
+    activePartition,
+    decisionFilter,
+    effectivePlatformFilter,
+    activeSourceChannel,
+    effectiveTypeTagFilter,
+    activeHideOldSynced,
+  ])
+
+  function clearAllFilters() {
+    setQuery('')
+    setSelectedMember('all')
+    setDecisionFilter('')
+    setPlatformFilter('')
+    setSourceChannel('')
+    setTypeTagFilter('')
+    setHideOldSynced(false)
+    setSelectedIds([])
+    setBatchNotice('')
+  }
+
+  function toggleCardSelected(id, checked) {
+    setBatchNotice('')
+    setSelectedIds(cur => {
+      if (checked) return cur.includes(id) ? cur : [...cur, id]
+      return cur.filter(x => x !== id)
+    })
+  }
+
+  async function handleBatchFavorite() {
+    if (!user || batchBusy || !effectiveSelectedIds.length) return
+    const targetIds = [...effectiveSelectedIds]
+    const targetIdSet = new Set(targetIds)
+    const targetFavorited = !allSelectedFavorited
+    const prevSnapshots = new Map()
+    for (const row of allItems) {
+      if (row && targetIdSet.has(row.id)) {
+        prevSnapshots.set(row.id, {
+          favorites: Array.isArray(row.favorites) ? [...row.favorites] : [],
+          hadFavoriteIds: Array.isArray(row.favoriteIds),
+          favoriteIds: Array.isArray(row.favoriteIds) ? [...row.favoriteIds] : undefined,
+        })
+      }
+    }
+
+    setBatchBusy(true)
+    setLoadProblem('')
+    setLibrary(current => {
+      if (!current || !Array.isArray(current.items)) return current
+      return {
+        ...current,
+        items: current.items.map(row => {
+          if (!row || !targetIdSet.has(row.id)) return row
+          const next = computeToggledTopicFavorites(row, user, targetFavorited)
+          const updated = { ...row, favorites: next.favorites }
+          if (next.favoriteIds !== undefined) updated.favoriteIds = next.favoriteIds
+          else delete updated.favoriteIds
+          return updated
+        }),
+      }
+    })
+
+    try {
+      await postAction('topics.favorite', { ids: targetIds, favorited: targetFavorited })
+      setSelectedIds([])
+      setBatchNotice(targetFavorited ? `已批量标星收藏 ${targetIds.length} 条` : `已批量取消收藏 ${targetIds.length} 条`)
+    } catch (error) {
+      setLibrary(current => {
+        if (!current || !Array.isArray(current.items)) return current
+        return {
+          ...current,
+          items: current.items.map(row => {
+            if (!row || !prevSnapshots.has(row.id)) return row
+            const snap = prevSnapshots.get(row.id)
+            const reverted = { ...row, favorites: snap.favorites }
+            if (snap.hadFavoriteIds) reverted.favoriteIds = snap.favoriteIds
+            else delete reverted.favoriteIds
+            return reverted
+          }),
+        }
+      })
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleConfirmBatchDelete() {
+    const targetIds = Array.isArray(batchDeleteConfirmIds) ? batchDeleteConfirmIds.filter(Boolean) : []
+    if (batchBusy || !targetIds.length) return
+    setBatchBusy(true)
+    setLoadProblem('')
+    try {
+      await postAction('topics.delete', { ids: targetIds, restore: false })
+      if (selectedId && targetIds.includes(selectedId)) closeDetailModal()
+      if (playingId && targetIds.includes(playingId)) setPlayingId(null)
+      setBatchDeleteConfirmIds(null)
+      setSelectedIds([])
+      setBatchNotice(`已将 ${targetIds.length} 条记录移入「已删除」回收站`)
+    } catch (error) {
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleBatchRestore() {
+    if (batchBusy || !effectiveSelectedIds.length) return
+    const targetIds = [...effectiveSelectedIds]
+    setBatchBusy(true)
+    setLoadProblem('')
+    try {
+      await postAction('topics.delete', { ids: targetIds, restore: true })
+      setSelectedIds([])
+      setBatchNotice(`已从回收站恢复 ${targetIds.length} 条记录`)
+    } catch (error) {
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   const playingItem = allItems.find(item => item.id === playingId) || null
   const selected = allItems.find(item => item.id === selectedId) || null
   const activeItemById = useMemo(() => {
@@ -1153,6 +1493,25 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     [activeItems, targetBriefWeek],
   )
 
+  function clearBriefCollapseOverride(summaryId) {
+    if (!summaryId) return
+    setBriefCollapseOverrides(cur => {
+      const pKey = `${summaryId}:pending`
+      const dKey = `${summaryId}:done`
+      if (!(pKey in cur) && !(dKey in cur)) return cur
+      const next = { ...cur }
+      delete next[pKey]
+      delete next[dKey]
+      return next
+    })
+  }
+
+  function openLinkedRefPlayer(refCard, parentTopic = null) {
+    if (!refCard?.id) return
+    setPlayingParentTopicId(parentTopic?.id || null)
+    setPlayingId(refCard.id)
+  }
+
   async function triggerGenerateWeeklyBrief(opts = {}) {
     if (summaryGenerating) return
     setSummaryGenerating(true)
@@ -1164,7 +1523,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         weekStart: targetWk,
         ...(useRecentFallback ? { fallbackRecentWhenEmpty: true } : {}),
       })
-      setBriefCollapsed(false)
+      clearBriefCollapseOverride(res.summary?.id || activeWeeklyBrief?.id)
       setShowDismissedProposals(false)
       setNotice(`已生成 ${res.summary?.weekLabel || topicWeekLabel(targetWk)} 选题简报（共 ${res.summary?.proposals?.length || 0} 个候选提案）`)
     } catch (err) {
@@ -1174,9 +1533,16 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     }
   }
 
+  function markProposalBusy(propId, active) {
+    if (!propId) return
+    if (active) proposalBusyRef.current.add(propId)
+    else proposalBusyRef.current.delete(propId)
+    setProposalBusyIds(new Set(proposalBusyRef.current))
+  }
+
   async function handleQuickAdoptProposal(summaryObj, prop, overrides = null) {
-    if (!summaryObj?.id || !prop?.id || proposalBusyId) return false
-    setProposalBusyId(prop.id)
+    if (!summaryObj?.id || !prop?.id || proposalBusyRef.current.has(prop.id)) return false
+    markProposalBusy(prop.id, true)
     setLoadProblem('')
     setAdoptEditError('')
     try {
@@ -1185,6 +1551,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         proposalId: prop.id,
         ...(overrides || {}),
       })
+      clearBriefCollapseOverride(summaryObj.id)
       setNotice(
         res.alreadyAdopted
           ? `该提案已在「选题库」中：「${res.topic?.title || prop.title}」`
@@ -1196,13 +1563,13 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       else setLoadProblem(err.message)
       return false
     } finally {
-      setProposalBusyId('')
+      markProposalBusy(prop.id, false)
     }
   }
 
   async function handleToggleDismissProposal(summaryObj, prop, restore = false) {
-    if (!summaryObj?.id || !prop?.id || proposalBusyId) return
-    setProposalBusyId(prop.id)
+    if (!summaryObj?.id || !prop?.id || proposalBusyRef.current.has(prop.id)) return
+    markProposalBusy(prop.id, true)
     setLoadProblem('')
     try {
       await postAction('topics.dismissSummaryProposal', {
@@ -1210,10 +1577,11 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         proposalId: prop.id,
         restore,
       })
+      clearBriefCollapseOverride(summaryObj.id)
     } catch (err) {
       setLoadProblem(err.message)
     } finally {
-      setProposalBusyId('')
+      markProposalBusy(prop.id, false)
     }
   }
 
@@ -1310,12 +1678,13 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     }
   }
 
-  function openDetailModal(itemOrId, startInEdit = false) {
+  function openDetailModal(itemOrId, startInEdit = false, returnToTopicId = null) {
     const target = typeof itemOrId === 'object'
       ? itemOrId
       : allItems.find(row => row.id === itemOrId)
     if (!target) return
     setSelectedId(target.id)
+    setDetailReturnTopicId(returnToTopicId || null)
     setSupplementErr('')
     setEditError('')
     setDetailSaveNotice('')
@@ -1331,6 +1700,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   function closeDetailModal() {
     if (editBusy) return
     setSelectedId(null)
+    setDetailReturnTopicId(null)
     setDetailEditMode(false)
     setEditItem(null)
     setEditError('')
@@ -1691,6 +2061,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
             setAgentResult(null)
             setPartitionPref('参考')
             setSourceChannel('')
+            setHideOldSynced(false)
             setPeriodMode('week')
             setSelectedWeek(currentWeek)
             setSelectedMember('all')
@@ -1897,6 +2268,10 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           const activeProps = allProps.filter(p => !p.dismissedAt)
           const dismissedProps = allProps.filter(p => Boolean(p.dismissedAt))
           const adoptedCount = allProps.filter(p => p.adoptedTopicId && activeItemById.has(p.adoptedTopicId)).length
+          const pendingCount = activeProps.filter(p => !(p.adoptedTopicId && activeItemById.has(p.adoptedTopicId))).length
+          const hasPendingProposals = pendingCount > 0
+          const briefAutoKey = `${activeWeeklyBrief.id}:${hasPendingProposals ? 'pending' : 'done'}`
+          const briefCollapsed = briefCollapseOverrides[briefAutoKey] ?? !hasPendingProposals
 
           return (
             <Card className={'weekly-brief-card panel' + (briefCollapsed ? ' is-collapsed' : '')}>
@@ -1905,13 +2280,19 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   type="button"
                   className="weekly-brief-toggle-head"
                   aria-expanded={!briefCollapsed}
-                  onClick={() => setBriefCollapsed(v => !v)}
+                  onClick={() => setBriefCollapseOverrides(cur => ({
+                    ...cur,
+                    [briefAutoKey]: !briefCollapsed,
+                  }))}
                 >
                   <span className="weekly-brief-icon"><Sparkles size={15}/></span>
                   <strong>{activeWeeklyBrief.weekStart === currentWeek ? '本周选题总结简报' : '选题总结简报'} · {activeWeeklyBrief.weekLabel || topicWeekLabel(activeWeeklyBrief.weekStart)}</strong>
-                  <span className="weekly-brief-pill">
-                    分析 {activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 候选 {activeProps.length} 题
-                    {adoptedCount > 0 ? ` · 已采纳 ${adoptedCount} 题` : ''}
+                  <span className={'weekly-brief-pill' + (!hasPendingProposals && allProps.length > 0 ? ' is-all-done' : '')}>
+                    {hasPendingProposals
+                      ? `分析 ${activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 待处理 ${pendingCount} 题${adoptedCount > 0 ? ` · 已采纳 ${adoptedCount} 题` : ''}`
+                      : allProps.length > 0
+                        ? `全部已处理 · 已采纳 ${adoptedCount} 题${dismissedProps.length > 0 ? ` · 已忽略 ${dismissedProps.length} 题` : ''}`
+                        : `分析 ${activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 暂无待办提案`}
                   </span>
                   <ChevronDown size={15} className={'weekly-brief-chevron' + (briefCollapsed ? ' is-folded' : '')}/>
                 </button>
@@ -1984,12 +2365,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                                 ) : (
                                   <>
                                     <Button type="button" size="xs" variant="ghost"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => void handleToggleDismissProposal(activeWeeklyBrief, prop, false)}>
                                       暂不考虑
                                     </Button>
                                     <Button type="button" size="xs" variant="outline"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => {
                                         setAdoptEditError('')
                                         setAdoptEditDraft({
@@ -2004,9 +2385,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                                       <Pencil size={11}/>微调入库
                                     </Button>
                                     <Button type="button" size="xs"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => void handleQuickAdoptProposal(activeWeeklyBrief, prop)}>
-                                      <Check size={12}/>{proposalBusyId === prop.id ? '采纳中…' : '采纳进选题库'}
+                                      <Check size={12}/>{proposalBusyIds.has(prop.id) ? '采纳中…' : '采纳进选题库'}
                                     </Button>
                                   </>
                                 )}
@@ -2066,7 +2447,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                             <div key={dp.id} className="weekly-brief-dismissed-row">
                               <span>{sanitizeTopicWording(dp.title)}</span>
                               <Button type="button" size="xs" variant="ghost"
-                                disabled={proposalBusyId === dp.id}
+                                disabled={proposalBusyIds.has(dp.id)}
                                 onClick={() => void handleToggleDismissProposal(activeWeeklyBrief, dp, true)}>
                                 <RotateCcw size={11}/>恢复候选
                               </Button>
@@ -2153,22 +2534,146 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           </div>
         </div>}
 
-        {!agentResult && (hasAnyTypeTags || Boolean(effectiveTypeTagFilter)) && (
+        {!agentResult && (hasAnyTypeTags || Boolean(effectiveTypeTagFilter) || partitionActiveItems.length > 0 || activePartition === '参考') && (
           <div className="topic-type-filter-bar" role="group" aria-label="按内容类型标签筛选">
-            <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
-              onClick={() => setTypeTagFilter('')}>
-              全部类型
-            </button>
-            {TOPIC_TYPE_TAGS.map(tag => {
-              const cnt = typeTagCounts.get(tag) || 0
-              const active = effectiveTypeTagFilter === tag
-              return <button key={tag} type="button"
-                className={'topic-type-pill' + (active ? ' is-active' : '')}
-                onClick={() => setTypeTagFilter(active ? '' : tag)}>
-                <span>{tag}</span>
-                {cnt > 0 && <small>{cnt}</small>}
+            <div className="topic-type-pills-group">
+              <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
+                onClick={() => setTypeTagFilter('')}>
+                全部类型
               </button>
-            })}
+              {TOPIC_TYPE_TAGS.map(tag => {
+                const cnt = typeTagCounts.get(tag) || 0
+                const active = effectiveTypeTagFilter === tag
+                return <button key={tag} type="button"
+                  className={'topic-type-pill' + (active ? ' is-active' : '')}
+                  onClick={() => setTypeTagFilter(active ? '' : tag)}>
+                  <span>{tag}</span>
+                  {cnt > 0 && <small>{cnt}</small>}
+                </button>
+              })}
+            </div>
+
+            {activePartition === '参考' && periodMode !== 'deleted' && (
+              <div
+                className="topic-hide-old-sync"
+                data-active={activeHideOldSynced || undefined}
+                title="一键隐藏收藏夹同步进来的非当周发布老视频（已有成员手写推荐理由的仍保留），方便周四开会防刷屏"
+              >
+                <Switch
+                  id="topic-hide-old-sync-switch"
+                  checked={activeHideOldSynced}
+                  onCheckedChange={checked => setHideOldSynced(Boolean(checked))}
+                  label={`隐藏收藏夹老视频${oldAutoSyncedInScopeCount > 0 ? `（${oldAutoSyncedInScopeCount}）` : ''}`}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {!agentResult && appliedFilterChips.length > 0 && (
+          <div className="topic-applied-filters" role="region" aria-label="已选筛选条件">
+            <div className="topic-applied-chips">
+              {appliedFilterChips.map(chip => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className="topic-applied-chip"
+                  aria-label={`移除${chip.prefix}${chip.value}`}
+                  onClick={chip.onRemove}
+                >
+                  <span>
+                    {chip.prefix && <span className="topic-applied-prefix">{chip.prefix}</span>}
+                    {chip.value}
+                  </span>
+                  <X size={13} aria-hidden="true"/>
+                </button>
+              ))}
+              <button type="button" className="topic-applied-clear" onClick={clearAllFilters}>
+                清空全部
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(shown.length > 0 || Boolean(batchNotice)) && (
+          <div className="topic-batch-bar" data-has-selection={selectedCount > 0 || undefined}>
+            <div className="topic-batch-left">
+              {shown.length > 0 && (
+                <>
+                  <Checkbox
+                    id="topic-select-all"
+                    aria-label="全选当前列表"
+                    disabled={batchBusy}
+                    checked={allShownSelected ? true : (selectedCount > 0 ? 'indeterminate' : false)}
+                    onCheckedChange={yes => {
+                      setBatchNotice('')
+                      setSelectedIds(yes ? shown.map(row => row.id) : [])
+                    }}
+                  />
+                  <label htmlFor="topic-select-all" className="topic-select-all-label">全选当前列表</label>
+                </>
+              )}
+              <span className="topic-batch-count" aria-live="polite">
+                {selectedCount > 0
+                  ? `已选 ${selectedCount} 条`
+                  : shown.length > 0
+                    ? (appliedFilterChips.length > 0 && shown.length !== partitionScoped.length
+                      ? `筛选命中 ${shown.length} / 共 ${partitionScoped.length} 条`
+                      : `共 ${shown.length} 条`)
+                    : ''}
+              </span>
+              {selectedCount === 0 && batchNotice && (
+                <small className="topic-batch-status" role="status"><Check size={12}/>{batchNotice}</small>
+              )}
+            </div>
+
+            {selectedCount > 0 && (
+              <div className="topic-batch-actions">
+                {periodMode !== 'deleted' ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={batchBusy}
+                      onClick={() => void handleBatchFavorite()}
+                    >
+                      <Star size={13} fill={allSelectedFavorited ? 'currentColor' : 'none'}/>
+                      {allSelectedFavorited ? '批量取消收藏' : '批量标星收藏'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="topic-batch-danger-btn"
+                      disabled={batchBusy}
+                      onClick={() => setBatchDeleteConfirmIds(effectiveSelectedIds)}
+                    >
+                      <Trash2 size={13}/>批量删除归档
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={batchBusy}
+                    onClick={() => void handleBatchRestore()}
+                  >
+                    <RotateCcw size={13}/>批量恢复
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={batchBusy}
+                  onClick={() => setSelectedIds([])}
+                >
+                  取消选择
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2213,11 +2718,22 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 ''
               )
 
+            const isCardChecked = selectedIdSet.has(item.id)
+
             return <Card key={item.id} id={'topic-' + item.id} className="topic-row panel"
+              data-selected={isCardChecked || undefined}
               onClick={() => {
                 if (hasActiveTextSelection()) return
                 openDetailModal(item, false)
               }}>
+              <div className="topic-row-select" onClick={e => e.stopPropagation()}>
+                <Checkbox
+                  aria-label={`选择${displayTitle || item.title || '当前卡片'}`}
+                  checked={isCardChecked}
+                  disabled={batchBusy}
+                  onCheckedChange={yes => toggleCardSelected(item.id, Boolean(yes))}
+                />
+              </div>
               <TopicThumbBox item={item} index={idx} isTopic={isTopic} isImageNote={isImageNote} isRepoNote={isRepoNote} hasPreview={hasPreview} previewOwner={primaryRefPreviewOwner}/>
 
               <div className="topic-row-main">
@@ -2251,16 +2767,24 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 )}
 
                 {isTopic && linkedRefCards.length > 0 && (
-                  <div className="topic-linked-refs-row" onClick={e => e.stopPropagation()}>
-                    <span>组合参考：</span>
-                    {linkedRefCards.slice(0, 3).map(rc => (
-                      <button key={rc.id} type="button" className="topic-linked-ref-chip"
-                        title={`${sourceLabel(rc.url, rc)} · ${resolveDisplayTopicTitle(rc) || rc.title || '参考'}`}
-                        onClick={() => openDetailModal(rc, false)}>
-                        <Film size={11}/>
-                        <span>{sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title || '参考'}</span>
-                      </button>
-                    ))}
+                  <div className="topic-linked-refs-block" onClick={e => e.stopPropagation()}>
+                    <div className="topic-linked-refs-grid">
+                      {linkedRefCards.map((rc, rIdx) => {
+                        const note = Array.isArray(item.referenceNotes)
+                          ? item.referenceNotes.find(n => n && n.topicId === rc.id)
+                          : null
+                        return (
+                          <LinkedReferenceMiniCard
+                            key={rc.id}
+                            refCard={rc}
+                            note={note}
+                            index={rIdx}
+                            onPlayThumb={targetRef => openLinkedRefPlayer(targetRef, item)}
+                            onOpenDetail={targetRef => openDetailModal(targetRef, false)}
+                          />
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -2379,15 +2903,28 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
               <h2>{agentResult ? '选题中台没有匹配的记录' : `当前${activePartition === '选题' ? '「选题库」' : activePartition === '参考' ? '「参考库」' : '筛选'}下暂无记录`}</h2>
               <p>{agentResult
                 ? '可以换个关键词，或补充作者、平台和画面细节。'
-                : activePartition === '选题' && totalRefsCount > 0
-                  ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
-                  : periodMode === 'week' && selectedWeek !== 'all'
-                    ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
-                    : '换个成员、日期或关键词试试。'}</p>
-              {!agentResult && activePartition === '选题' && totalRefsCount > 0 && (
+                : activeHideOldSynced && oldAutoSyncedInScopeCount > 0
+                  ? `当前已隐藏 ${oldAutoSyncedInScopeCount} 条收藏夹同步的老视频，关闭上方「隐藏收藏夹老视频」开关或清空筛选即可查看。`
+                  : appliedFilterChips.length > 0
+                    ? `当前已启用 ${appliedFilterChips.length} 项筛选条件，未找到匹配的记录。`
+                    : activePartition === '选题' && totalRefsCount > 0
+                      ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
+                      : periodMode === 'week' && selectedWeek !== 'all'
+                        ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
+                        : '换个成员、日期或关键词试试。'}</p>
+              {!agentResult && (appliedFilterChips.length > 0 || (activePartition === '选题' && totalRefsCount > 0)) && (
                 <div className="topic-empty-actions">
-                  <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
-                  <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
+                  {appliedFilterChips.length > 0 && (
+                    <Button type="button" size="sm" variant="outline" onClick={clearAllFilters}>
+                      <RotateCcw size={14}/>清空全部筛选
+                    </Button>
+                  )}
+                  {activePartition === '选题' && totalRefsCount > 0 && (
+                    <>
+                      <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -2397,11 +2934,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     </div>
 
     {/* D4：同屏视频播放 + 右侧并排展示选题描述、推荐理由与团队评论（边看边写不断播） */}
-    <Dialog.Root open={Boolean(playingItem)} onOpenChange={open => { if (!open) setPlayingId(null) }}>
+    <Dialog.Root open={Boolean(playingItem)} onOpenChange={open => { if (!open) { setPlayingId(null); setPlayingParentTopicId(null) } }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay topic-player-overlay"/>
         <Dialog.Content className="topic-player-dialog" aria-describedby={undefined}>
-          {playingItem && <>
+          {playingItem && (() => {
+            const parentTopic = playingParentTopicId ? activeItemById.get(playingParentTopicId) : null
+            const siblingRefCards = parentTopic && Array.isArray(parentTopic.referenceTopicIds)
+              ? parentTopic.referenceTopicIds.map(rid => activeItemById.get(rid)).filter(Boolean)
+              : []
+            const showSiblingSwitcher = siblingRefCards.length > 1 && siblingRefCards.some(rc => rc.id === playingItem.id)
+            return <>
             <div className="topic-player-layout">
               <div className="topic-player-stage">
                 <TopicPlayer
@@ -2433,7 +2976,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 <div className="topic-player-side-toolbar">
                   <OriginalTopicLink item={playingItem} className="topic-player-tool-btn">原帖<ArrowUpRight size={13}/></OriginalTopicLink>
                   {!playingItem.deletedAt && (
-                    <button type="button" className="topic-player-tool-btn" onClick={() => { const target = playingItem; setPlayingId(null); openDetailModal(target, true) }}>
+                    <button type="button" className="topic-player-tool-btn" onClick={() => { const target = playingItem; setPlayingId(null); setPlayingParentTopicId(null); openDetailModal(target, true) }}>
                       <Pencil size={13}/>编辑
                     </button>
                   )}
@@ -2445,6 +2988,33 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
 
                 <div className="topic-player-side-scroll">
+                  {showSiblingSwitcher && (
+                    <div className="topic-player-compare-strip">
+                      <strong>同选题关联参考对照（{siblingRefCards.findIndex(rc => rc.id === playingItem.id) + 1}/{siblingRefCards.length}）</strong>
+                      <div className="topic-player-compare-list">
+                        {siblingRefCards.map((rc, sIdx) => {
+                          const isCurrent = rc.id === playingItem.id
+                          const note = Array.isArray(parentTopic.referenceNotes)
+                            ? parentTopic.referenceNotes.find(n => n && n.topicId === rc.id)
+                            : null
+                          return (
+                            <button
+                              key={rc.id}
+                              type="button"
+                              aria-pressed={isCurrent}
+                              className={'topic-player-compare-btn' + (isCurrent ? ' is-current' : '')}
+                              onClick={() => setPlayingId(rc.id)}
+                            >
+                              <span className="topic-player-compare-role">{note?.role || `参考 ${sIdx + 1}`}</span>
+                              <span className="topic-player-compare-title">
+                                {sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title || '参考'}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                   {playingItem.description && (
                     <div className="topic-player-desc-card">
                       <strong>选题描述</strong>
@@ -2461,7 +3031,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   <TopicBreakdownBlock
                     item={playingItem}
                     dark
-                    onSelectTag={(val, mode) => { setPlayingId(null); handleTagClick(val, mode) }}
+                    onSelectTag={(val, mode) => { setPlayingId(null); setPlayingParentTopicId(null); handleTagClick(val, mode) }}
                   />
                   {renderPromotedProjectsBox(playingItem, true)}
                   <TopicRecommendationsPanel item={playingItem} user={user} postAction={postAction} dark/>
@@ -2469,7 +3039,8 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
               </aside>
             </div>
-          </>}
+          </>
+          })()}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -2544,6 +3115,15 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   </div>
 
                   <div className="topic-detail-mode-quick">
+                    {detailReturnTopicId && activeItemById.has(detailReturnTopicId) && detailReturnTopicId !== selected.id && (
+                      <button
+                        type="button"
+                        className="topic-side-btn is-compact"
+                        onClick={() => openDetailModal(activeItemById.get(detailReturnTopicId), false, null)}
+                      >
+                        ← 返回正式选题
+                      </button>
+                    )}
                     {detailSaveNotice && (
                       <span className="topic-detail-saved-pill" role="status"><Check size={12}/>{detailSaveNotice}</span>
                     )}
@@ -2669,7 +3249,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                         </Button>
                       )}
                       {(selected.mediaStatus === 'ready' || Boolean(selected.mediaKey) || Boolean(selected.embedUrl && !selectedIsRepo)) && (
-                        <Button type="button" size="sm" variant="outline" onClick={() => { const id = selected.id; closeDetailModal(); setPlayingId(id) }}>
+                        <Button type="button" size="sm" variant="outline" onClick={() => openLinkedRefPlayer(selected, null)}>
                           <Play size={13}/>{selected.mediaStatus === 'ready' || selected.mediaKey ? '播放已存视频' : '站内预览播放'}
                         </Button>
                       )}
@@ -2723,23 +3303,24 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   </div>
                 )}
 
-                {Array.isArray(selected.referenceTopicIds) && selected.referenceTopicIds.length > 0 && (
+                {selectedLinkedRefCards.length > 0 && (
                   <div className="topic-detail-box">
-                    <strong>组合参考素材（{selected.referenceTopicIds.length}）</strong>
-                    <div className="weekly-brief-refs" style={{ marginTop: 8 }}>
-                      {selected.referenceTopicIds.map(rid => {
-                        const rc = activeItemById.get(rid)
+                    <strong>组合参考素材（{selectedLinkedRefCards.length}）</strong>
+                    <div className="topic-linked-refs-grid is-in-detail" style={{ marginTop: 8 }}>
+                      {selectedLinkedRefCards.map((rc, rIdx) => {
                         const note = Array.isArray(selected.referenceNotes)
-                          ? selected.referenceNotes.find(n => n && n.topicId === rid)
+                          ? selected.referenceNotes.find(n => n && n.topicId === rc.id)
                           : null
-                        if (!rc) return null
                         return (
-                          <button key={rid} type="button" className="weekly-brief-ref-pill"
-                            onClick={() => openDetailModal(rc, false)}>
-                            <span className="weekly-brief-ref-role">{note?.role || '参考'}</span>
-                            <strong>{sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title}</strong>
-                            {note?.borrowPoint && <span className="weekly-brief-ref-borrow">— {sanitizeTopicWording(note.borrowPoint)}</span>}
-                          </button>
+                          <LinkedReferenceMiniCard
+                            key={rc.id}
+                            refCard={rc}
+                            note={note}
+                            index={rIdx}
+                            showBorrowPoint
+                            onPlayThumb={targetRef => openLinkedRefPlayer(targetRef, selected)}
+                            onOpenDetail={targetRef => openDetailModal(targetRef, false, selected.id)}
+                          />
                         )
                       })}
                     </div>
@@ -2771,7 +3352,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     </Dialog.Root>
 
     {/* 从本周选题简报微调后采纳进正式选题库弹窗 */}
-    <Dialog.Root open={Boolean(adoptEditDraft)} onOpenChange={open => { if (!open && !proposalBusyId) setAdoptEditDraft(null) }}>
+    <Dialog.Root open={Boolean(adoptEditDraft)} onOpenChange={open => { if (!open && proposalBusyIds.size === 0) setAdoptEditDraft(null) }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay"/>
         <Dialog.Content className="dialog-content topic-modal">
@@ -2969,5 +3550,23 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+    <Modal
+      open={Array.isArray(batchDeleteConfirmIds) && batchDeleteConfirmIds.length > 0}
+      onOpenChange={open => { if (!open && !batchBusy) setBatchDeleteConfirmIds(null) }}
+      title="确认批量删除归档"
+      description={Array.isArray(batchDeleteConfirmIds)
+        ? `确定将选中的 ${batchDeleteConfirmIds.length} 条记录移入左侧「已删除」回收站？团队成员随时可在回收站恢复。`
+        : undefined}
+      footer={Array.isArray(batchDeleteConfirmIds) && (
+        <>
+          <Button type="button" variant="outline" size="sm" disabled={batchBusy} onClick={() => setBatchDeleteConfirmIds(null)}>
+            取消
+          </Button>
+          <Button type="button" variant="destructive" size="sm" disabled={batchBusy} onClick={() => void handleConfirmBatchDelete()}>
+            <Trash2 size={14}/>{batchBusy ? '处理中…' : `确认移入回收站（${batchDeleteConfirmIds.length}）`}
+          </Button>
+        </>
+      )}
+    />
   </section>
 }

@@ -4,11 +4,89 @@
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-.sc-dialog[data-kind=rule] :is(.cr-form, .cr-options, .cr-targets, .cr-keywords) {
+.sc-dialog[data-kind=rule] :is(.cr-form, .cr-options, .cr-targets, .cr-keywords, .cr-section-body) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--vf-4);
+  min-width: 0;
+}
+.sc-dialog[data-kind=rule] .cr-sections {
+  gap: 0;
+}
+.sc-dialog[data-kind=rule] .cr-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  border-bottom: 1px solid var(--border);
+}
+.sc-dialog[data-kind=rule] .cr-section:first-child {
+  border-top: 1px solid var(--border);
+}
+.sc-dialog[data-kind=rule] .cr-section-toggle {
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 6px;
+  border-radius: var(--vf-radius);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: transparent;
+  color: var(--foreground);
+  transition: background 0.14s;
+}
+.sc-dialog[data-kind=rule] .cr-section-toggle:hover {
+  background: var(--accent);
+}
+.sc-dialog[data-kind=rule] .cr-section-title {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.sc-dialog[data-kind=rule] .cr-section-summary {
+  font-size: 13px;
+  color: var(--muted-foreground);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.sc-dialog[data-kind=rule] .cr-section-arrow {
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+.sc-dialog[data-kind=rule] .cr-section-toggle[aria-expanded=true] .cr-section-arrow {
+  transform: rotate(90deg);
+}
+.sc-dialog[data-kind=rule] .cr-section-body {
+  padding: 4px 6px 20px;
+}
+@container capture-rule (width < 380px) {
+  .sc-dialog[data-kind=rule] .cr-section-toggle {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 3px;
+    padding: 12px 2px;
+  }
+  .sc-dialog[data-kind=rule] .cr-section-summary {
+    grid-column: 1;
+    grid-row: 2;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  .sc-dialog[data-kind=rule] .cr-section-arrow {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .sc-dialog[data-kind=rule] .cr-section-body {
+    padding: 4px 2px 18px;
+  }
 }
 .sc-dialog[data-kind=rule] :is(.cr-targets, .cr-keywords) { gap: var(--vf-2) }
 .sc-dialog[data-kind=rule] :is(.cr-targets, .cr-keywords) > button { justify-self: start }

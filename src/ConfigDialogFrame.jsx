@@ -15,7 +15,7 @@ const icons = {
 
 export default function ConfigDialogFrame({
   open, onOpenChange, kind, title, description, switchChecked, switchLabel, onSwitchChange,
-  sections, section, onSectionChange, saving, dirty, canSave = dirty, error,
+  sections = [], section, onSectionChange, saving, dirty, canSave = dirty, error,
   onSubmit, onDelete, children,
 }) {
   const [confirm, setConfirm] = useState('')
@@ -24,7 +24,8 @@ export default function ConfigDialogFrame({
   const trigger = useRef(null)
   const lastControl = useRef(null)
   const deleting = confirm === 'delete'
-  const current = sections.find(item => item.id === section)
+  const hasSidebar = Array.isArray(sections) && sections.length > 0
+  const current = hasSidebar ? sections.find(item => item.id === section) : null
   useLayoutEffect(() => {
     panel.current?.scrollTo(0, 0)
     if (!open) setConfirm('')
@@ -96,21 +97,25 @@ export default function ConfigDialogFrame({
               <Switch label={switchLabel} checked={switchChecked} disabled={saving} onCheckedChange={onSwitchChange}/>
               <Dialog.Close type="button" aria-label="关闭弹窗" className="sc-close" disabled={saving}><X size={18}/></Dialog.Close>
             </header>
-            <div className="sc-content" inert={saving}>
-              <nav aria-label="设置栏目">
-                {sections.map(({ id, label }) => {
-                  const Icon = icons[id]
-                  return <button type="button" key={id} aria-current={section === id ? 'page' : undefined}
-                    onClick={() => onSectionChange(id)}><Icon size={16}/>{label}</button>
-                })}
-              </nav>
-              <div className="sc-mobile">
-                <Select aria-label="设置栏目" value={section} onChange={e => onSectionChange(e.target.value)}>
-                  {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-                </Select>
-              </div>
-              <section className="sc-panel" data-section={section} ref={panel} aria-label={current.label}>
-                <h3>{current.label}</h3>
+            <div className={'sc-content' + (hasSidebar ? '' : ' is-single')} inert={saving}>
+              {hasSidebar && (
+                <>
+                  <nav aria-label="设置栏目">
+                    {sections.map(({ id, label }) => {
+                      const Icon = icons[id]
+                      return <button type="button" key={id} aria-current={section === id ? 'page' : undefined}
+                        onClick={() => onSectionChange(id)}><Icon size={16}/>{label}</button>
+                    })}
+                  </nav>
+                  <div className="sc-mobile">
+                    <Select aria-label="设置栏目" value={section} onChange={e => onSectionChange(e.target.value)}>
+                      {sections.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                    </Select>
+                  </div>
+                </>
+              )}
+              <section className="sc-panel" data-section={hasSidebar ? section : 'all'} ref={panel} aria-label={current?.label || title}>
+                {hasSidebar && current && <h3>{current.label}</h3>}
                 {children}
               </section>
             </div>

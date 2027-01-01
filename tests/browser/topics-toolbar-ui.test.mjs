@@ -117,10 +117,10 @@ if (window.innerWidth >= 1024 && ruleIconLink && favBtn) {
   }
 }
 
-// 3. 校验网页端模式（无 vfFavoriteReader 桥接）与桌面桥接模式弹窗文案、无效开关隐藏、成功/失败提示样式与防重复渲染
+// 3. 校验网页端模式（无 vfFavoriteReader 桥接）与桌面桥接模式：仅保留抖音/小红书 3 个平台选项、不出现 YouTube 与 2000 赞门槛描述、网页端引导 Mac 桌面端使用 Ego Lite
 delete window.vfFavoriteReader
 favBtn?.click()
-await sleep(60)
+for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
 let webModal = document.querySelector('.vf-modal[role="dialog"]')
 if (!webModal) {
   issues.push('web mode clicking favorite-sync-btn did not open modal')
@@ -129,74 +129,52 @@ if (!webModal) {
   if (webText.includes('读取本机 Ego Lite')) {
     issues.push('web modal description should not hardcode 读取本机 Ego Lite')
   }
+  if (webText.includes('2000') || webText.includes('YouTube') || webText.includes('派发节点')) {
+    issues.push('web modal should not mention 2000 likes threshold or YouTube dispatch: ' + webText)
+  }
+  if (!webText.includes('不限点赞数') || !webText.includes('Mac 桌面端') || !webText.includes('Ego Lite')) {
+    issues.push('web modal missing no-like-limit copy or Mac desktop Ego Lite hint: ' + webText)
+  }
   if (webText.includes('清空本机已跳过记录')) {
     issues.push('web modal should hide non-functional clearCache checkbox')
   }
-  const ytRadio = Array.from(webModal.querySelectorAll('button[role="radio"]')).find(b => b.textContent.includes('仅 YouTube'))
-  ytRadio?.click()
-  await sleep(40)
-  const ytModalText = webModal.innerText || ''
-  if (ytModalText.includes('近 3 个月') || ytModalText.includes('小红书图文')) {
-    issues.push('YouTube scope skipThemeFilter label has mismatched 3-month/XHS copy: ' + ytModalText)
+  const radioLabels = Array.from(webModal.querySelectorAll('button[role="radio"]')).map(b => b.textContent.trim())
+  if (JSON.stringify(radioLabels) !== JSON.stringify(['抖音 + 小红书', '仅抖音', '仅小红书'])) {
+    issues.push('unexpected platform radios in FavoriteSync modal: ' + JSON.stringify(radioLabels))
   }
-  if (ytModalText.includes('点击右下角「派发节点同步 YouTube」')) {
-    issues.push('YouTube scope alert redundantly repeats primary button text')
+  const webStartBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('开始读取'))
+  if (!webStartBtn || !webStartBtn.disabled) {
+    issues.push('web modal 开始读取 button should be disabled when bridge is absent')
   }
-  // 3a. 先勾选 skipThemeFilter 触发模拟派发失败：仅在弹窗内展示 error Alert，弹窗背后不重复渲染 .favorite-report
-  const skipCheck = webModal.querySelector('.vf-checkbox')
-  skipCheck?.click()
-  await sleep(30)
-  const dispatchBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('派发节点同步 YouTube'))
-  dispatchBtn?.click()
-  for (let i = 0; i < 80 && !webModal.querySelector('.vf-alert[data-tone="error"]'); i++) await sleep(25)
-  if (!webModal.querySelector('.vf-alert[data-tone="error"]')) {
-    issues.push('dispatch error should render Alert[data-tone=error] inside modal')
-  }
-  if (document.querySelector('.favorite-report')) {
-    issues.push('dispatch error should not duplicate in background .favorite-report while modal is open')
-  }
-  // 3b. 取消勾选 skipThemeFilter 触发成功派发：弹窗自动关闭、主界面出现 .favorite-report；重开弹窗不出现红字 .form-error 且不内外重复渲染
-  skipCheck?.click()
-  await sleep(30)
-  dispatchBtn?.click()
-  for (let i = 0; i < 80 && !document.querySelector(".favorite-report"); i++) await sleep(25)
-  if (document.querySelector('.vf-modal[role="dialog"]')) {
-    issues.push('modal should close after successful YouTube remote dispatch')
-  }
-  if (!document.querySelector('.favorite-report')?.innerText.includes('已派发 Mac mini')) {
-    issues.push('main page should show YouTube dispatch report banner after modal closes')
-  }
-  favBtn?.click()
-  await sleep(60)
-  webModal = document.querySelector('.vf-modal[role="dialog"]')
-  if (webModal?.querySelector('.form-error') || webModal?.querySelector('.vf-alert[data-tone="error"]')) {
-    issues.push('reopening modal after successful dispatch must not render error/red text')
-  }
-  if (document.querySelector('.favorite-report')) {
-    issues.push('background .favorite-report must not duplicate while modal is open')
-  }
-  Array.from(webModal?.querySelectorAll('button') || []).find(b => b.textContent.trim() === '取消')?.click()
+  Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.trim() === '取消')?.click()
   await sleep(50)
-  document.querySelector('.favorite-report button[aria-label="关闭同步结果"]')?.click()
-  await sleep(30)
 }
 
-// 3c. 桌面桥接模式（window.vfFavoriteReader）：显示「清空本机已跳过记录」复选框，启动同步出现 .favorite-report 时规则图标仍稳居原行
+// 3c. 桌面桥接模式（window.vfFavoriteReader）：显示「不过滤主题关键词」「清空本机已跳过记录」双勾选项，不展示 YouTube 与 2000 赞门槛，启动同步出现 .favorite-report 时规则图标仍稳居原行
 let postedBridgePayload = null
 window.vfFavoriteReader = { postMessage(msg) { postedBridgePayload = msg } }
 favBtn?.click()
-await sleep(60)
+for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
 const favModal = document.querySelector('.vf-modal[role="dialog"]')
 if (!favModal || !favModal.innerText.includes('一键读取收藏夹') || !favModal.innerText.includes('同步平台')) {
   issues.push('clicking favorite-sync-btn did not open settings modal')
 }
-if (!favModal?.innerText.includes('清空本机已跳过记录')) {
-  issues.push('desktop bridge modal should render clearCache checkbox')
+if (!favModal?.innerText.includes('清空本机已跳过记录') || !favModal?.innerText.includes('不过滤主题关键词')) {
+  issues.push('desktop bridge modal should render both skipThemeFilter and clearCache checkboxes')
+}
+if (favModal?.innerText.includes('2000') || favModal?.innerText.includes('YouTube')) {
+  issues.push('desktop bridge modal should not show 2000 threshold or YouTube: ' + favModal?.innerText)
+}
+if (favModal && favModal.scrollWidth > favModal.clientWidth + 1) {
+  issues.push('FavoriteSync modal horizontal overflow at ' + window.innerWidth + ': ' + favModal.scrollWidth + ' > ' + favModal.clientWidth)
 }
 const ruleTopBeforeSync = ruleIconLink?.getBoundingClientRect().top
 const startSyncBtn = Array.from(favModal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))
 startSyncBtn?.click()
 await sleep(60)
+if (JSON.stringify(postedBridgePayload?.platforms) !== JSON.stringify(['douyin', 'xiaohongshu'])) {
+  issues.push('expected default bridge platforms [douyin, xiaohongshu], got ' + JSON.stringify(postedBridgePayload?.platforms))
+}
 if (!postedBridgePayload?.known?.includes('douyin:8300000000000000399') || !postedBridgePayload?.known?.includes('xiaohongshu:67a000000000000000000398')) {
   issues.push('bridge known payload missed short-link items with sourcePostId: ' + JSON.stringify(postedBridgePayload?.known))
 }
@@ -206,12 +184,17 @@ if (!postedBridgePayload?.repair?.includes('xiaohongshu:67a000000000000000000398
 const reportBanner = document.querySelector('.favorite-report')
 if (!reportBanner) {
   issues.push('starting sync did not render .favorite-report')
-} else if (ruleIconLink) {
-  const favTopDuring = favBtn.getBoundingClientRect().top
-  const ruleTopDuring = ruleIconLink.getBoundingClientRect().top
-  const repTop = reportBanner.getBoundingClientRect().top
-  if (Math.abs(favTopDuring - ruleTopDuring) > 1 || Math.abs(ruleTopBeforeSync - ruleTopDuring) > 1 || repTop <= ruleTopDuring) {
-    issues.push('ruleIconLink pushed below favorite-report: fav=' + favTopDuring + ' rule=' + ruleTopDuring + ' rep=' + repTop)
+} else {
+  if (reportBanner.innerText.includes('2000') || reportBanner.innerText.includes('YouTube')) {
+    issues.push('favorite-report should not show 2000 threshold or YouTube: ' + reportBanner.innerText)
+  }
+  if (ruleIconLink) {
+    const favTopDuring = favBtn.getBoundingClientRect().top
+    const ruleTopDuring = ruleIconLink.getBoundingClientRect().top
+    const repTop = reportBanner.getBoundingClientRect().top
+    if (Math.abs(favTopDuring - ruleTopDuring) > 1 || Math.abs(ruleTopBeforeSync - ruleTopDuring) > 1 || repTop <= ruleTopDuring) {
+      issues.push('ruleIconLink pushed below favorite-report: fav=' + favTopDuring + ' rule=' + ruleTopDuring + ' rep=' + repTop)
+    }
   }
 }
 window.__vfFavorites?.(btoa(JSON.stringify({ done: true, stopped: true })))
@@ -314,7 +297,10 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
   const files = new Map(output.map(file => [file.fileName, file]))
   const server = createServer((req, res) => serve(req, res, files))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => server.close())
+  t.after(() => new Promise(resolve => {
+    server.closeAllConnections?.()
+    server.close(resolve)
+  }))
 
   for (const width of [1440, 1024, 780, 390, 320]) {
     const url = 'http://127.0.0.1:' + server.address().port + '/#topics'
@@ -322,7 +308,7 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
     assert.deepEqual(JSON.parse(stdout), [], 'width ' + width + ': ' + stdout)
   }
 
-  // 普通团队成员（无 monitor 权限，有 topics 权限）在网页端切换「仅 YouTube」并点击「派发节点同步 YouTube」正常可用
+  // 普通团队成员在网页端打开「一键读取收藏夹」：仅展示抖音/小红书选项与桌面端 Ego Lite 提示，无远程派发 YouTube 按钮
   serveAsMember = true
   const memberScriptPath = join(dir, 'check-member.js')
   await writeFile(memberScriptPath, `
@@ -334,22 +320,15 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
       issues.push('non-admin member should not see ops monitor rule link')
     }
     document.querySelector('.favorite-sync-btn')?.click()
-    await sleep(60)
+    for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
     let modal = document.querySelector('.vf-modal[role="dialog"]')
-    const ytBtn = Array.from(modal?.querySelectorAll('button[role="radio"]') || []).find(b => b.textContent.includes('仅 YouTube'))
-    ytBtn?.click()
-    await sleep(40)
-    const dispatchBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('派发节点同步 YouTube'))
-    if (!dispatchBtn || dispatchBtn.disabled) {
-      issues.push('member with topics access should have enabled 派发节点同步 YouTube button')
+    const modalText = modal?.innerText || ''
+    if (modalText.includes('YouTube') || modalText.includes('派发节点')) {
+      issues.push('member web modal should not show YouTube or remote dispatch: ' + modalText)
     }
-    dispatchBtn?.click()
-    for (let i = 0; i < 80 && !document.querySelector(".favorite-report"); i++) await sleep(25)
-    if (document.querySelector('.vf-modal[role="dialog"]')) {
-      issues.push('member YouTube dispatch should close modal on 200')
-    }
-    if (!document.querySelector('.favorite-report')?.innerText.includes('已派发 Mac mini')) {
-      issues.push('member YouTube dispatch should show confirmation banner')
+    const startBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))
+    if (!startBtn || !startBtn.disabled) {
+      issues.push('member web modal 开始读取 should be disabled without desktop bridge')
     }
     window.navigationIssues = issues
   `)
