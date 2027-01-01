@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, Copy, Eye, Film, Flame,
-  FolderPlus, Heart, Image as ImageIcon, Layers, Lightbulb, Link2, MessageCircle, MessageSquare,
+  FolderPlus, Heart, Image as ImageIcon, Layers, Lightbulb, Link2, MessageCircle, MessageSquare, Mic,
   Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Send, SlidersHorizontal, Smartphone, Sparkles, Star, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
@@ -572,7 +572,7 @@ function TopicCommentsPanel({ item, user, postAction, dark = false }) {
   </div>
 }
 
-export default function TopicLibrary({ onPanel, members = [], refreshAuth, projects = [], onWorkspaceUpdated }) {
+export default function TopicLibrary({ onPanel, members = [], refreshAuth, projects = [], onWorkspaceUpdated, meetingState = null }) {
   const { user, pages } = useAccount()
   const [nowTick, setNowTick] = useState(() => Date.now())
   const currentWeek = useMemo(() => topicWeekStart(new Date(nowTick)), [nowTick])
@@ -1115,6 +1115,41 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const visibleItems = shown.slice(0, visibleLimit)
   const playingItem = allItems.find(item => item.id === playingId) || null
   const selected = allItems.find(item => item.id === selectedId) || null
+  const liveMeeting = meetingState?.activeMeeting?.status === 'live' ? meetingState.activeMeeting : null
+
+  // 选题会进行中且本人是当前投屏人时，点开视频播放或选题详情自动记入会议时间轴
+  useEffect(() => {
+    if (!playingItem || !meetingState) return
+    void meetingState.focusTopic(playingItem, 'play')
+  }, [playingItem?.id, liveMeeting?.id, liveMeeting?.presenterId])
+
+  useEffect(() => {
+    if (!selected || !meetingState) return
+    void meetingState.focusTopic(selected, 'detail')
+  }, [selected?.id, liveMeeting?.id, liveMeeting?.presenterId])
+
+  // 接收会议纪要回填后的最新选题快照
+  useEffect(() => {
+    if (!meetingState?.lastAppliedTopics) return
+    setLibrary(cur => mergeTopicsLibrarySnapshot(cur, meetingState.lastAppliedTopics))
+  }, [meetingState?.lastAppliedTopics])
+
+  // 从选题会记录弹窗跳转查看某条选题详情或直接发起定题立项
+  useEffect(() => {
+    const targetId = meetingState?.pendingOpenTopicId
+    if (!targetId || !allItems.length) return
+    const hit = allItems.find(row => row.id === targetId)
+    meetingState.consumePendingOpenTopic()
+    if (hit) openDetailModal(hit, false)
+  }, [meetingState?.pendingOpenTopicId, allItems])
+
+  useEffect(() => {
+    const req = meetingState?.pendingPromote
+    if (!req?.topicId || !allItems.length) return
+    const hit = allItems.find(row => row.id === req.topicId)
+    meetingState.consumePendingPromote()
+    if (hit) openPromoteModal(hit, null, req.meetingNote)
+  }, [meetingState?.pendingPromote, allItems])
   const activeItemById = useMemo(() => {
     const map = new Map()
     for (const it of activeItems) {
@@ -1512,7 +1547,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }
 
   // 打开「定题立项」弹窗（D6 支持关联多个项目）
-  function openPromoteModal(item, event) {
+  function openPromoteModal(item, event, overrideMeetingNote = undefined) {
     event?.stopPropagation()
     const alreadyPromoted = linkedPromotedProjects(item, projects)
     const suffix = alreadyPromoted.length > 0 ? `（第 ${alreadyPromoted.length + 1} 期）` : ''
@@ -1535,7 +1570,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       reviewerId: '',
       end: '',
       endPeriod: 'pm',
-      meetingNote: item.meetingNote || '',
+      meetingNote: overrideMeetingNote !== undefined ? overrideMeetingNote : (item.meetingNote || ''),
     })
   }
 
@@ -2201,7 +2236,10 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 ''
               )
 
-            return <Card key={item.id} id={'topic-' + item.id} className="topic-row panel"
+            const isCurrentlySpeaking = Boolean(liveMeeting && liveMeeting.currentTopicId === item.id)
+            const canMarkSpeaking = Boolean(liveMeeting && liveMeeting.presenterId === user?.id && !isCurrentlySpeaking && !item.deletedAt)
+
+            return <Card key={item.id} id={'topic-' + item.id} className={'topic-row panel' + (isCurrentlySpeaking ? ' is-meeting-speaking' : '')}
               onClick={() => {
                 if (hasActiveTextSelection()) return
                 openDetailModal(item, false)
@@ -2226,6 +2264,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                       {t}
                     </button>
                   ))}
+                  {isCurrentlySpeaking && (
+                    <span className="topic-live-speaking-chip" role="status"><i aria-hidden="true"/>正在讲</span>
+                  )}
                   {item.meetingDecision && <span className={'topic-decision-chip' + (item.meetingDecision === '已定题' ? ' is-approved' : '')}>会议：{item.meetingDecision}</span>}
                   {(item.parseStatus === 'parsing' || enrichingId === item.id) && (
                     <span className="topic-parsing-chip"><RefreshCw size={11} className="spin"/>读取中…</span>
@@ -2291,7 +2332,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
 
                 {item.url && (
                   <div className="topic-row-foot" onClick={e => e.stopPropagation()}>
-                    <OriginalTopicLink className="topic-row-link" item={item}>
+                    <OriginalTopicLink className="topic-row-link" item={item} onTrackOpen={target => meetingState?.focusTopic(target, 'source')}>
                       <Link2 size={12}/><span>打开原帖</span><ArrowUpRight size={12}/>
                     </OriginalTopicLink>
                   </div>
@@ -2299,6 +2340,16 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
               </div>
 
               <div className="topic-row-side" onClick={e => e.stopPropagation()}>
+                {canMarkSpeaking && (
+                  <button
+                    type="button"
+                    className="topic-side-btn is-speaking-mark"
+                    title="将这条内容记入选题会当前正在讨论的视频"
+                    onClick={e => { e.stopPropagation(); void meetingState?.focusTopic(item, 'manual') }}
+                  >
+                    <Mic size={13}/><span>设为在讲</span>
+                  </button>
+                )}
                 {!item.deletedAt && (
                   isTopic ? (
                     <button type="button" className="topic-side-btn is-promote" onClick={e => openPromoteModal(item, e)}>
@@ -2419,7 +2470,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
 
                 <div className="topic-player-side-toolbar">
-                  <OriginalTopicLink item={playingItem} className="topic-player-tool-btn">原帖<ArrowUpRight size={13}/></OriginalTopicLink>
+                  <OriginalTopicLink item={playingItem} className="topic-player-tool-btn" onTrackOpen={target => meetingState?.focusTopic(target, 'source')}>原帖<ArrowUpRight size={13}/></OriginalTopicLink>
                   {!playingItem.deletedAt && (
                     <button type="button" className="topic-player-tool-btn" onClick={() => { const target = playingItem; setPlayingId(null); openDetailModal(target, true) }}>
                       <Pencil size={13}/>编辑
@@ -2646,7 +2697,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   )}
                   <div className="topic-detail-hero-body">
                     <div className="topic-detail-top-actions">
-                      <OriginalTopicLink className="topic-detail-source" item={selected}>
+                      <OriginalTopicLink className="topic-detail-source" item={selected} onTrackOpen={target => meetingState?.focusTopic(target, 'source')}>
                         <Link2 size={15}/><span>{(selected.url || '无外链原创选题').split('?xsec_token=')[0]}</span>{selected.url && <ArrowUpRight size={15}/>}
                       </OriginalTopicLink>
                       {selectedIsRepo && selected.permanentSearchUrl && selected.permanentSearchUrl !== selected.url && (

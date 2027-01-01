@@ -47,7 +47,7 @@ async function read(item, open = false) {
   return result
 }
 
-export function OriginalTopicLink({ item, children, ...props }) {
+export function OriginalTopicLink({ item, children, onTrackOpen, ...props }) {
   const [busy, setBusy] = useState(false)
   if (!item.url && !item.resolvedUrl) {
     return <span {...props}>原创选题</span>
@@ -60,6 +60,7 @@ export function OriginalTopicLink({ item, children, ...props }) {
     : red ? post.link : item.url
   async function open(event) {
     event.stopPropagation()
+    onTrackOpen?.(item)
     if (!red || !reader()) return
     event.preventDefault()
     if (busy) return
