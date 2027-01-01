@@ -16,6 +16,7 @@ import { categories, colors, dateRange, kinds, monthLabel, projectCategories, pr
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
 import CooperationSync from './CooperationSync.jsx'
+import WechatBusiness from './WechatBusiness.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
 import { CoverWorkspace } from './Creation.jsx'
@@ -1201,7 +1202,11 @@ function App() {
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
               <Timeline data={data} filters={filters}
-                syncControl={projects => <CooperationSync projects={projects} request={request} refresh={refresh} editProject={editProject}/>} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
+                syncControl={projects => <>
+                  {page === 'timeline' && user?.isSuperAdmin === true &&
+                    <WechatBusiness key={user.id} user={user} projects={data.projects} stages={data.stages} request={request} refresh={refresh}/>}
+                  <CooperationSync projects={projects} request={request} refresh={refresh} editProject={editProject}/>
+                </>} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}
         </> : <Card className="panel empty">{problem ? <><p>{problem}</p><Button variant="outline" onClick={() => refresh().catch(error => setProblem(error.message))}>重新读取</Button></> : '正在读取项目…'}</Card>}
