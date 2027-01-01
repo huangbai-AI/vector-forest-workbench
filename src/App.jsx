@@ -75,7 +75,7 @@ const pages = [
   ['expenses', '报销', Receipt, '提交有发票或无发票报销。'],
   ['attendance', '请假加班', Clock, '填报加班工时与休假申请。'],
   ['feedback', '问题反馈', MessageSquarePlus, '提交工作台问题、体验优化与功能建议，随时跟进处理进度。'],
-  ['monitor', '运维监控', MonitorIcon, '设备与云服务、平台账号、任务配置、队列运行记录与身份配置。'],
+  ['monitor', '运维监控', MonitorIcon, '设备与云服务、监控平台、任务配置、队列运行记录与身份配置。'],
 ]
 const emptyFilters = { owner: '', type: '', status: '', query: '' }
 const projectScopedPages = new Set(['studio', 'review', 'cover', 'analytics'])
@@ -361,7 +361,7 @@ function App() {
   const visiblePages = useMemo(
     () => pages.filter(([key]) => visibleModuleSet.has(key)).map(item =>
       item[0] === 'monitor' && !isUserSuperAdmin(user)
-        ? [...item.slice(0, 3), '设备与云服务、平台账号、任务配置与队列运行记录。']
+        ? [...item.slice(0, 3), '设备与云服务、监控平台、任务配置与队列运行记录。']
         : item),
     [visibleModuleSet, user],
   )
