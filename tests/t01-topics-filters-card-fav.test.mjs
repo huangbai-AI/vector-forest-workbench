@@ -259,7 +259,7 @@ test('收藏切换修复：兼容历史错位空 favoriteIds、幂等目标态�
   }
 })
 
-test('WebKit 多宽度实机校验：「本周」标签零截断、平台与来源合并正交筛选、右侧详情/编辑合一弹窗及收藏即时联动', { skip: process.platform !== 'darwin' }, async t => {
+test('WebKit 多宽度实机校验：时间下拉框与筛选展开、平台与来源合并正交筛选、右侧详情/编辑合一弹窗及收藏即时联动', { skip: process.platform !== 'darwin' }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vf-t01-webkit-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
 
@@ -430,31 +430,21 @@ test('WebKit 多宽度实机校验：「本周」标签零截断、平台与来�
     while (!document.querySelector('.topic-toolbar')) await sleep(25)
     await sleep(60)
 
-    // 窄屏下先展开左侧时间折叠菜单以测量「本周」标签几何边界
-    const mobileToggle = document.querySelector('.topic-period-mobile-toggle')
-    if (mobileToggle && getComputedStyle(mobileToggle).display !== 'none') {
-      mobileToggle.click()
-      await sleep(40)
+    // 时间与收藏统一入口；默认只显示本周选择，不占用侧栏。
+    const periodSelect = document.querySelector('.topic-period-select')
+    const periodOptions = Array.from(periodSelect?.options || []).map(o => o.value)
+    if (!periodSelect?.selectedOptions[0]?.textContent.includes('本周') ||
+        !['week:all','month:all','favorites','deleted'].every(value => periodOptions.includes(value))) {
+      issues.push('missing current week or archive options: ' + JSON.stringify(periodOptions))
     }
-
-    // 1. 核验「本周」胶囊完整显示零截断（scrollWidth <= clientWidth + 1，且不被父容器右边界裁切）
-    const weekBadge = document.querySelector('.topic-period-item em')
-    if (!weekBadge || weekBadge.textContent.trim() !== '本周') {
-      issues.push('missing 本周 badge in week list')
-    } else {
-      const br = weekBadge.getBoundingClientRect()
-      const btnR = weekBadge.closest('.topic-period-item').getBoundingClientRect()
-      const countR = weekBadge.closest('.topic-period-item').querySelector('small').getBoundingClientRect()
-      if (br.width < 20 || weekBadge.scrollWidth > weekBadge.clientWidth + 1) {
-        issues.push('本周 badge internally clipped: width=' + br.width + ' scrollW=' + weekBadge.scrollWidth + ' clientW=' + weekBadge.clientWidth)
-      }
-      if (br.right > countR.left + 1 || br.right > btnR.right) {
-        issues.push('本周 badge overlaps count or button edge: badgeRight=' + br.right + ' countLeft=' + countR.left)
-      }
-      const dateLbl = weekBadge.closest('.topic-period-item').querySelector('.topic-period-item-label')
-      if (window.innerWidth >= 1024 && dateLbl && dateLbl.scrollWidth > dateLbl.clientWidth + 1) {
-        issues.push('desktop week date label truncated: scrollW=' + dateLbl.scrollWidth + ' clientW=' + dateLbl.clientWidth)
-      }
+    const periodRect = periodSelect?.getBoundingClientRect()
+    if (!periodRect || periodRect.width < 100 || periodRect.right > window.innerWidth + 1) {
+      issues.push('time picker is clipped or too narrow')
+    }
+    if (document.querySelector('.topic-collect-form')?.getBoundingClientRect().height ||
+        document.querySelector('.weekly-brief-card')) issues.push('entry and brief must start collapsed')
+    if (!document.querySelector('.topic-result-bar')?.textContent.includes('共 5 条')) {
+      issues.push('initial result count must include all five references')
     }
 
     // 2. 核验卡片底部不再有零散的「详情」「编辑」按钮，统一移入右侧 .topic-row-side
@@ -468,6 +458,10 @@ test('WebKit 多宽度实机校验：「本周」标签零截断、平台与来�
     }
 
     // 3. 核验「平台筛选」已合并 GitHub/HelloGitHub -> GitHub，小红书视频/图文 -> 小红书
+    const filtersBtn = document.querySelector('.topic-primary-filters > button[aria-expanded]')
+    if (filtersBtn?.getAttribute('aria-expanded') !== 'false') issues.push('secondary filters should start closed')
+    filtersBtn?.click()
+    await sleep(40)
     const platSel = document.querySelector('select[aria-label="平台筛选"]')
     const platValues = Array.from(platSel?.options || []).map(o => o.value)
     if (!platValues.includes('GitHub') || platValues.includes('HelloGitHub')) {
@@ -503,17 +497,22 @@ test('WebKit 多宽度实机校验：「本周」标签零截断、平台与来�
     if (document.querySelectorAll('.topic-row').length !== 1) {
       issues.push('orthogonal YouTube + 点赞与收藏 filter should show 1 card, got ' + document.querySelectorAll('.topic-row').length)
     }
-    platSel.value = ''
-    platSel.dispatchEvent(new Event('change', { bubbles: true }))
-    srcSel.value = ''
-    srcSel.dispatchEvent(new Event('change', { bubbles: true }))
+    filtersBtn.click()
     await sleep(40)
+    if (!filtersBtn.textContent.includes('1') || document.querySelector('.topic-more-filters')) {
+      issues.push('active secondary filter count should remain visible when closed')
+    }
+    const clearBtn = Array.from(document.querySelectorAll('.topic-result-bar button')).find(b => b.textContent.includes('清空筛选'))
+    clearBtn?.click()
+    await sleep(40)
+    if (srcSel.value !== '' || document.querySelectorAll('.topic-row').length !== 5) {
+      issues.push('clear filters must restore all five references')
+    }
 
     // 5. 仅在 1440px 下执行有状态写操作（收藏点击即时切换 + 我的收藏库计数同步 + 右侧「详情 / 编辑」同一弹窗内切换编辑并保存）
     if (window.innerWidth === 1440) {
-      const favCountEl = () => Array.from(document.querySelectorAll('.topic-period-extra .topic-period-item'))
-        .find(b => b.textContent.includes('收藏'))?.querySelector('small')
-      const beforeFavCount = Number(favCountEl()?.textContent || 0)
+      const favCount = () => Number(document.querySelector('.topic-period-select option[value="favorites"]')?.textContent.split('·').at(-1))
+      const beforeFavCount = favCount()
       const favBtn = document.querySelector('.topic-row .topic-row-side .topic-side-btn[aria-pressed]')
       if (!favBtn || favBtn.getAttribute('aria-pressed') !== 'false') {
         issues.push('initial favorite button state unexpected')
@@ -524,7 +523,7 @@ test('WebKit 多宽度实机校验：「本周」标签零截断、平台与来�
         if (updatedBtn?.getAttribute('aria-pressed') !== 'true' || !updatedBtn.textContent.includes('已收藏')) {
           issues.push('clicking favorite button did not switch to 已收藏')
         }
-        const afterFavCount = Number(favCountEl()?.textContent || 0)
+        const afterFavCount = favCount()
         if (afterFavCount !== beforeFavCount + 1) {
           issues.push('我的收藏库 count did not increment: ' + beforeFavCount + ' -> ' + afterFavCount)
         }

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
+import { Select } from './components/ui/controls.jsx'
 import { FileDrop } from './FileDrop.jsx'
 import {
   accountSparkline, accountValues, addSeparate, chartTicks, computeWorkBenchmark,
@@ -1465,13 +1466,20 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
               ? `后台快照 · ${platformCoverage}/${platforms.length} 平台有数据`
               : '暂无后台快照'}
         </span>
-        <Button size="sm" variant="outline" onClick={() => setImportOpen(v => !v)} aria-expanded={importOpen}>
+        {!sample && (snapshot?.end || snapshot?.date) && (
+          <small className={'analytics-date-source' + (lagDays > 2 ? ' is-stale' : '')}>
+            {lagDays > 2
+              ? `数据截止 ${snapshot.end || snapshot.date}（已滞后 ${lagDays} 天，建议同步最新数据）`
+              : `数据截止 ${snapshot.end || snapshot.date}`}
+          </small>
+        )}
+        <Button variant="outline" onClick={() => setImportOpen(v => !v)} aria-expanded={importOpen}>
           <Upload size={14}/>{localSyncCapable ? '同步 / 导入' : '导入数据'}
         </Button>
-        <Button size="sm" variant="outline" onClick={() => refresh(false)} disabled={loading}>
+        <Button variant="outline" onClick={() => refresh(false)} disabled={loading}>
           <RefreshCw size={14}/>{loading ? '刷新中…' : '刷新'}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => switchMode(sample ? 'backend' : 'sample')}>
+        <Button variant="ghost" onClick={() => switchMode(sample ? 'backend' : 'sample')}>
           {sample ? '查看后台快照' : '查看示例数据'}
         </Button>
       </div>
@@ -1511,32 +1519,28 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
           </button>
         ))}
       </div>
-      {period === 'custom' && (
+      {period === 'custom' ? (
         <div className="analytics-custom-dates">
           <input type="date" className="analytics-input" aria-label="起始日期" value={customFrom || range.from} onChange={e => setCustomFrom(e.target.value)}/>
           <span>至</span>
           <input type="date" className="analytics-input" aria-label="截止日期" value={customTo || range.to} onChange={e => setCustomTo(e.target.value)}/>
         </div>
+      ) : (
+        <span className="analytics-dates">
+          <CalendarDays size={15}/>
+          {normalizedData.end || period === 'all' ? formatRangeLabel(range) : '暂无统计周期'}
+        </span>
       )}
-      <span className="analytics-dates">
-        <CalendarDays size={15}/>
-        {normalizedData.end || period === 'all' ? formatRangeLabel(range) : '暂无统计周期'}
-      </span>
-      <select className="analytics-select" aria-label="平台筛选" value={platform} onChange={event => switchPlatform(event.target.value)}>
-        <option value="">全部平台</option>
-        {platforms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-      <select className="analytics-select" aria-label="账号筛选" value={account} onChange={event => { setAccount(event.target.value); setInspectedAccount(event.target.value) }}>
-        <option value="">全部账号</option>
-        {platformAccounts.map(item => <option key={item.id} value={item.id}>{item.name} · {platformMap[item.platform]?.name}</option>)}
-      </select>
-      {!sample && (snapshot?.end || snapshot?.date) && (
-        <small className={'analytics-date-source' + (lagDays > 2 ? ' is-stale' : '')}>
-          {lagDays > 2
-            ? `数据截止 ${snapshot.end || snapshot.date}（已滞后 ${lagDays} 天，建议同步最新数据）`
-            : `数据截止 ${snapshot.end || snapshot.date}`}
-        </small>
-      )}
+      <div className="analytics-account-filters" role="group" aria-label="平台和账号">
+        <Select className="analytics-select" aria-label="平台筛选" value={platform} onChange={event => switchPlatform(event.target.value)}>
+          <option value="">全部平台</option>
+          {platforms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select>
+        <Select className="analytics-select" aria-label="账号筛选" value={account} onChange={event => { setAccount(event.target.value); setInspectedAccount(event.target.value) }}>
+          <option value="">全部账号</option>
+          {platformAccounts.map(item => <option key={item.id} value={item.id}>{item.name} · {platformMap[item.platform]?.name}</option>)}
+        </Select>
+      </div>
     </div>
 
     {loadProblem && <p className="form-error" role="alert">{loadProblem}</p>}

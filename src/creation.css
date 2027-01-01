@@ -53,7 +53,7 @@
 .cover-form :where(input:not([type=file]):not([type=range]), select), .cover-refine-box input { min-height: 38px; }
 .cover-form select { padding-right: 32px; }
 .cover-form textarea, .cover-refine-box textarea { resize: vertical; line-height: 1.6; }
-.cover-form :is(input,textarea)::placeholder, .cover-refine-box :is(input,textarea)::placeholder { color: #808080; }
+.cover-form :is(input,textarea)::placeholder, .cover-refine-box :is(input,textarea)::placeholder { color: var(--muted-foreground); }
 .cover-form select, .cover-project { text-overflow: ellipsis; cursor: pointer; }
 .cover-project {
   width: auto;
@@ -99,8 +99,26 @@
 .cover-document-source span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cover-document-source a { display:inline-flex; align-items:center; gap:2px; color:var(--primary); flex-shrink:0; }
 .cover-source-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-.cover-source-head-actions { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.cover-source-head .cover-analyze { color: var(--primary); font-size: 13px; min-height: 30px; padding-inline: 6px; }
+.cover-generation { gap: 12px; }
+.cover-generation .vf-tabs [role=tab] { min-height: calc(var(--vf-control) - 6px); font-size: 13px; }
+.cover-copy-task { border-top: 1px solid var(--border); padding-top: 10px; gap: 8px; }
+.cover-source-head h3, .cover-generation .cover-options h3 { font-size: 16px; font-weight: 600; }
+.cover-generation .cover-options {
+  gap: 8px;
+  border-bottom: 0;
+  padding: 12px 0 0;
+  grid-template-columns: minmax(0,1fr);
+}
+.cover-generation .cover-creative select.vf-input { height: var(--vf-control); min-height: var(--vf-control); padding-block: 0; }
+.cover-generation .cover-document-row :is(input,button) { min-height: var(--vf-control); height: var(--vf-control); }
+.cover-fold { min-width: 0; }
+.cover-fold > summary { font-size: 14px; font-weight: 500; line-height: var(--vf-control); cursor: pointer; }
+.cover-fold > summary::marker { color: var(--muted-foreground); }
+.cover-fold > summary small { float: right; line-height: inherit; }
+.cover-fold[open] > summary { margin-bottom: 8px; }
+.cover-generation .cover-engine-bar .tabs { flex-wrap: wrap; max-width: 100%; }
+.cover-generation .cover-engine-bar .tabs button { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.cover-generation .cover-analyze { min-width: 0; white-space: normal; height: auto; min-height: var(--vf-control); }
 .cover-source-tabs { max-width: 100%; flex-wrap: wrap; }
 .cover-source-tabs em { font-style: normal; font-size: 11px; color: var(--muted-foreground); }
 .cover-channel-tag { display: inline-block; color: var(--muted-foreground); }
@@ -165,7 +183,6 @@
 .cover-option-copy:hover:not(:disabled), .cover-option-check:hover:not(:disabled) { background:var(--muted); color:var(--primary); }
 .cover-option-check.is-checked { border-color:var(--primary); background:var(--primary); color:var(--primary-foreground); }
 .cover-options { display:grid; gap:12px; padding-block:14px 16px; border-block:1px solid var(--border); min-width:0; }
-.cover-options-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .cover-options h3 { display:flex; align-items:baseline; gap:8px; flex-wrap: wrap; }
 .cover-creative { display:grid; gap:8px; }
 .cover-creative label { grid-template-columns: 64px minmax(0,1fr); align-items:center; gap:10px; font-size:13px; font-weight:500; }
@@ -342,4 +359,11 @@
   .cover-variants-grid { grid-template-columns: 1fr; }
   .cover-title-option, .cover-copy-option { gap: 4px; padding-inline: 6px; }
   .cover-modes .cover-source-tabs button { padding-inline: 7px; }
+}
+@media (max-width: 600px) {
+  .cover-generation :is(.vf-tabs [role=tab], .cover-document-row :is(input,button), .cover-creative select.vf-input, [data-slot=button], .tabs button) { min-height: 44px; }
+  .cover-generation .cover-fold > summary { line-height: 44px; }
+  .cover-generation :is(input,textarea) { font-size: 16px; }
+  .cover-form-card .cover-settings-head { grid-template-columns: minmax(0,1fr); }
+  .cover-form-card .cover-project { width: 100%; min-height: 44px; }
 }

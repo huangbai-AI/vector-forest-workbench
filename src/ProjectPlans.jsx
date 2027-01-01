@@ -100,14 +100,14 @@ export function ProjectLinks({ project, drafts, syncSource, progress }) {
       <p role="status" title={plan?.problem || label}>
         {changed ? '同步时保存当前工作稿' : pending ? '正在分析…' : status}
       </p>
-      <Button type="button" size="xs" variant="outline" disabled={Boolean(busy || pending)} onClick={() => sync(key)}
-        aria-label={'一键同步' + title}><RefreshCw size={12}/>{pending ? '同步中…' : '一键同步'}</Button>
+      <Button type="button" size="sm" variant="outline" disabled={Boolean(busy || pending)} onClick={() => sync(key)}
+        aria-label={'同步' + title}><RefreshCw size={14}/>{pending ? '同步中…' : '同步'}</Button>
     </div>
   }
   return <>
     <div className="project-links" aria-label="项目联动">
-      {entry(<BookOpen size={16}/>, '选题中台', topics, 'brief', '#topics', '打开独立选题中台')}
-      {entry(<Image size={16}/>, '封面与文案', cover, 'script', '#cover/' + project.id, '从项目文档读取脚本')}
+      {entry(<BookOpen size={16}/>, '选题中台', topics, 'brief', '#topics', '未关联')}
+      {entry(<Image size={16}/>, '封面与文案', cover, 'script', '#cover/' + project.id, project.link ? '可从文档读取脚本' : '未关联')}
     </div>
     {(error || problem) && <p role="alert" className="form-error">{problem || error}</p>}
   </>

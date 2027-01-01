@@ -1,4 +1,5 @@
 import './team-fixture.mjs'
+import { skillFileAction } from '../src/skill-save.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -117,6 +118,38 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     assert.equal(sshUrl.canonicalUrl, 'https://github.com/huangbai-AI/huangbai-script')
 
     assert.throws(() => parseGithubRepoUrl('https://github.com/huangbai-AI/huangbai-script/issues/1'), /不支持 issues/)
+  })
+
+  await t.test('已关联技能只改资料，即使曾选择文件也不发起仓库请求，不改变文件版本', async () => {
+    const skill = (await get('?skills=1', adminCookie)).data.items.find(item => item.id === 'builtin-huangbai-aroll-maker')
+    assert.ok(skill.githubUrl)
+    const draft = { skill, staged: { packageToken: 'unused', label: '备选文件.zip' }, githubUrl: 'https://github.com/example/other' }
+    const details = skillFileAction({ ...draft, mode: 'details' })
+    assert.deepEqual(details.input, {})
+    assert.equal(details.label, '保存资料')
+    assert.deepEqual(skillFileAction({ ...draft, mode: 'github' }).input, { githubUrl: draft.githubUrl, syncGithub: true })
+    assert.deepEqual(skillFileAction({ ...draft, mode: 'upload' }).input, { packageToken: 'unused', githubUrl: draft.githubUrl })
+    const realFetch = globalThis.fetch
+    let externalCalls = 0
+    globalThis.fetch = async (url, init) => {
+      if (String(url).startsWith(endpoint)) return realFetch(url, init)
+      externalCalls++
+      return new Response('offline', { status: 503 })
+    }
+    try {
+      const renamed = await post('skills.save', {
+        id: skill.id, expectedUpdatedAt: skill.updatedAt, name: '口播资料测试', keepDescription: true, ...details.input,
+      }, adminCookie)
+      assert.equal(renamed.status, 200)
+      const after = (await get('?skills=1', adminCookie)).data.items.find(item => item.id === skill.id)
+      assert.equal(after.name, '口播资料测试')
+      for (const key of ['versionHash', 'githubUrl', 'githubCommit', 'contentHash', 'skillMarkdown', 'files']) {
+        assert.deepEqual(after[key] ?? '', skill[key] ?? '', key)
+      }
+      assert.equal(externalCalls, 0)
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 
   await t.test('上传安全校验：拦截无 SKILL.md 杂物包与多目录混装，自动过滤 .env 私密文件并保留脚本权限', async () => {

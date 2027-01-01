@@ -690,20 +690,64 @@ await (async () => {
 
   const searchRect = document.querySelector('.feedback-search-box').getBoundingClientRect();
   const tabsRect = document.querySelector('.feedback-scope-tabs').getBoundingClientRect();
-  const filterSelectEl = document.querySelector('.feedback-status-filter');
-  const filterRect = filterSelectEl.getBoundingClientRect();
-  if (Math.abs(searchRect.height - tabsRect.height) > 0.5 || Math.abs(searchRect.height - filterRect.height) > 0.5) {
-    throw new Error('feedback toolbar controls height mismatch: ' + [searchRect.height, tabsRect.height, filterRect.height].join('/'));
-  }
-  const filterChevRect = filterSelectEl.parentElement.querySelector('.feedback-select-chevron').getBoundingClientRect();
+  const states = document.querySelectorAll('.feedback-list-card .feedback-stats-bar button');
+  if (states.length !== 5 || document.querySelector('.feedback-status-filter')) throw new Error('expected one status filter in list');
+  if (Math.abs(searchRect.height - tabsRect.height) > 0.5) throw new Error('feedback toolbar controls height mismatch');
   const itemChevRect = statusSelect.parentElement.querySelector('.feedback-select-chevron').getBoundingClientRect();
   const itemSelectRect = statusSelect.getBoundingClientRect();
-  if (filterRect.right - filterChevRect.right < 8 || itemSelectRect.right - itemChevRect.right < 8) {
-    throw new Error('dropdown chevron too close to right edge: ' + (filterRect.right - filterChevRect.right) + ' / ' + (itemSelectRect.right - itemChevRect.right));
-  }
+  if (itemSelectRect.right - itemChevRect.right < 8) throw new Error('dropdown chevron too close to right edge');
 
   setNativeValue(statusSelect, '已解决');
   await until(() => [...document.querySelectorAll('.feedback-status-pill')].some(el => el.textContent.trim() === '已解决'), 'status updated to 已解决');
+  states[3].click();
+  await until(() => states[3].getAttribute('aria-pressed') === 'true' && document.querySelector('.feedback-item-body'), 'filter resolved issues');
+  states[1].click();
+  await until(() => !document.querySelector('.feedback-item-body'), 'hide resolved issues under pending');
+  states[0].click();
+  await until(() => document.querySelector('.feedback-item-body'), 'restore all issues');
+
+  // 修改结束时间不能覆盖已手填的实际工时。
+  document.querySelector('.sidebar a[href="#attendance"]').click();
+  const actual = await until(() => document.querySelector('#actual-hours'), 'actual hours');
+  const endTime = document.querySelector('input[aria-label="结束时分"]');
+  setNativeValue(actual, '1.5');
+  setNativeValue(endTime, '22:00');
+  await until(() => document.querySelector('.ops-field-head .ops-hint')?.textContent.includes('3 小时'), 'interval changed');
+  if (actual.value !== '1.5') throw new Error('manual hours overwritten');
+  setNativeValue(endTime, '20:00');
+  await until(() => actual.getAttribute('aria-invalid') === 'true' && actual.form.querySelector('button[type=submit]').disabled, 'invalid hours blocked');
+  document.querySelector('.ops-hour-input button').click();
+  await until(() => actual.value === '1' && !actual.form.querySelector('button[type=submit]').disabled, 'restore calculated hours');
+
+  document.querySelector('.sidebar a[href="#expenses"]').click();
+  const receipt = await until(() => document.querySelector('.ops-upload-field input'), 'receipt file input');
+  const modes = document.querySelectorAll('.ops-mode-tabs button');
+  const checkReceipt = name => until(() => document.querySelector('.ops-file-meta strong')?.textContent === name, name);
+  const upload = name => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob('${TINY_PNG_DATA_URL.split(',')[1]}'), c => c.charCodeAt(0))], name, { type: 'image/png' }));
+    receipt.files = dt.files;
+    receipt.dispatchEvent(new Event('change', { bubbles:true }));
+    return checkReceipt(name);
+  };
+  await upload('invoice.png');
+  modes[1].click();
+  await until(() => !document.querySelector('.ops-file-meta'), 'empty screenshot slot');
+  await upload('screenshot.png');
+  modes[0].click();
+  await checkReceipt('invoice.png');
+  modes[1].click();
+  await checkReceipt('screenshot.png');
+
+  document.querySelector('.account-trigger').click();
+  const edit = await until(() => [...document.querySelectorAll('.account-profile button')].find(b => b.textContent.includes('修改姓名')), 'edit profile');
+  edit.click();
+  const toggle = await until(() => document.querySelector('.account-password-toggle'), 'password toggle');
+  if (document.querySelector('.account-form input[type=password]')) throw new Error('password fields visible on open');
+  toggle.click();
+  await until(() => document.querySelectorAll('.account-form input[type=password]').length === 2, 'password editing');
+  toggle.click();
+  await until(() => !document.querySelector('.account-form input[type=password]'), 'name only');
 
   window.navigationIssues = {
     ok: true,

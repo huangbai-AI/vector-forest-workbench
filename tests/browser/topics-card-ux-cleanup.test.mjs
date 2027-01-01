@@ -287,8 +287,8 @@ const issues = []
 while (!document.querySelector('.topic-toolbar')) await sleep(25)
 await sleep(50)
 
-const refTab = Array.from(document.querySelectorAll('.topic-library-tab')).find(b => b.textContent.includes('参考库'))
-refTab?.click()
+const refTab = Array.from(document.querySelectorAll('.topic-library-tabs [role=tab]')).find(b => b.textContent.includes('参考库'))
+refTab?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
 await sleep(60)
 
 // 1. AI 卡片（2 字符 "AI"）按全局 2 字成员统一规则：只显示圆形头像 (AI)，绝不重复 "AI AI"，也不隐藏 AI
@@ -350,8 +350,8 @@ const aiAvatarStyle = (() => {
   return { w: s.width, h: s.height, br: s.borderRadius, bg: s.backgroundColor, fs: s.fontSize }
 })()
 
-const topicTab = Array.from(document.querySelectorAll('.topic-library-tab')).find(b => b.textContent.includes('选题库'))
-topicTab?.click()
+const topicTab = Array.from(document.querySelectorAll('.topic-library-tabs [role=tab]')).find(b => b.textContent.includes('选题库'))
+topicTab?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
 await sleep(60)
 const topicCard = document.getElementById('topic-topic-card-3')
 const ylChipText = topicCard?.querySelector('.topic-owner-chip')?.textContent?.trim()

@@ -43,6 +43,27 @@ export function teamReviewVideos(projects, stages) {
   }).sort((a, b) => (b.video.createdAt || '').localeCompare(a.video.createdAt || '') || b.version - a.version)
 }
 
+// 筛选只决定候选版本，不改变播放器的选中项。
+export function reviewCandidates(videos, { query, scope, projectId, videoId }) {
+  const keyword = query.trim().toLowerCase()
+  const matches = keyword ? videos.filter(({ project, stage, video }) =>
+    [project.name, stage.kind, stage.name, video.name, video.uploadedBy?.name]
+      .filter(Boolean).join(' ').toLowerCase().includes(keyword)
+  ) : videos
+  const submitted = matches.filter(row => row.video.review?.status === 'submitted')
+  const rows = scope === 'submitted' ? submitted
+    : scope === 'returned' ? matches.filter(row => row.video.review?.status === 'changes_requested')
+    : scope === 'project' && projectId ? matches.filter(row => row.project.id === projectId)
+    : matches
+  const pending = rows.filter(row => row.video.review?.status === 'submitted')
+    .sort((a, b) => (b.video.review.finalSubmittedAt || b.video.review.submittedAt || '')
+      .localeCompare(a.video.review.finalSubmittedAt || a.video.review.submittedAt || ''))
+  return {
+    rows, pending, allCount: matches.length, submittedCount: submitted.length,
+    selectedId: rows.some(row => row.video.id === videoId) ? videoId : '',
+  }
+}
+
 export function reviewSelection(projects, stages, videos, target) {
   const requestedProject = target?.projectId ? projects.find(p => p.id === target.projectId) : null
   const missingProject = Boolean(target?.projectId && !requestedProject)

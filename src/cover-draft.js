@@ -24,6 +24,22 @@ export function coverDraftKey(projectId, link, accountId = '') {
   return accountId ? `${accountId}::${base}` : base
 }
 
+// 保留原有文档和独立创作草稿的存储位置，同一个项目里的手填稿与飞书稿分别保存。
+export function coverSourceKey(projectId, link, accountId, mode) {
+  const key = coverDraftKey(projectId, link, accountId)
+  if (mode === 'paste' && coverDocumentUrl(link)) return key + '\npaste'
+  if (mode === 'document' && !coverDocumentUrl(link)) return key + '\nlink-pending'
+  return key
+}
+
+export function initialCoverSource(projectId, link, accountId, storage) {
+  if (!coverDocumentUrl(link)) return 'paste'
+  const saved = loadAccountDrafts(accountId, storage)
+  const paste = saved[coverSourceKey(projectId, link, accountId, 'paste')]
+  const doc = saved[coverSourceKey(projectId, link, accountId, 'document')]
+  return paste?.updatedAt > (doc?.updatedAt || 0) ? 'paste' : 'document'
+}
+
 const DRAFT_STORAGE_PREFIX = 'workbench-cover-drafts-v2:'
 const MAX_DRAFTS_PER_ACCOUNT = 24
 const CUSTOM_FACE_SESSION_PREFIX = 'workbench-cover-face-v2:'

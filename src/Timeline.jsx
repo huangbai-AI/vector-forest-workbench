@@ -1,11 +1,12 @@
 import { Card } from './components/ui/card.jsx'
 import { Button } from './components/ui/button.jsx'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, CalendarDays, CalendarRange, Check, CircleHelp, Diamond, FolderKanban, Layers3, Plus } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, CircleHelp, Diamond, FolderKanban, Layers3, Plus } from 'lucide-react'
 import { addDays, halfDate, halfLabel, halfNumber, halfPeriod, isProjectOverdue, isStageOverdue, milestoneStatus, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stageEnd, stageLabel, stagePoint, stageSlotRange, todayDate } from './model.js'
 import { CollabBadge } from './CollabViews.jsx'
 import { milestoneName } from './studio-model.js'
 import './studio.css'
+import './timeline-nodes.css'
 
 const compactLabels = { 大纲审核: '大纲', 脚本审核: '脚本', '发布／发稿': '发布', '跑 Demo': '演示', 口播粗剪: '粗剪', 视频初稿: '初稿', 视频修改: '修改', '素材与录制': '素材', '封面与文案': '封面', '互动维护': '互动', '数据复盘': '复盘' }
 const nodeLabel = stage => stage.name && stage.name !== stage.kind ? stageLabel(stage) : milestoneName(stage.kind)
@@ -40,6 +41,7 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
   const [focusedProjectId, setFocusedProjectId] = useState('')
   const scroll = useRef(null)
   const active = useRef(null)
+  const openingRow = useRef(null)
   const pendingCenterSlot = useRef(null)
   const width = columns[zoom]
   const today = todayDate()
@@ -311,6 +313,31 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
     editStage(project, undefined, date, period)
   }
 
+  function toggleProject(projectId) {
+    setChoosing(false)
+    openingRow.current = show === projectId ? null : projectId
+    setShow(openingRow.current || '')
+  }
+
+  useLayoutEffect(() => {
+    if (!show || openingRow.current !== show || !scroll.current) return
+    openingRow.current = null
+    const row = document.getElementById('timeline-row-' + show)
+    const details = document.getElementById('timeline-nodes-' + show)
+    if (!row || !details) return
+    // 收起上一个项目后，新选中行可能移到日期栏上方。只调纵向位置，保留当前日期。
+    const axis = scroll.current.querySelector('.axis')
+    const top = axis.getBoundingClientRect().bottom
+    const bottom = scroll.current.getBoundingClientRect().top + scroll.current.clientHeight
+    const rowTop = row.getBoundingClientRect().top
+    const detailBottom = details.getBoundingClientRect().bottom
+    scroll.current.scrollTop += Math.min(rowTop - top, Math.max(0, detailBottom - bottom))
+    const actionBottom = details.querySelector('.panel-head').getBoundingClientRect().bottom
+    if (actionBottom > window.innerHeight - 80) {
+      window.scrollBy(0, Math.max(0, Math.min(actionBottom - window.innerHeight + 120, row.getBoundingClientRect().top - 80)))
+    }
+  }, [show])
+
   function addNode() {
     const project = visibleProjects.find(item => item.id === show) || (visibleProjects.length === 1 ? visibleProjects[0] : null)
     if (project) openAddOrScheduleStage(project)
@@ -330,7 +357,7 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
         <div className="panel-actions">
           <div className="tabs" aria-label="时间线缩放">{Object.keys(columns).map(item => <button key={item} aria-pressed={item === zoom} className={item === zoom ? 'active' : ''} onClick={() => changeZoom(item)}>{item}</button>)}</div>
           <Button variant="outline" onClick={jumpToToday}><CalendarDays size={15}/> 今天</Button>
-          <Button onClick={addNode} disabled={!visibleProjects.length} aria-expanded={choosing}><Plus size={16}/> 添加节点</Button>
+          <Button variant={show && stageByProject.has(show) ? 'outline' : 'default'} onClick={addNode} disabled={!visibleProjects.length} aria-expanded={choosing}><Plus size={16}/> 添加节点</Button>
         </div>
       </div>
       {choosing && visibleProjects.length > 0 && <form className="timeline-picker" onSubmit={event => {
@@ -413,96 +440,96 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
               : halfLabel(first, true) + ' – ' + halfLabel(last, true))
             const projOverdue = isProjectOverdue(project, today)
             const isFocused = focusedProjectId === project.id
-            return <div id={'timeline-row-' + project.id} className={'timeline-row' + (isFocused ? ' studio-focused-row' : '')} key={project.id} style={{ minHeight: 74 + offset, '--offset': offset + 'px', '--lane': zoom === '周' ? '22px' : '40px' }}>
-              <div className="timeline-fixed">
-                <button className={'timeline-project' + (show === project.id ? ' selected' : '')} onClick={() => setShow(show === project.id ? '' : project.id)} aria-expanded={show === project.id}>
-                  <span title={project.name}>
-                    {project.name}
-                    {projOverdue && <em className="studio-overdue-dot" title="项目已过计划发布日仍未完成">逾期</em>}
-                  </span>
-                  {dragLabel ? <output>{dragLabel}</output> : <small><CollabBadge value={project.status}/><span>{projectOwnerIds(project).map(id => owner(id)?.name).filter(Boolean).join('、') || '待分配'}</span></small>}
-                </button>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
-                  <a className="icon-button timeline-studio-jump" href={'#studio/' + project.id} title={'打开「' + project.name + '」项目协作'} aria-label={'打开「' + project.name + '」项目协作'}>
-                    <ArrowUpRight size={14}/>
-                  </a>
-                  <Button variant="ghost" size="icon-sm" className="icon-button" title="排期或添加节点" aria-label={'为 ' + project.name + ' 添加节点'} onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/></Button>
+            return <React.Fragment key={project.id}>
+              <div id={'timeline-row-' + project.id} className={'timeline-row' + (isFocused ? ' studio-focused-row' : '')} style={{ minHeight: 74 + offset, '--offset': offset + 'px', '--lane': zoom === '周' ? '22px' : '40px' }}>
+                <div className="timeline-fixed">
+                  <button className={'timeline-project' + (show === project.id ? ' selected' : '')} onClick={() => toggleProject(project.id)} aria-expanded={show === project.id}
+                    aria-controls={show === project.id ? 'timeline-nodes-' + project.id : undefined}>
+                    <span title={project.name}>
+                      <ChevronRight size={14} aria-hidden/>{project.name}
+                      {projOverdue && <em className="studio-overdue-dot" title="项目已过计划发布日仍未完成">逾期</em>}
+                    </span>
+                    {dragLabel ? <output>{dragLabel}</output> : <small><CollabBadge value={project.status}/><span>{projectOwnerIds(project).map(id => owner(id)?.name).filter(Boolean).join('、') || '待分配'}</span></small>}
+                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+                    <a className="icon-button timeline-studio-jump" href={'#studio/' + project.id} title={'打开「' + project.name + '」项目协作'} aria-label={'打开「' + project.name + '」项目协作'}>
+                      <ArrowUpRight size={14}/>
+                    </a>
+                    <Button variant="ghost" size="icon-sm" className="icon-button" title="排期或添加节点" aria-label={'为 ' + project.name + ' 添加节点'} onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/></Button>
+                  </div>
+                </div>
+                <div className={'timeline-track track-body' + (first === null ? ' unscheduled' : '')} onPointerDown={event => calendarGesture(event, project)} onPointerMove={move} onPointerUp={finish} onPointerCancel={cancel} onDoubleClick={event => {
+                  if (event.target.closest('button')) return
+                  const slot = pointerSlot(event)
+                  openAddOrScheduleStage(project, halfDate(slot), halfPeriod(slot))
+                }}>
+                  <div className="day-stripes" aria-hidden>{days.map(date => {
+                    const week = new Date(date + 'T00:00:00Z').getUTCDay()
+                    return week % 6 === 0 || date === today ? <i key={date} style={slotStyle(halfNumber(date, 'am'), base, width, true)} className={date === today ? 'current-day' : 'weekend'}/> : null
+                  })}</div>
+                  {first !== null && last !== null ? <div role="group" aria-label={project.name + ' 总排期'} className={'schedule-bar' + (projOverdue ? ' is-overdue' : complete ? ' is-done' : closed ? ' is-cancelled' : '')} title={project.status + ' · ' + halfLabel(first) + ' 至 ' + halfLabel(last)} style={{ ...slotStyle(first, base, width, true), width: bandWidth }} {...gesture({ project, mode: 'shift' })}>
+                    <button className="resize-handle start" aria-label="拖动项目开始日期" {...gesture({ project, mode: 'start' })}/>
+                    <button className="resize-handle end" aria-label="拖动项目结束日期" {...gesture({ project, mode: 'end' })}/>
+                  </div> : !closed && !markers.length && <span className="no-date">拖动创建排期</span>}
+                  {markers.map(({ stage, status, isRelease, date, spanStart, spanEnd, stack }) => {
+                    const label = nodeLabel(stage)
+                    const short = stage.name && stage.name !== stage.kind ? stage.name : compactLabels[stage.kind] || label
+                    const stDone = complete || status === '已完成'
+                    const stOverdue = !stDone && isStageOverdue(stage, project, today)
+                    const spanSlots = spanEnd - spanStart
+                    return <React.Fragment key={stage.id}>
+                      {!isRelease && spanSlots >= 1 && (
+                        <i aria-hidden className={'timeline-stage-span' + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
+                          style={{
+                            left: (spanStart - base) * width + width * 0.25,
+                            width: spanSlots * width + width * 0.5,
+                            '--stack': stack,
+                          }}/>
+                      )}
+                      <button className={'milestone' + (isRelease ? ' release' : '') + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
+                        style={{ ...slotStyle(date, base, width), '--dot': stageColors[kinds.indexOf(stage.kind)] || 'var(--primary)', '--stack': stack }}
+                        title={`${label}（${status}${stOverdue ? ' · 已逾期' : ''}） · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' + halfLabel(spanEnd, true) : halfLabel(date)}`}
+                        aria-label={project.name + ' ' + label + ' ' + halfLabel(date) + ' ' + status}
+                        onClick={event => { if (event.detail === 0) editStage(project, stage) }}
+                        {...gesture({ project, stage, mode: 'point' })}>
+                        <i>{stDone && <Check size={11} strokeWidth={3}/>}</i>
+                        {zoom !== '周' && <span>{short}</span>}
+                      </button>
+                    </React.Fragment>
+                  })}
                 </div>
               </div>
-              <div className={'timeline-track track-body' + (first === null ? ' unscheduled' : '')} onPointerDown={event => calendarGesture(event, project)} onPointerMove={move} onPointerUp={finish} onPointerCancel={cancel} onDoubleClick={event => {
-                if (event.target.closest('button')) return
-                const slot = pointerSlot(event)
-                openAddOrScheduleStage(project, halfDate(slot), halfPeriod(slot))
-              }}>
-                <div className="day-stripes" aria-hidden>{days.map(date => {
-                  const week = new Date(date + 'T00:00:00Z').getUTCDay()
-                  return week % 6 === 0 || date === today ? <i key={date} style={slotStyle(halfNumber(date, 'am'), base, width, true)} className={date === today ? 'current-day' : 'weekend'}/> : null
-                })}</div>
-                {first !== null && last !== null ? <div role="group" aria-label={project.name + ' 总排期'} className={'schedule-bar' + (projOverdue ? ' is-overdue' : complete ? ' is-done' : closed ? ' is-cancelled' : '')} title={project.status + ' · ' + halfLabel(first) + ' 至 ' + halfLabel(last)} style={{ ...slotStyle(first, base, width, true), width: bandWidth }} {...gesture({ project, mode: 'shift' })}>
-                  <button className="resize-handle start" aria-label="拖动项目开始日期" {...gesture({ project, mode: 'start' })}/>
-                  <button className="resize-handle end" aria-label="拖动项目结束日期" {...gesture({ project, mode: 'end' })}/>
-                </div> : !closed && !markers.length && <span className="no-date">拖动创建排期</span>}
-                {markers.map(({ stage, status, isRelease, date, spanStart, spanEnd, stack }) => {
-                  const label = nodeLabel(stage)
-                  const short = stage.name && stage.name !== stage.kind ? stage.name : compactLabels[stage.kind] || label
-                  const stDone = complete || status === '已完成'
-                  const stOverdue = !stDone && isStageOverdue(stage, project, today)
-                  const spanSlots = spanEnd - spanStart
-                  return <React.Fragment key={stage.id}>
-                    {!isRelease && spanSlots >= 1 && (
-                      <i aria-hidden className={'timeline-stage-span' + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
-                        style={{
-                          left: (spanStart - base) * width + width * 0.25,
-                          width: spanSlots * width + width * 0.5,
-                          '--stack': stack,
-                        }}/>
-                    )}
-                    <button className={'milestone' + (isRelease ? ' release' : '') + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
-                      style={{ ...slotStyle(date, base, width), '--dot': stageColors[kinds.indexOf(stage.kind)] || 'var(--primary)', '--stack': stack }}
-                      title={`${label}（${status}${stOverdue ? ' · 已逾期' : ''}） · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' + halfLabel(spanEnd, true) : halfLabel(date)}`}
-                      aria-label={project.name + ' ' + label + ' ' + halfLabel(date) + ' ' + status}
-                      onClick={event => { if (event.detail === 0) editStage(project, stage) }}
-                      {...gesture({ project, stage, mode: 'point' })}>
-                      <i>{stDone && <Check size={11} strokeWidth={3}/>}</i>
-                      {zoom !== '周' && <span>{short}</span>}
-                    </button>
-                  </React.Fragment>
-                })}
-              </div>
-            </div>
+              {show === project.id && <section className="timeline-nodes" aria-label={project.name + ' 项目节点'} id={'timeline-nodes-' + project.id}>
+                <div className="panel-head">
+                  <div>
+                    <h2>项目节点<span className="count-tag">{stages.length}</span></h2>
+                    <p>{project.name}</p>
+                  </div>
+                  <div className="panel-actions">
+                    <Button asChild variant="outline" size="sm"><a href={'#studio/' + project.id}><FolderKanban size={14}/>项目协作</a></Button>
+                    <Button variant="outline" size="sm" onClick={() => editProject(project)}>编辑项目</Button>
+                    <Button size="sm" onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/>添加节点</Button>
+                  </div>
+                </div>
+                {stages.length ? <div className="stage-chips">{stages.map(stage => {
+                  const status = milestoneStatus(project, stages, stage)
+                  const done = status === '已完成' || status === '项目已完成'
+                  const overdue = !done && isStageOverdue(stage, project, today)
+                  return <button key={stage.id} className={'stage-chip' + (overdue ? ' is-overdue' : '') + (done ? ' is-done' : '')} onClick={() => editStage(project, stage)}>
+                    <Layers3 size={16}/>
+                    <span>
+                      {nodeLabel(stage)}
+                      <small>
+                        {status}{overdue ? ' · 已逾期' : ''}{stageEnd(stage, project) ? ' · ' + halfLabel(stagePoint(stage, project)) : done || status === '已跳过' || project.status === '已取消' ? '' : ' · 待排期'}
+                      </small>
+                    </span>
+                  </button>
+                })}</div> : <p className="timeline-no-nodes">还没有节点</p>}
+              </section>}
+            </React.Fragment>
           })}
         </div>
       </div> : <div className="empty"><CalendarRange size={24}/><p>当前筛选下没有项目</p></div>}
     </Card>
-    {show && visibleProjects.find(project => project.id === show) && (() => {
-      const project = visibleProjects.find(item => item.id === show)
-      return <Card className="panel detail-panel">
-        <div className="panel-head">
-          <div>
-            <h2>{project.name}</h2>
-            <CollabBadge value={project.status}/>
-          </div>
-          <div className="panel-actions">
-            <Button asChild variant="outline" size="sm"><a href={'#studio/' + project.id}><FolderKanban size={14}/>项目协作</a></Button>
-            <Button variant="outline" size="sm" onClick={() => editProject(project)}>编辑项目</Button>
-            <Button size="sm" onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/>添加节点</Button>
-          </div>
-        </div>
-        <div className="stage-chips">{(stageByProject.get(project.id) || []).map(stage => {
-          const status = milestoneStatus(project, stageByProject.get(project.id), stage)
-          const done = status === '已完成' || status === '项目已完成'
-          const overdue = !done && isStageOverdue(stage, project, today)
-          return <button key={stage.id} className={'stage-chip' + (overdue ? ' is-overdue' : '') + (done ? ' is-done' : '')} onClick={() => editStage(project, stage)}>
-            <Layers3 size={16}/>
-            <span>
-              {nodeLabel(stage)}
-              <small>
-                {status}{overdue ? ' · 已逾期' : ''}{stageEnd(stage, project) ? ' · ' + halfLabel(stagePoint(stage, project)) : done || status === '已跳过' || project.status === '已取消' ? '' : ' · 待排期'}
-              </small>
-            </span>
-          </button>
-        })}</div>
-      </Card>
-    })()}
   </>
 }

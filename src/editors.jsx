@@ -1,8 +1,9 @@
+import './project-create.css'
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import { Button } from './components/ui/button.jsx'
-import React, { useRef, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowUpRight, Check, Trash2, X } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, Trash2, X } from 'lucide-react'
 import { VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, materialKind, readMaterial } from './project-material.js'
 import { linkedStepKey, milestoneKinds, milestoneName, stageReviewLocks, workflowStageStatus } from './studio-model.js'
@@ -84,9 +85,19 @@ function milestoneForm(editor, record) {
   }
 }
 
+function CreateSection({ enabled, title, summary, children, ...props }) {
+  if (!enabled) return children
+  return <details className="create-section span-2" {...props}>
+    <summary><strong>{title}</strong><span>{summary}</span><ChevronDown size={14}/></summary>
+    <div className="create-section-body">{children}</div>
+  </details>
+}
+
 export function Editor({ editor, data, close, save, onUploaded }) {
   if (!data || !editor) return null
   const editingProject = editor.type === 'project'
+  const creating = editingProject && !editor.record
+  const Fields = creating ? 'div' : React.Fragment
   const project = editor.project
   const field = editingProject ? editor.field : null
   const showField = key => !field || field === key
@@ -150,6 +161,12 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   const [pending, setPending] = useState('')
   const busy = Boolean(pending)
   const [uploading, setUploading] = useState(false)
+
+  useLayoutEffect(() => {
+    if (creating && (error || scheduleImpact)) {
+      formRef.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [creating, error, scheduleImpact])
 
   function updateForm(updater) {
     setScheduleImpact(null)
@@ -334,55 +351,66 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy && !uploading) close() }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay"/>
-      <Dialog.Content className="dialog-content" onOpenAutoFocus={event => {
+      <Dialog.Content className={creating ? 'dialog-content project-create-dialog' : 'dialog-content'} onOpenAutoFocus={event => {
         const firstInput = formRef.current?.querySelector('input, select, textarea')
         if (firstInput) { event.preventDefault(); firstInput.focus() }
       }}>
         <div className="dialog-head">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Description>{editingProject ? editor.record?.name || '填写项目基本信息和排期。' : [project?.name, project?.status].filter(Boolean).join(' · ')}</Dialog.Description>
+          <Dialog.Description className={creating ? 'sr-only' : undefined}>{editingProject ? editor.record?.name || '填写项目基本信息和排期。' : [project?.name, project?.status].filter(Boolean).join(' · ')}</Dialog.Description>
         </div>
         <Dialog.Close disabled={uploading} className="icon-button dialog-close" aria-label="关闭"><X size={18}/></Dialog.Close>
-        <form ref={formRef} onSubmit={submit} className="edit-form">
+        <form ref={formRef} onSubmit={submit} className="edit-form" onInvalidCapture={event => {
+          const section = event.target.closest('details')
+          if (section) section.open = true
+        }}>
+          <Fields>
           {editingProject ? <>
             {showField('name') && <label className="span-2">项目名称{input('name', { required: true, placeholder: '填写项目名称' })}</label>}
             {!field && <label>归属月份{input('month', { type: 'month', required: true })}</label>}
+            {creating && <label>审核人{select('reviewerId', <OwnerOptions members={data.members} currentId={form.reviewerId} empty="项目负责人兼任"/>)}</label>}
             {showField('category') && <CategoryChecks value={form.categories || []} onChange={next => updateForm(cur => ({ ...cur, categories: next, category: next[0] || '' }))}/>}
             {showField('ownerId') && <OwnerChecks members={data.members} value={form.ownerIds || []} onChange={next => updateForm(cur => ({ ...cur, ownerIds: next, ownerId: next[0] || '' }))}/>}
-            {!field && <label>审核人{select('reviewerId', <OwnerOptions members={data.members} currentId={form.reviewerId} empty="项目负责人兼任"/>)}</label>}
-            {showField('status') && <label className={field ? 'span-2' : undefined}>排期状态{select('status', options(projectStates))}</label>}
-            {showField('date') && <>
-              {dateField('start', '项目开始')}
-              {dateField('end', '项目结束')}
-              {showMonthSyncOption && <label className="span-2 studio-inline-check">
-                <input type="checkbox" checked={syncMonthToDate} onChange={e => setSyncMonthToDate(e.target.checked)}/>
-                <span>排期已跨月，将归属月份同步更新为 {monthLabel(derivedDateMonth)}</span>
-              </label>}
-            </>}
-            {showField('platforms') && <fieldset className="span-2"><legend>分发平台</legend><div className="checks">
-              {projectPlatforms.map(platform => <label key={platform} className={form.platforms.includes(platform) ? 'checked' : ''}>
-                <input type="checkbox" checked={form.platforms.includes(platform)} onChange={event => set('platforms', event.target.checked ? [...form.platforms, platform] : form.platforms.filter(p => p !== platform))}/>
-                {form.platforms.includes(platform) && <Check size={13}/>} {platform}
-              </label>)}
-            </div></fieldset>}
-            {showField('link') && <label className="span-2">项目文档链接{input('link', { type: 'url', placeholder: '粘贴团队内部飞书文档链接，选题和脚本共用这份文档' })}</label>}
-            {!editor.record && <details className="span-2 studio-extra" {...fileDrop(pickMaterial, busy || uploading)}><summary>补充项目资料（可拖入文件）</summary>
-              <div className="studio-extra-body"><label>项目资料
-                <select value={form.materialType || 'auto'} onChange={event => set('materialType', event.target.value)}>
-                  <option value="auto">自动识别</option>
-                  <option value="brief">品牌 brief</option>
-                  <option value="script">视频脚本</option>
-                </select>
-              </label>
-              <FileDrop label={form.materialName ? '更换项目资料' : '上传项目资料'} hint="点击或拖入 DOCX、TXT、MD、SRT" accept={acceptMaterials}
-                disabled={busy || uploading} onFiles={pickMaterial}/>
-              <label className="span-2">{uploading ? '正在读取…' : form.materialName || '资料正文'}
-                <textarea rows="3" maxLength={36000} value={form.materialText || ''} onChange={event => set('materialText', event.target.value)}
-                  placeholder="粘贴 brief 或脚本，也可直接使用上方飞书链接"/>
-                <small>保存后自动匹配选题或准备封面与文案。优先使用正文，其次读取飞书。</small>
-              </label></div>
-            </details>}
-            {showField('note') && <label className="span-2">备注<textarea rows="3" value={form.note || ''} onChange={event => set('note', event.target.value)} placeholder="补充项目要求或待确认事项"/></label>}
+            {!creating && !field && <label>审核人{select('reviewerId', <OwnerOptions members={data.members} currentId={form.reviewerId} empty="项目负责人兼任"/>)}</label>}
+            <CreateSection enabled={creating} title="项目排期" summary={[form.status, [form.start, form.end].filter(Boolean).join(' 至 ')].filter(Boolean).join(' · ')}>
+              {showField('status') && <label className={field || creating ? 'span-2' : undefined}>排期状态{select('status', options(projectStates))}</label>}
+              {showField('date') && <>
+                {dateField('start', '项目开始')}
+                {dateField('end', '项目结束')}
+                {showMonthSyncOption && <label className="span-2 studio-inline-check">
+                  <input type="checkbox" checked={syncMonthToDate} onChange={e => setSyncMonthToDate(e.target.checked)}/>
+                  <span>排期已跨月，将归属月份同步更新为 {monthLabel(derivedDateMonth)}</span>
+                </label>}
+              </>}
+            </CreateSection>
+            <CreateSection enabled={creating} title="分发平台" summary={form.platforms?.join('、') || '未选择'}>
+              {showField('platforms') && <fieldset className="span-2"><legend className={creating ? 'sr-only' : undefined}>分发平台</legend><div className="checks">
+                {projectPlatforms.map(platform => <label key={platform} className={form.platforms.includes(platform) ? 'checked' : ''}>
+                  <input type="checkbox" checked={form.platforms.includes(platform)} onChange={event => set('platforms', event.target.checked ? [...form.platforms, platform] : form.platforms.filter(p => p !== platform))}/>
+                  {form.platforms.includes(platform) && <Check size={13}/>} {platform}
+                </label>)}
+              </div></fieldset>}
+            </CreateSection>
+            <CreateSection enabled={creating} title="项目资料与备注"
+              summary={[form.link && '已填链接', form.materialText && (form.materialName || '已填正文'), form.note && '已填备注'].filter(Boolean).join(' · ') || '链接、文件或文字'}
+              {...fileDrop(pickMaterial, busy || uploading)}>
+              {showField('link') && <label className="span-2">项目文档链接{input('link', { type: 'url', placeholder: '粘贴团队内部飞书文档链接，选题和脚本共用这份文档' })}</label>}
+              {creating && <div className="span-2 studio-extra-body"><label>项目资料
+                  <select value={form.materialType || 'auto'} onChange={event => set('materialType', event.target.value)}>
+                    <option value="auto">自动识别</option>
+                    <option value="brief">品牌 brief</option>
+                    <option value="script">视频脚本</option>
+                  </select>
+                </label>
+                <FileDrop label={form.materialName ? '更换项目资料' : '上传项目资料'} hint="点击或拖入 DOCX、TXT、MD、SRT" accept={acceptMaterials}
+                  disabled={busy || uploading} onFiles={pickMaterial}/>
+                <label className="span-2">{uploading ? '正在读取…' : form.materialName || '资料正文'}
+                  <textarea rows="3" maxLength={36000} value={form.materialText || ''} onChange={event => set('materialText', event.target.value)}
+                    placeholder="粘贴 brief 或脚本，也可直接使用上方飞书链接"/>
+                  <small>保存后自动匹配选题或准备封面与文案。优先使用正文，其次读取飞书。</small>
+                </label></div>}
+              {showField('note') && <label className="span-2">备注<textarea rows="3" value={form.note || ''} onChange={event => set('note', event.target.value)} placeholder="补充项目要求或待确认事项"/></label>}
+            </CreateSection>
           </> : <>
             {adding && <label className="span-2">选择阶段
               <select aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
@@ -444,6 +472,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
             </div>
           </div>}
           {error && <p role="alert" className="form-error span-2">{error}</p>}
+          </Fields>
           <div className="form-actions span-2">
             {editingProject && !field && editor.record?.canDelete &&
               <Button type="button" className="mr-auto text-destructive" variant="ghost" onClick={deleteProject} disabled={busy || uploading}>
@@ -454,7 +483,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
                 <Trash2 size={15}/>{pending === 'delete' ? '删除中…' : '删除阶段'}
               </Button>}
             <Button type="button" variant="outline" onClick={close} disabled={busy || uploading}>取消</Button>
-            <Button disabled={busy || uploading}>{pending === 'save' ? '保存中…' : '保存'}</Button>
+            <Button disabled={busy || uploading || (creating && Boolean(scheduleImpact))}>{creating ? (busy ? '创建中…' : '创建项目') : pending === 'save' ? '保存中…' : '保存'}</Button>
           </div>
         </form>
         {videoStage && (reviewKinds.includes(videoStage.kind) || videoStage.videos?.length > 0) &&

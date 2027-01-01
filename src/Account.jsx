@@ -396,6 +396,7 @@ function Profile({ user, theme, setTheme, showEdit, showActivity, showTeam, onSi
 
 function EditProfileForm({ user, onBack, onUpdated }) {
   const [name, setName] = useState(user.name || '')
+  const [editingPassword, setEditingPassword] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -409,7 +410,7 @@ function EditProfileForm({ user, onBack, onUpdated }) {
     try {
       const res = await accountAction('account.updateProfile', {
         name: name.trim(),
-        ...(newPassword ? { currentPassword, newPassword } : {}),
+        ...(editingPassword ? { currentPassword, newPassword } : {}),
       })
       setNotice('个人资料已更新')
       setCurrentPassword('')
@@ -429,15 +430,26 @@ function EditProfileForm({ user, onBack, onUpdated }) {
     <label>显示姓名
       <input value={name} onChange={e => setName(e.target.value)} maxLength={40} placeholder="团队里怎么称呼你" required/>
     </label>
-    <label>当前密码（仅修改密码时必填）
-      <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} autoComplete="current-password" placeholder="不改密码请留空"/>
-    </label>
-    <label>新密码（选填，至少 8 位）
-      <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="不改密码请留空"/>
-    </label>
+    <Button type="button" variant="ghost" className="account-password-toggle"
+      aria-expanded={editingPassword} disabled={busy} onClick={() => {
+        setEditingPassword(!editingPassword)
+        setError('')
+        setCurrentPassword('')
+        setNewPassword('')
+      }}>
+      <KeyRound size={15}/>修改密码<ChevronUp size={15}/>
+    </Button>
+    {editingPassword && <>
+      <label>当前密码
+        <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} autoComplete="current-password" required/>
+      </label>
+      <label>新密码
+        <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="至少 8 位" required/>
+      </label>
+    </>}
     {notice && <p className="account-notice" role="status"><Check size={14}/>{notice}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
-    <Button type="submit" disabled={busy || (!newPassword && name.trim() === user.name)}>{busy ? '正在保存…' : '保存修改'}</Button>
+    <Button type="submit" disabled={busy || !name.trim() || (!editingPassword && name.trim() === user.name)}>{busy ? '正在保存…' : '保存修改'}</Button>
   </form>
 }
 

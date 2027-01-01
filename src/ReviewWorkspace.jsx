@@ -10,7 +10,7 @@ import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKi
 import { fineKinds, roughKind, workflowStatus } from './studio-model.js'
 import {
   formatCleanupCountdown, formatStorageBytes, reviewDate,
-  reviewSelection, reviewStatusLabel, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
+  reviewCandidates, reviewSelection, reviewStatusLabel, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
 } from './review-list.js'
 import { matchReviewUploadTarget } from './review-match.js'
 
@@ -44,14 +44,6 @@ export default function ReviewWorkspace({
   const [storageStats, setStorageStats] = useState(null)
 
   const teamVideos = useMemo(() => teamReviewVideos(projects, stages), [projects, stages])
-  const latest = teamVideos[0]
-  const pendingReviews = useMemo(() =>
-    teamVideos.filter(row => row.video.review?.status === 'submitted')
-      .sort((a, b) => (b.video.review.finalSubmittedAt || b.video.review.submittedAt || '')
-        .localeCompare(a.video.review.finalSubmittedAt || a.video.review.submittedAt || '')),
-    [teamVideos]
-  )
-
   const activeTarget = initialTarget || selection
   const {
     project, reviewStages, stage, versions, video, archivedVideo, missingProject, missingNotice,
@@ -270,26 +262,15 @@ export default function ReviewWorkspace({
     }
   }, [project, stage, stages])
 
-  // 团队视频快速筛选与搜索
-  const filteredTeamVideos = useMemo(() => {
-    const kw = teamQuery.trim().toLowerCase()
-    const filtered = teamVideos.filter(row => {
-      if (teamScope === 'project' && project && row.project.id !== project.id) return false
-      if (teamScope === 'submitted' && row.video.review?.status !== 'submitted') return false
-      if (teamScope === 'returned' && row.video.review?.status !== 'changes_requested') return false
-      if (kw) {
-        const hay = [row.project.name, row.stage.kind, row.stage.name, row.video.name, row.video.uploadedBy?.name].filter(Boolean).join(' ').toLowerCase()
-        if (!hay.includes(kw)) return false
-      }
-      return true
-    })
-    // 确保当前选中的活跃视频保留在下拉选项内，避免受控 select 失配
-    if (video && !filtered.some(r => r.video.id === video.id)) {
-      const currentRow = teamVideos.find(r => r.video.id === video.id)
-      if (currentRow) return [currentRow, ...filtered]
-    }
-    return filtered
-  }, [teamVideos, teamScope, teamQuery, project?.id, video?.id])
+  const { rows: filteredTeamVideos, pending: pendingReviews, allCount, submittedCount, selectedId } = useMemo(() =>
+    reviewCandidates(teamVideos, { scope: teamScope, query: teamQuery, projectId: project?.id, videoId: video?.id }),
+    [teamVideos, teamScope, teamQuery, project?.id, video?.id]
+  )
+  const hasTeamFilter = teamScope !== 'all' || Boolean(teamQuery)
+  const emptyResults = teamQuery.trim() ? '没有匹配的视频'
+    : teamScope === 'submitted' ? '暂无待审视频'
+    : teamScope === 'returned' ? '暂无已退回视频'
+    : teamScope === 'project' ? '当前项目暂无视频' : '上传成功后全员可见'
 
   const projectLatest = useMemo(() =>
     project ? teamVideos.find(row => row.project.id === project.id) : null,
@@ -316,15 +297,15 @@ export default function ReviewWorkspace({
       <div className="review-team-list">
         <div className="review-team-filter-group" role="group" aria-label="快速筛选视频">
           {[
-            ['all', `全部 ${teamVideos.length}`],
+            ['all', `全部 ${allCount}`],
             ...(project ? [['project', '当前项目']] : []),
-            ['submitted', `待审 ${pendingReviews.length}`],
+            ['submitted', `待审 ${submittedCount}`],
             ['returned', '已退回'],
           ].map(([key, label]) => (
             <button key={key} type="button" aria-pressed={teamScope === key} onClick={() => setTeamScope(key)}>{label}</button>
           ))}
         </div>
-        {teamVideos.length > 3 && (
+        {(teamVideos.length > 0 || teamQuery) && (
           <input
             className="review-team-search"
             type="search"
@@ -334,17 +315,24 @@ export default function ReviewWorkspace({
             aria-label="搜索团队审片视频"
           />
         )}
+        {hasTeamFilter && <Button type="button" variant="outline" onClick={() => {
+          setTeamScope('all')
+          setTeamQuery('')
+        }}>{filteredTeamVideos.length || !teamVideos.length ? '清空筛选' : `查看全部 ${teamVideos.length} 条`}</Button>}
         <label className="review-team-select">
           <Clapperboard size={16}/><strong>视频</strong><span>{filteredTeamVideos.length}</span>
-          <select aria-label="团队视频" disabled={uploading || !filteredTeamVideos.length} value={video?.id || ''} onChange={event => {
-            const row = teamVideos.find(item => item.video.id === event.target.value)
+          <select aria-label="团队视频" disabled={uploading || !filteredTeamVideos.length} value={selectedId} onChange={event => {
+            const row = filteredTeamVideos.find(item => item.video.id === event.target.value)
             if (row) selectVideo(row.video.id, row.stage)
           }}>
-            {!video && <option value="" disabled>{latest ? '选择已上传的视频' : '上传成功后全员可见'}</option>}
+            {!selectedId && <option value="" disabled hidden>{filteredTeamVideos.length ? '选择匹配的视频' : emptyResults}</option>}
             {filteredTeamVideos.map(row => <option key={row.video.id} value={row.video.id}>{reviewVideoLabel(row, project?.id)}</option>)}
           </select><ChevronDown size={14}/>
         </label>
-        {projectLatest && projectLatest.video.id !== video?.id && (
+        {video && !selectedId && <span className="review-team-current" role="status">
+          当前播放不受影响 · {video.name} · {reviewStatusLabel(video)}
+        </span>}
+        {projectLatest && projectLatest.video.id !== video?.id && filteredTeamVideos.includes(projectLatest) && (
           <div className="review-latest" role="status">
             <button type="button" disabled={uploading} onClick={() => selectVideo(projectLatest.video.id, projectLatest.stage)}>
               本项目最新 · V{projectLatest.version} {projectLatest.video.name}

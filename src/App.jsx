@@ -975,11 +975,9 @@ function App() {
     return [...INSTALLERS].sort((a, b) => (a.key === deviceInfo.target ? -1 : b.key === deviceInfo.target ? 1 : 0))
   }, [deviceInfo.target])
 
-  const breadcrumbExtra = page === 'studio' && selectedStudio?.name
-    ? selectedStudio.name
-    : page === 'review' && activeReviewCtx?.projectName
-      ? `${activeReviewCtx.projectName}${activeReviewCtx.stageKind ? ' · ' + activeReviewCtx.stageKind : ''}`
-      : ''
+  const breadcrumbExtra = page === 'review' && activeReviewCtx?.projectName
+    ? `${activeReviewCtx.projectName}${activeReviewCtx.stageKind ? ' · ' + activeReviewCtx.stageKind : ''}`
+    : ''
 
   const quickPages = useMemo(() => {
     const q = quickQuery.trim().toLowerCase()
@@ -1051,7 +1049,7 @@ function App() {
             <h1 title={activePage[3] || undefined}>{activePage[1]}</h1>
             {breadcrumbExtra
               ? <span className="breadcrumb-trail"><ChevronRight size={14}/><span>{breadcrumbExtra}</span></span>
-              : activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
+              : page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
           </div>
         </div>
         <div className="topbar-actions">
@@ -1188,6 +1186,7 @@ function App() {
                 members={data.members}
                 filters={filters}
                 onFilter={filter}
+                onReset={() => { setFilters(emptyFilters); setMonth('') }}
                 owner={owner}
                 editProject={editProject}
               />

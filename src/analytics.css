@@ -28,9 +28,24 @@
   flex-wrap: wrap;
 }
 
+.analytics .analytics-page-tabs,
+.analytics .analytics-periods { height:var(--vf-control); align-items:stretch; }
 .analytics-page-tabs button { min-width: 76px; }
 .analytics-filters { justify-content: flex-start; }
-.analytics-periods { min-height: 36px; align-items: center; }
+.analytics-account-filters {
+  display:grid;
+  grid-template-columns:minmax(102px, 2fr) minmax(0, 3fr);
+  gap:var(--vf-2);
+  width:min(100%, 300px);
+  margin-left:auto;
+}
+.analytics-account-filters select { text-overflow:ellipsis; }
+.analytics-custom-dates .analytics-input {
+  min-width:0;
+  width:136px;
+  padding-inline:6px;
+  font-variant-numeric:tabular-nums;
+}
 .analytics-periods button { min-width: 56px; }
 
 .analytics-custom-dates {
@@ -53,15 +68,14 @@
 }
 
 .analytics-date-source {
-  margin-left: auto;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .analytics-date-source.is-stale {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.12);
-  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: var(--vf-warning);
+  background: var(--vf-warning-soft);
+  border: 1px solid var(--vf-warning-border);
   padding: 3px 8px;
   border-radius: 5px;
 }
@@ -996,8 +1010,13 @@
   .analytics-sources { grid-template-columns: 1fr; }
   .analytics-page-tabs button { min-width: 55px; }
   .analytics .panel-head { flex-wrap: wrap; }
-  .analytics-dates { order: 5; }
-  .analytics-date-source { order: 6; margin-left: 0; }
+  .analytics-account-filters, .analytics-custom-dates, .analytics .analytics-periods { width:100%; }
+  .analytics .analytics-periods button { min-width:0; padding-inline:2px; flex:auto; white-space:nowrap; }
+  .analytics-custom-dates .analytics-input { flex:1; }
+  .analytics .analytics-page-tabs, .analytics .analytics-periods { height:auto; flex-wrap:wrap; }
+  .analytics .analytics-page-tabs button, .analytics .analytics-periods button,
+  .analytics-custom-dates .analytics-input, .analytics-account-filters select,
+  .analytics-toolbar-tail [data-slot=button] { height:44px; }
   .analytics-content-search { width: 100%; flex: 1 1 100%; }
   .analytics-content-search input { width: 100%; flex: 1; }
   .analytics-content-table th.analytics-sticky-col,
@@ -1046,3 +1065,6 @@
   .analytics-content-search { width: 100%; flex: 1 1 100%; }
   .analytics-content-search input { width: 100%; flex: 1; }
 }
+
+/* 将表头的无障碍文字定位在横滑区内，避免在手机上撑宽页面。 */
+.analytics .table-scroll { position: relative; }

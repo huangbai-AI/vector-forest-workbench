@@ -1,0 +1,70 @@
+.dialog-content.project-create-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  max-height: calc(100dvh - 28px - env(safe-area-inset-bottom, 0px));
+}
+.project-create-dialog .dialog-head { padding: 18px 52px 10px 20px; }
+.project-create-dialog .edit-form { display: flex; flex-direction: column; min-height: 0; gap: 0; }
+.project-create-dialog .edit-form > div:first-child,
+.project-create-dialog .create-section-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.project-create-dialog .edit-form > div:first-child {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 20px 12px;
+  scroll-padding-block: 10px;
+}
+.project-create-dialog :is(.edit-form > div:first-child, .create-section-body, .studio-extra-body) > label {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.project-create-dialog .studio-extra-body small { color: var(--muted-foreground); font-weight: 400; }
+.project-create-dialog :is(fieldset, .date-field, .create-section) { min-width: 0; }
+.project-create-dialog .checks label { max-width: 100%; overflow-wrap: anywhere; }
+.project-create-dialog .form-actions { margin: 0; border-top: 1px solid var(--border); padding: 12px 20px 16px; }
+.project-create-dialog .create-section { border-top: 1px solid var(--border); }
+.project-create-dialog .create-section + .create-section { margin-top: -12px; }
+.project-create-dialog .create-section > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 14px;
+  min-height: 44px;
+}
+.project-create-dialog summary::-webkit-details-marker { display: none; }
+.project-create-dialog summary > strong { flex: none; font-weight: 550; }
+.project-create-dialog summary > span {
+  margin-left: auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.project-create-dialog summary > svg { flex: none; }
+.project-create-dialog details[open] > summary > svg { transform: rotate(180deg); }
+.project-create-dialog .create-section-body { padding: 6px 0 16px; }
+.project-create-dialog [role="alert"] { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .project-create-dialog .edit-form > div:first-child,
+  .project-create-dialog .create-section-body { grid-template-columns: minmax(0, 1fr); }
+  .project-create-dialog .edit-form > div:first-child,
+  .project-create-dialog .form-actions { padding-inline: 14px; }
+  .project-create-dialog .dialog-head { padding-left: 14px; }
+  .project-create-dialog .form-actions button,
+  .project-create-dialog .checks label { min-height: 44px; }
+  .project-create-dialog .dialog-close { width: 44px; height: 44px; top: 6px; right: 6px; }
+}

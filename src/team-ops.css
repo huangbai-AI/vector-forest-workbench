@@ -13,7 +13,6 @@
 .ops-form :is(input:not([type=checkbox],[type=file]), select, textarea) { width:100%; font-size:13px; padding:8px 10px; border:1px solid var(--input); border-radius:7px; background-color:var(--background); color:var(--foreground); }
 .ops-form select { padding-right:32px; }
 .ops-form textarea { resize:vertical; line-height:1.5; min-height:76px; }
-.ops-readonly-date { background:var(--muted) !important; color:var(--muted-foreground) !important; cursor:default; }
 .ops-row-2 { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
 
 .ops-invoice-box { display:grid; gap:8px; padding:12px; border-radius:9px; border:1px solid var(--border); background:var(--sidebar); }
@@ -98,8 +97,17 @@
   .ops-layout .panel-head { padding:16px 14px; }
   .ops-layout .tabs button { padding-inline:8px; }
   .ops-item-actions button { min-height:36px; }
-  .ops-row-2 { grid-template-columns:minmax(0,1fr); }
+  .ops-row-2:not(.ops-time-row) { grid-template-columns:minmax(0,1fr); }
   .ops-modal { padding:12px; }
   .ops-modal-head { flex-wrap:wrap; }
   .ops-modal-actions { max-width:100%; flex-wrap:wrap; }
+}
+
+.ops-field-head > label { font-weight:600; }
+.ops-hour-input { display:flex; gap:8px; align-items:center; }
+.ops-hour-input input { flex:1; }
+.ops-hour-input button { flex:none; min-height:38px; }
+.ops-hour-input input[aria-invalid=true] { border-color:var(--vf-danger); }
+@media(max-width:560px) {
+  .ops-form :is(input:not([type=checkbox],[type=file]), select, button:not([aria-label])) { min-height:44px; }
 }

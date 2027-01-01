@@ -241,6 +241,30 @@ test('文案解析容错提取平衡 JSON、保留 6 角度与 2 版本标签并
   assert.ok(extractJsonObject(noisy).titles)
 })
 
+test('同一项目的粘贴稿、飞书稿和未填完的链接各自保留，刷新优先打开最近的草稿', async () => {
+  const { coverSourceKey, coverDraftKey, initialCoverSource, saveAccountDraft, readAccountDraft } = await import('../src/cover-draft.js')
+  const store = new Map()
+  const storage = { getItem: k => store.get(k), setItem: (k, v) => store.set(k, v) }
+  const doc = 'https://demo.feishu.cn/docx/doc001'
+  const other = 'https://demo.feishu.cn/docx/doc002'
+  const pasted = coverSourceKey('A', doc, 'alice', 'paste')
+  const linked = coverSourceKey('A', doc, 'alice', 'document')
+  const temporary = coverSourceKey('A', 'https://demo.', 'alice', 'document')
+  const external = coverSourceKey('A', other, 'alice', 'document')
+  assert.equal(initialCoverSource('A', doc, 'alice', storage), 'document')
+  assert.equal(linked, coverDraftKey('A', doc, 'alice'))
+  assert.equal(coverSourceKey('general', '', 'alice', 'paste'), coverDraftKey('general', '', 'alice'))
+  assert.notEqual(temporary, coverSourceKey('A', '', 'alice', 'paste'))
+  saveAccountDraft('alice', pasted, { script:'手写草稿', scriptEdited:true }, storage)
+  assert.equal(initialCoverSource('A', doc, 'alice', storage), 'paste')
+  saveAccountDraft('alice', linked, { script:'项目飞书稿' }, storage)
+  saveAccountDraft('alice', temporary, { script:'临时内容' }, storage)
+  saveAccountDraft('alice', external, { script:'另一份飞书稿' }, storage)
+  assert.equal(readAccountDraft('alice', pasted, {}, storage).script, '手写草稿')
+  assert.equal(readAccountDraft('alice', linked, {}, storage).script, '项目飞书稿')
+  assert.equal(readAccountDraft('alice', external, {}, storage).script, '另一份飞书稿')
+})
+
 test('本地草稿缓存按登录账号隔离并执行 LRU 容量上限，回存核验拒绝跨项目或失效图片', async () => {
   const {
     coverDraftKey, coverDocumentUrl, coverOutput,

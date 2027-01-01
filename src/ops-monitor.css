@@ -1719,6 +1719,55 @@
   flex-wrap: wrap;
 }
 
+.ops-acc-detail-dialog { grid-template-columns:minmax(0,1fr); }
+.ops-acc-detail-dialog .ops-acc-dialog-title { flex-wrap:wrap; }
+.ops-acc-detail-dialog .ops-acc-dialog-nick { overflow-wrap:anywhere; }
+.ops-acc-status {
+  font-size:12px;
+  font-weight:500;
+  background:var(--muted);
+  color:var(--subtle-foreground);
+  border-radius:var(--vf-radius-sm);
+  padding:2px 7px;
+}
+.ops-acc-status.is-green { background:var(--vf-success-soft); color:var(--vf-success); }
+.ops-acc-status.is-red { background:var(--vf-danger-soft); color:var(--vf-danger); }
+.ops-acc-status.is-yellow { background:var(--vf-warning-soft); color:var(--vf-warning); }
+
+.ops-acc-connection, .ops-acc-collection {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:8px;
+  justify-items:start;
+}
+.ops-acc-collection, .ops-acc-detail-dialog .ops-acc-history-section {
+  padding-top:12px;
+  border-top:1px solid var(--border);
+}
+.ops-acc-connection h3, .ops-acc-collection h3,
+.ops-acc-detail-dialog .ops-acc-history-label {
+  font-size:14px;
+  font-weight:600;
+  color:var(--foreground);
+}
+.ops-acc-collection .ops-acc-task {
+  display:grid;
+  grid-template-columns:auto auto minmax(0,1fr) auto;
+  width:100%;
+  min-height:40px;
+  height:auto;
+  padding:6px 8px;
+  gap:8px;
+  text-align:left;
+}
+.ops-acc-task small { font-size:12px; text-align:right; color:var(--muted-foreground); white-space:normal; }
+@media (max-width: 560px) {
+  .ops-acc-detail-dialog [data-slot=button], .ops-acc-detail-dialog .ops-dialog-close { min-height:44px; }
+  .ops-acc-detail-dialog .ops-dialog-close { min-width:44px; align-items:center; justify-content:center; }
+  .ops-acc-dialog-actions { width:100%; }
+  .ops-acc-dialog-actions [data-slot=button] { flex:auto; }
+}
+
 .ops-acc-feedback {
   margin: 0;
   font-size: 12px;
