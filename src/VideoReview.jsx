@@ -373,6 +373,7 @@ export default function VideoReview({
   refreshAuth,
   onReviewUpdated,
   embedded = false,
+  renderToolbar,
   onVersionChange,
   onUploaded,
   onUploadBusy,
@@ -506,6 +507,8 @@ export default function VideoReview({
 
   const reviewUrl = new URL(videoReviewLink(stage.id, video.id), location.href).href
   const linkInput = useRef(null)
+  const [manualCopy, setManualCopy] = useState(false)
+  useEffect(() => { if (manualCopy) linkInput.current?.select() }, [manualCopy])
 
   function showNotice(msg, ms = 2600) {
     clearTimeout(noticeTimer.current)
@@ -516,10 +519,12 @@ export default function VideoReview({
   async function copyReviewLink() {
     try {
       await copyPlainText(reviewUrl)
+      setManualCopy(false)
       setCopiedLink(true)
       setTimeout(() => setCopiedLink(false), 1800)
       showNotice('已复制当前版本的审片链接')
     } catch {
+      if (renderToolbar) setManualCopy(true)
       linkInput.current?.select()
       showNotice('自动复制受限，已选中链接，请按 ⌘C / Ctrl+C 复制')
     }
@@ -1086,8 +1091,10 @@ export default function VideoReview({
       <div className="footage-comment-head">
         <MemberAvatar name={item.author} avatarClassName="topic-avatar" boldLongName/>
         <div className="footage-comment-time">
-          {!archivedOnly && <button type="button" className="review-seek" aria-label={'跳转到 ' + timecode(item.time)} onClick={() => jumpToCommentTime(item.time)}>跳转</button>}
-          <span className="footage-time">{timecode(item.time)}</span>
+          {archivedOnly ? <span className="footage-time">{timecode(item.time)}</span> :
+            <button type="button" className="footage-time" title="跳转到此处" aria-label={'跳转到 ' + timecode(item.time)} onClick={() => jumpToCommentTime(item.time)}>
+              <Clock3 size={13}/>{timecode(item.time)}
+            </button>}
         </div>
       </div>
       {editing?.id === item.id ? <div className="footage-inline-edit">
@@ -1189,14 +1196,7 @@ export default function VideoReview({
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  return <div className={'footage-review' + (embedded ? ' footage-embedded' : '')}>
-    <header className="footage-header">
-      {!embedded && <Button variant="outline" size="sm" className="footage-back-btn" asChild><a href="#review"><ArrowLeft size={15}/>审片中台</a></Button>}
-      <div className="footage-title">
-        <h1>{project.name} · {stageDisplayLabel(stage)}{archivedOnly ? '（已清理）' : ''}</h1>
-      </div>
-      <div className="footage-header-controls">
-        {(stage.videos?.length || 0) >= 1 && !archivedOnly && (
+  const versionPicker = (stage.videos?.length || 0) >= 1 && !archivedOnly && (
           <label className="footage-version-select">
             <select aria-label="审片版本" disabled={uploading || uploader.busy} value={video.id} onChange={event => {
               if (onVersionChange) onVersionChange(event.target.value)
@@ -1206,7 +1206,22 @@ export default function VideoReview({
             </select>
             <ChevronDown size={14} aria-hidden="true"/>
           </label>
-        )}
+        )
+  const copyButton = !archivedOnly && (
+    <Button type="button" variant="outline" onClick={copyReviewLink} aria-label="复制审片链接" title="复制审片链接">
+      {copiedLink ? <Check size={15}/> : <Copy size={15}/>}
+      <span>{copiedLink ? '已复制' : '复制链接'}</span>
+    </Button>
+  )
+
+  return <div className={'footage-review' + (embedded ? ' footage-embedded' : '')}>
+    {renderToolbar ? renderToolbar(versionPicker, copyButton) : <header className="footage-header">
+      {!embedded && <Button variant="outline" size="sm" className="footage-back-btn" asChild><a href="#review"><ArrowLeft size={15}/>审片中台</a></Button>}
+      <div className="footage-title">
+        <h1>{project.name} · {stageDisplayLabel(stage)}{archivedOnly ? '（已清理）' : ''}</h1>
+      </div>
+      <div className="footage-header-controls">
+        {versionPicker}
         {!archivedOnly && <OriginalDownload stage={stage} video={video}/>}
         {!embedded && !archivedOnly && <>
           <input ref={standalonePicker} type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi" className="sr-only" tabIndex={-1} onChange={event => {
@@ -1229,7 +1244,8 @@ export default function VideoReview({
           <MemberAvatar name={user.name} avatarClassName="topic-avatar"/>
         </button>}
       </div>
-    </header>
+    </header>}
+    {renderToolbar && manualCopy && <input ref={linkInput} aria-label="当前审片链接" readOnly value={reviewUrl} onFocus={e => e.target.select()}/>}
 
     {notice && <p className="footage-notice" role="status">{notice}</p>}
 
@@ -1377,17 +1393,17 @@ export default function VideoReview({
                   title="多人同时看片提意见时，每 2.5 秒自动与云端同步，点击可立即刷新"
                 >
                   <RefreshCw size={12} className={syncingNotes ? 'spin' : ''}/>
-                  <span>{syncingNotes ? '同步中…' : '自动同步'}</span>
+                  <span className="sr-only">{syncingNotes ? '同步中…' : '自动同步'}</span>
                 </button>
               )}
             </div>
             <div className="sr-only" role="status"><span>共 <b>{items.length}</b> 条</span><span>待修改 <b>{items.length - complete}</b> 条</span><span>已修改 <b>{complete}</b> 条</span></div>
           </div>
-          <div className="footage-filters" aria-label="批注状态">
+          {items.length > 0 && <div className="footage-filters" aria-label="批注状态">
             {[['all', '全部', items.length], ['open', '待修改', items.length - complete], ['resolved', '已修改', complete]].map(([key, label, count]) => (
               <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} <span>{count}</span></button>
             ))}
-          </div>
+          </div>}
 
           {!archivedOnly && proposals.length > 0 && <section className="footage-proposals" aria-label="待确认助手补充意见">
             <button type="button" className="footage-proposals-head" aria-expanded={!proposalsCollapsed} onClick={() => setProposalsCollapsed(v => !v)}>
@@ -1508,7 +1524,7 @@ export default function VideoReview({
           {!archivedOnly && <form className="footage-composer" onSubmit={event => { event.preventDefault(); add() }}>
             <div className="footage-composer-head">
               <strong>写修改意见</strong>
-              <button className="review-seek" type="button" onClick={() => jumpToCommentTime(time)}>跳转</button>
+              {pinned !== null && Math.abs(current - pinned) >= 0.08 && <button className="review-seek" type="button" onClick={() => jumpToCommentTime(time)}>跳转</button>}
               <button className="footage-time" type="button" onClick={() => pin()} title="锁定为视频当前画面时间">
                 <Clock3 size={13}/>{timecode(time)}
               </button>
@@ -1559,16 +1575,16 @@ export default function VideoReview({
           {!archivedOnly ? <span className="footage-hints-keys">
             <CircleHelp size={14}/> <kbd>空格</kbd>播放/暂停 <kbd>←</kbd><kbd>→</kbd>±5秒 <kbd>,</kbd><kbd>.</kbd>逐帧 <kbd>C</kbd>暂停并批注
           </span> : <span>共保留 {items.length} 条历史批注</span>}
-          <span className="footage-hints-actions">
+          {items.length > 0 && <span className="footage-hints-actions">
             {filter !== 'all' && shown.length > 0 && (
               <Button size="sm" variant="ghost" onClick={() => downloadCsv(filter)}>
                 <Download size={14}/>导出当前筛选 ({shown.length})
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => downloadCsv('all')} disabled={!items.length}>
+            <Button size="sm" variant="ghost" onClick={() => downloadCsv('all')}>
               <Download size={15}/>导出全部批注
             </Button>
-          </span>
+          </span>}
         </div>
       </div>
     </div>

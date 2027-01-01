@@ -734,7 +734,7 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
     location.hash = '#topics'
     await until(() => document.querySelectorAll('.topic-row').length === 6, '6 ingested cards rendered in TopicLibrary')
 
-    // 校验「同步收藏夹」弹窗已体现 YouTube（点赞+稍后观看），且在五视口（含 320px）零横向溢出（P1-3）
+    // 校验「一键读取收藏夹」弹窗已体现 YouTube（点赞+稍后观看），且在五视口（含 320px）零横向溢出（P1-3）
     find('.favorite-sync-btn')?.click()
     await until(() => find('.vf-modal[role="dialog"]'), 'favorite sync modal open')
     const favModalEl = find('.vf-modal[role="dialog"]')
@@ -795,8 +795,6 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
     find('.topic-detail .dialog-close')?.click()
     await until(() => !find('.topic-detail'), 'YouTube detail dialog closed')
 
-    find('.topic-primary-filters > button[aria-expanded="false"]')?.click()
-    await until(() => find('select[aria-label="平台筛选"]'), 'open platform filter')
     const platSel = find('select[aria-label="平台筛选"]')
     const platOpts = Array.from(platSel?.options || []).map(o => o.value)
     for (const expectedPlat of ['YouTube', 'GitHub']) {

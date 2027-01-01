@@ -84,8 +84,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 const issues = []
 while (!document.querySelector('.topic-toolbar')) await sleep(25)
 await sleep(40)
-const refTab = Array.from(document.querySelectorAll('.topic-library-tabs [role=tab]')).find(b => b.textContent.includes('参考库'))
-refTab?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+const refTab = Array.from(document.querySelectorAll('.topic-library-tab')).find(b => b.textContent.includes('参考库'))
+refTab?.click()
 await sleep(60)
 
 // 1. 校验冗余筛选器与旧拆散按钮已彻底移除
@@ -102,21 +102,17 @@ if (document.querySelector('.topic-collect-foot')) {
   issues.push('idle collector card should not render extra footer row')
 }
 
-// 2. 校验切库、添加内容、读取收藏夹、抓取规则在顶栏同排，录入表单默认收起
-const quickAdd = document.querySelector('.topic-library-head')
-const addBtn = quickAdd?.querySelector('button[aria-controls="topic-entry"]')
-if (!addBtn || addBtn.getAttribute('aria-expanded') !== 'false' || document.querySelector('.topic-url-field')?.getBoundingClientRect().height) {
-  issues.push('expected collapsed entry form')
-}
+// 2. 校验顶栏收录区四个控件（链接框、单一展开按钮、一键读取收藏夹、自动抓取规则图标）紧凑同排
+const quickAdd = document.querySelector('.topic-quick-add')
 const ruleIconLink = quickAdd?.querySelector('a.topic-ops-rule-link[href="#monitor"]')
 const favBtn = quickAdd?.querySelector('.favorite-sync-btn')
-if (!ruleIconLink) issues.push('missing rule icon button in .topic-library-head')
-if (!favBtn) issues.push('missing favorite-sync-btn in .topic-library-head')
+if (!ruleIconLink) issues.push('missing rule icon button in .topic-quick-add')
+if (!favBtn) issues.push('missing favorite-sync-btn in .topic-quick-add')
 if (window.innerWidth >= 1024 && ruleIconLink && favBtn) {
-  const addR = addBtn.getBoundingClientRect()
+  const urlR = quickAdd.querySelector('.topic-url-field').getBoundingClientRect()
   const favR = favBtn.getBoundingClientRect()
   const ruleR = ruleIconLink.getBoundingClientRect()
-  if (Math.abs(addR.top - favR.top) > 1 || Math.abs(addR.top - ruleR.top) > 1) {
+  if (Math.abs(urlR.top - favR.top) > 1 || Math.abs(urlR.top - ruleR.top) > 1) {
     issues.push('desktop quick-add controls not on same row')
   }
 }
@@ -136,35 +132,34 @@ if (!webModal) {
   if (webText.includes('清空本机已跳过记录')) {
     issues.push('web modal should hide non-functional clearCache checkbox')
   }
-  const ytRadio = webModal.querySelector('[role="radio"][aria-checked="true"]')
-  if (!ytRadio?.textContent.includes('YouTube') || webModal.querySelectorAll('[role="radio"]:disabled').length !== 2) {
-    issues.push('web must default to YouTube with desktop-only choices disabled')
-  }
+  const ytRadio = Array.from(webModal.querySelectorAll('button[role="radio"]')).find(b => b.textContent.includes('仅 YouTube'))
+  ytRadio?.click()
+  await sleep(40)
   const ytModalText = webModal.innerText || ''
   if (ytModalText.includes('近 3 个月') || ytModalText.includes('小红书图文')) {
     issues.push('YouTube scope skipThemeFilter label has mismatched 3-month/XHS copy: ' + ytModalText)
   }
-  if (ytModalText.includes('点击右下角「同步到参考库」')) {
+  if (ytModalText.includes('点击右下角「派发节点同步 YouTube」')) {
     issues.push('YouTube scope alert redundantly repeats primary button text')
   }
-  // 3a. 关闭主题筛选 触发模拟派发失败：仅在弹窗内展示 error Alert，弹窗背后不重复渲染 .favorite-report
+  // 3a. 先勾选 skipThemeFilter 触发模拟派发失败：仅在弹窗内展示 error Alert，弹窗背后不重复渲染 .favorite-report
   const skipCheck = webModal.querySelector('.vf-checkbox')
   skipCheck?.click()
   await sleep(30)
-  const dispatchBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('同步到参考库'))
+  const dispatchBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('派发节点同步 YouTube'))
   dispatchBtn?.click()
-  for (let i = 0; i < 80 && !webModal.querySelector('.vf-alert[data-tone="error"]'); i++) await sleep(25)
+  await sleep(60)
   if (!webModal.querySelector('.vf-alert[data-tone="error"]')) {
     issues.push('dispatch error should render Alert[data-tone=error] inside modal')
   }
   if (document.querySelector('.favorite-report')) {
     issues.push('dispatch error should not duplicate in background .favorite-report while modal is open')
   }
-  // 3b. 恢复主题筛选 触发成功派发：弹窗自动关闭、主界面出现 .favorite-report；重开弹窗不出现红字 .form-error 且不内外重复渲染
+  // 3b. 取消勾选 skipThemeFilter 触发成功派发：弹窗自动关闭、主界面出现 .favorite-report；重开弹窗不出现红字 .form-error 且不内外重复渲染
   skipCheck?.click()
   await sleep(30)
   dispatchBtn?.click()
-  for (let i = 0; i < 80 && !document.querySelector('.favorite-report'); i++) await sleep(25)
+  await sleep(60)
   if (document.querySelector('.vf-modal[role="dialog"]')) {
     issues.push('modal should close after successful YouTube remote dispatch')
   }
@@ -192,14 +187,14 @@ window.vfFavoriteReader = { postMessage(msg) { postedBridgePayload = msg } }
 favBtn?.click()
 await sleep(60)
 const favModal = document.querySelector('.vf-modal[role="dialog"]')
-if (!favModal || !favModal.innerText.includes('同步收藏夹') || !favModal.innerText.includes('同步平台')) {
+if (!favModal || !favModal.innerText.includes('一键读取收藏夹') || !favModal.innerText.includes('同步平台')) {
   issues.push('clicking favorite-sync-btn did not open settings modal')
 }
 if (!favModal?.innerText.includes('清空本机已跳过记录')) {
   issues.push('desktop bridge modal should render clearCache checkbox')
 }
 const ruleTopBeforeSync = ruleIconLink?.getBoundingClientRect().top
-const startSyncBtn = Array.from(favModal?.querySelectorAll('button') || []).find(b => b.textContent.includes('同步到参考库'))
+const startSyncBtn = Array.from(favModal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))
 startSyncBtn?.click()
 await sleep(60)
 if (!postedBridgePayload?.known?.includes('douyin:8300000000000000399') || !postedBridgePayload?.known?.includes('xiaohongshu:67a000000000000000000398')) {
@@ -226,10 +221,7 @@ await sleep(30)
 delete window.vfFavoriteReader
 
 // 4. 展开收录区后校验全部下拉框均包裹在标准 .vf-select 内，且右侧箭头留出标准边距
-addBtn?.click()
-await sleep(40)
-if (!document.querySelector('.topic-url-field input')?.getBoundingClientRect().height) issues.push('missing expanded entry form')
-document.querySelector('.topic-primary-filters > button[aria-expanded="false"]')?.click()
+document.querySelector('.topic-url-field input')?.focus()
 await sleep(40)
 for (const sel of document.querySelectorAll('.topic-workspace select')) {
   const wrap = sel.closest('.vf-select')
@@ -256,19 +248,17 @@ for (const sel of document.querySelectorAll('.topic-workspace select')) {
   }
 }
 
-// 5. 校验精简后的 3 个下拉框 + 搜索框高度一致、<=860px 字号一致、桌面端单行对齐、手机端通栏搜索+双列网格且无横向溢出
-const toolbar = document.querySelector('.topic-primary-filters')
-if (!document.querySelector('.topic-result-bar select[aria-label="排序方式"]')) issues.push('missing sort beside result count')
-if (!document.querySelector('.topic-more-filters select[aria-label="平台筛选"]')) issues.push('missing advanced platform filter')
+// 5. 校验精简后的 4 个下拉框 + 搜索框高度一致、<=860px 字号一致、桌面端单行对齐、手机端通栏搜索+双列网格且无横向溢出
+const toolbar = document.querySelector('.topic-toolbar')
 const tr = toolbar.getBoundingClientRect()
 const searchBox = toolbar.querySelector('.topic-search')
 const selects = Array.from(toolbar.querySelectorAll(':scope > .vf-select'))
-if (selects.length !== 3) {
-  issues.push('expected 3 selects in reference toolbar, got ' + selects.length)
+if (selects.length !== 4) {
+  issues.push('expected 4 selects in reference toolbar, got ' + selects.length)
 }
 if (window.innerWidth <= 860) {
   const memberFont = getComputedStyle(toolbar.querySelector('.topic-member-display')).fontSize
-  const selectFont = getComputedStyle(selects[0].querySelector('select')).fontSize
+  const selectFont = getComputedStyle(selects[1].querySelector('select')).fontSize
   if (memberFont !== selectFont) {
     issues.push('member font ' + memberFont + ' != select font ' + selectFont + ' at ' + window.innerWidth)
   }
@@ -281,7 +271,7 @@ if (new Set(heights).size > 1) {
 if (window.innerWidth >= 1200) {
   const tops = [sr, ...selects.map(s => s.getBoundingClientRect())].map(r => Math.round(r.top))
   if (new Set(tops).size > 1) {
-    issues.push('desktop 3 filters and search should sit on one single row, got tops: ' + tops.join(','))
+    issues.push('desktop 4 filters and search should sit on one single row, got tops: ' + tops.join(','))
   }
 }
 if (window.innerWidth <= 430 && Math.abs(sr.width - tr.width) > 2) {
@@ -332,7 +322,7 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
     assert.deepEqual(JSON.parse(stdout), [], 'width ' + width + ': ' + stdout)
   }
 
-  // 普通团队成员（无 monitor 权限，有 topics 权限）在网页端直接点击「同步到参考库」正常可用
+  // 普通团队成员（无 monitor 权限，有 topics 权限）在网页端切换「仅 YouTube」并点击「派发节点同步 YouTube」正常可用
   serveAsMember = true
   const memberScriptPath = join(dir, 'check-member.js')
   await writeFile(memberScriptPath, `
@@ -346,12 +336,15 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
     document.querySelector('.favorite-sync-btn')?.click()
     await sleep(60)
     let modal = document.querySelector('.vf-modal[role="dialog"]')
-    const dispatchBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('同步到参考库'))
+    const ytBtn = Array.from(modal?.querySelectorAll('button[role="radio"]') || []).find(b => b.textContent.includes('仅 YouTube'))
+    ytBtn?.click()
+    await sleep(40)
+    const dispatchBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('派发节点同步 YouTube'))
     if (!dispatchBtn || dispatchBtn.disabled) {
-      issues.push('member with topics access should have enabled 同步到参考库 button')
+      issues.push('member with topics access should have enabled 派发节点同步 YouTube button')
     }
     dispatchBtn?.click()
-    for (let i = 0; i < 80 && !document.querySelector('.favorite-report'); i++) await sleep(25)
+    await sleep(60)
     if (document.querySelector('.vf-modal[role="dialog"]')) {
       issues.push('member YouTube dispatch should close modal on 200')
     }

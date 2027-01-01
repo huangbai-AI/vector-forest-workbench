@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Download, Upload } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
-import { Field, Modal, Tabs, Textarea } from './components/ui/controls.jsx'
+import { Field, Modal, Textarea } from './components/ui/controls.jsx'
 import { HOT_BOARD_MAX_BYTES, HOT_BOARD_MAX_ROWS, HOT_BOARD_TEMPLATE, parseHotBoardImport } from './hot-board-import.js'
 import { METRICS, PLATFORMS } from './hot-board-ui.js'
 import './hot-board-import.css'
@@ -20,9 +20,9 @@ function Preview({ rows }) {
     return () => resize.disconnect()
   }, [])
   const columns = Object.keys(counts).filter(key => rows.some(row => row[key] !== null))
-  const platforms = [...new Set(rows.map(row => PLATFORMS[row.platform]))]
+  const works = new Set(rows.map(row => row.platform + ':' + row.postId))
   return <section className="hot-import-preview">
-    <p role="status">导入预览 · 共 {rows.length} 行 · {platforms.join('、')}{rows.length > 5 && '，预览前 5 条'}
+    <p role="status">{rows.length} 条记录，涉及 {works.size} 条作品{rows.length > 5 && '，预览前 5 条'}
       {wide && <span>左右滑动查看全部列</span>}
     </p>
     <div ref={scroller} className="hot-import-table" tabIndex={0} role="region" aria-label="导入预览">
@@ -49,10 +49,7 @@ function Preview({ rows }) {
 
 export default function HotBoardImport({ onClose, onSave }) {
   const fileInput = useRef(null)
-  const [mode, setMode] = useState('file')
-  const [upload, setUpload] = useState(null)
-  const [pasted, setPasted] = useState('')
-  const text = mode === 'file' ? upload?.text : pasted
+  const [text, setText] = useState('')
   const [reading, setReading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -67,18 +64,19 @@ export default function HotBoardImport({ onClose, onSave }) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    setUpload({ name: file.name })
+    setText('')
     setError('')
     if (file.size > HOT_BOARD_MAX_BYTES) {
-      setUpload({ name: file.name, error: '表格超过 1 MB，请分批导入。' })
+      setError('表格超过 1 MB，请分批导入。')
       return
     }
     setReading(true)
     try {
       const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
-      setUpload(value.trim() ? { name: file.name, text: value } : { name: file.name, error: '文件为空，请选择填好数据的 CSV 文件。' })
+      if (value) setText(value)
+      else setError('文件为空，请选择填好数据的 CSV 文件。')
     } catch {
-      setUpload({ name: file.name, error: '文件读取失败，请另存为 UTF-8 CSV 文件，或直接复制表格粘贴。' })
+      setError('文件读取失败，请另存为 UTF-8 CSV 文件，或直接复制表格粘贴。')
     } finally {
       setReading(false)
     }
@@ -102,7 +100,6 @@ export default function HotBoardImport({ onClose, onSave }) {
     description="抖音、小红书和 B 站可以放在同一张表里。请只导入已获授权的 AI 相关作品数据。"
     onOpenChange={open => { if (!open && !saving) onClose(false) }}
     footer={<>
-      <span className="hot-import-limit">最多 {HOT_BOARD_MAX_ROWS} 行 · 1 MB</span>
       {error && <p className="form-error" role="alert">{error}</p>}
       <Button type="button" variant="outline" disabled={saving} onClick={() => onClose(false)}>取消</Button>
       <Button type="button" disabled={busy || !preview.rows} onClick={save}>
@@ -111,11 +108,14 @@ export default function HotBoardImport({ onClose, onSave }) {
     </>}>
     <div className="hot-import-body">
       <div className="hot-import-tools">
-        <Tabs aria-label="导入方式" value={mode} onValueChange={value => { setError(''); setMode(value) }}
-          items={[{ value: 'file', label: '上传文件', disabled: busy }, { value: 'paste', label: '粘贴表格', disabled: busy }]}/>
-        <Button variant="ghost" asChild>
+        <input type="file" hidden ref={fileInput} accept=".csv,text/csv" onChange={readFile} disabled={busy}/>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current.click()}>
+          <Upload/>{reading ? '读取中…' : '选择 CSV 文件'}
+        </Button>
+        <Button size="sm" variant="ghost" asChild>
           <a download="热点榜单导入模板.csv" href={download}><Download/>下载空模板</a>
         </Button>
+        <span>最多 {HOT_BOARD_MAX_ROWS} 行 · 1 MB</span>
       </div>
       <div className="hot-import-help">
         <p>模板前 8 列必填。每行记录一条作品一天的数据，缺少的数字留空，实际为零就填 0。</p>
@@ -126,20 +126,10 @@ export default function HotBoardImport({ onClose, onSave }) {
           <p>也可以只填统计日粉丝，日期最晚选昨天。同一作品有多天数据就分行填。数据来自平台官方榜单时，在「官方榜单」填「是」，有名次再填原榜名次。</p>
         </details>
       </div>
-      {mode === 'file' ? <>
-        <div className="hot-import-file">
-          <input type="file" hidden ref={fileInput} accept=".csv,text/csv" onChange={readFile} disabled={busy}/>
-          {upload && <strong>{upload.name}</strong>}
-          {preview.rows && <span role="status">已识别 {new Set(preview.rows.map(row => row.platform + ':' + row.postId)).size} 条作品</span>}
-          <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current.click()}>
-            <Upload/>{reading ? '读取中…' : upload ? '更换文件' : '选择 CSV 文件'}
-          </Button>
-        </div>
-        {(upload?.error || preview.error) && <p className="form-error" role="alert">{upload?.error || preview.error}</p>}
-      </> : <Field label="粘贴表格（含表头）" error={preview.error}>
+      <Field label="粘贴表格（含表头）" error={preview.error}>
         <Textarea rows={4} wrap="off" disabled={busy} spellCheck={false} placeholder="连同表头一起粘贴，自动预览"
-          value={pasted} onChange={event => { setError(''); setPasted(event.target.value) }}/>
-      </Field>}
+          value={text} onChange={event => { setError(''); setText(event.target.value) }}/>
+      </Field>
       {preview.rows && <Preview rows={preview.rows}/>}
     </div>
   </Modal>

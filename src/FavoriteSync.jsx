@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { FolderSync, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Alert, Checkbox, Modal } from './components/ui/controls.jsx'
-import { canonicalPostKey, favoriteKey, favoriteStart, FAVORITE_MIN_LIKES } from './favorite-rules.js'
+import { canonicalPostKey, favoriteKey, favoriteStart } from './favorite-rules.js'
 import { canUserViewModule } from './modules.js'
 import { shanghaiDate } from './topic-week.js'
 
@@ -178,9 +178,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const sync = useSyncExternalStore(subscribe, () => state)
   const own = sync?.accountId === user.id ? sync : null
   const [modalOpen, setModalOpen] = useState(false)
-  const [desktopScope, setPlatformScope] = useState('all')
-  const hasBridge = Boolean(bridge())
-  const platformScope = hasBridge ? desktopScope : 'youtube'
+  const [platformScope, setPlatformScope] = useState('all')
   const [skipThemeFilter, setSkipThemeFilter] = useState(false)
   const [clearCache, setClearCache] = useState(false)
   const [remoteDispatching, setRemoteDispatching] = useState(false)
@@ -206,12 +204,18 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   const sum = key => rows.reduce((total, row) => total + (row[key] || 0), 0)
   const partial = rows.some(row => row.message !== '已读完')
   const since = favoriteStart(shanghaiDate())
+  const hasBridge = Boolean(bridge())
   const canDispatchYoutubeNode = canUserViewModule(user, 'topics')
   const canRemoteYoutubeSync = !hasBridge && platformScope === 'youtube' && canDispatchYoutubeNode
-  const localLabels = [selectedPlatforms.includes('douyin') && '抖音', selectedPlatforms.includes('xiaohongshu') && '小红书'].filter(Boolean)
-  const youtubeMin = (!hasBridge && library?.weeklyHotConfig?.thresholds?.minLikes?.youtube != null)
-    ? library.weeklyHotConfig.thresholds.minLikes.youtube
-    : FAVORITE_MIN_LIKES.youtube
+  const skipThemeCheckboxLabel = platformScope === 'youtube'
+    ? '不过滤主题关键词（同步点赞达标的全部 YouTube 收藏视频）'
+    : platformScope === 'douyin'
+      ? '不过滤主题关键词（同步近 3 个月点赞达标的全部抖音视频）'
+      : platformScope === 'xiaohongshu'
+        ? '不过滤主题关键词（同步近 3 个月点赞达标的全部小红书视频与图文）'
+        : platformScope === 'both'
+          ? '不过滤主题关键词（同步近 3 个月点赞达标的全部视频与小红书图文）'
+          : '不过滤主题关键词（同步全部点赞达标的收藏视频与小红书图文）'
 
   async function triggerRemoteYoutubeSync() {
     if (remoteDispatching) return
@@ -263,7 +267,6 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
   }
 
   function handlePlatformKeyDown(event, idx) {
-    if (!hasBridge) return
     let nextIdx = -1
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       nextIdx = (idx + 1) % PLATFORM_CHOICES.length
@@ -285,7 +288,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         setRemoteError('')
         setModalOpen(true)
       }}>
-      <FolderSync size={15}/>{own?.running ? (own.stopping ? '正在停止…' : '同步中…') : '读取收藏夹'}
+      <FolderSync size={15}/>{own?.running ? (own.stopping ? '正在停止…' : '同步中…') : '一键读取收藏夹'}
     </Button>
 
     <Modal
@@ -294,11 +297,14 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         if (open) setRemoteError('')
         setModalOpen(open)
       }}
-      title="同步收藏夹"
+      title="一键读取收藏夹"
+      description={hasBridge
+        ? `读取本机 Ego Lite 中符合 AI 六大分类的小红书（${since} 起发布 · ≥2000 赞）、抖音（${since} 起发布 · ≥2000 赞）与 YouTube（赞过的视频 / 稍后观看 · ≥500 赞，不限原视频上传时间），自动去重并在追平上次同步位置后停止。`
+        : `同步符合 AI 六大分类的小红书（${since} 起发布 · ≥2000 赞）、抖音（${since} 起发布 · ≥2000 赞）与 YouTube（赞过的视频 / 稍后观看 · ≥500 赞，不限原视频上传时间），自动去重并在追平上次同步位置后停止。`}
       footer={<>
         <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>取消</Button>
         <Button type="button" size="sm" disabled={(!hasBridge && !canRemoteYoutubeSync) || Boolean(sync?.running) || remoteDispatching || !library} onClick={triggerSync}>
-          <FolderSync size={14}/>{remoteDispatching ? '正在派发…' : sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : '同步到参考库'}
+          <FolderSync size={14}/>{remoteDispatching ? '正在派发…' : sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : canRemoteYoutubeSync ? '派发节点同步 YouTube' : '开始读取'}
         </Button>
       </>}
     >
@@ -306,7 +312,7 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
         <div className="favorite-sync-section">
           <span className="favorite-sync-label">同步平台</span>
           <div className="favorite-options-platforms" role="radiogroup" aria-label="选择同步平台">
-            {hasBridge ? PLATFORM_CHOICES.map(([val, label], idx) => {
+            {PLATFORM_CHOICES.map(([val, label], idx) => {
               const checked = platformScope === val
               return (
                 <button
@@ -325,30 +331,15 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
                   {label}
                 </button>
               )
-            }) : <>
-              <button type="button" role="radio" aria-checked="true">YouTube</button>
-              <button type="button" role="radio" aria-checked="false" disabled>抖音 · 桌面端</button>
-              <button type="button" role="radio" aria-checked="false" disabled>小红书 · 桌面端</button>
-            </>}
+            })}
           </div>
         </div>
 
-        {localLabels.length > 0 && <div className="favorite-sync-range">
-          <strong>{localLabels.join('、')}收藏</strong>
-          <span>最低点赞数<b>{FAVORITE_MIN_LIKES.douyin} 赞</b></span>
-          <span>发布时间<b>{since} 起</b></span>
-        </div>}
-        {selectedPlatforms.includes('youtube') && <div className="favorite-sync-range">
-          <strong>YouTube 点赞与稍后观看</strong>
-          <span>最低点赞数<b>{youtubeMin} 赞</b></span>
-          <span>发布时间<b>不限</b></span>
-        </div>}
         <div className="favorite-sync-checks">
           <Checkbox
-            label="只同步符合 AI 选题方向的内容"
-            disabled={remoteDispatching}
-            checked={!skipThemeFilter}
-            onCheckedChange={v => setSkipThemeFilter(!v)}
+            label={skipThemeCheckboxLabel}
+            checked={skipThemeFilter}
+            onCheckedChange={v => setSkipThemeFilter(Boolean(v))}
           />
           {hasBridge && (
             <Checkbox
@@ -365,13 +356,15 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
           </Alert>
         )}
 
-        <Alert tone={hasBridge || canRemoteYoutubeSync ? 'info' : 'warning'}>
-          {hasBridge
-            ? '通过本机 Ego Lite 读取，去重后加入参考库。请先在 Ego Lite 登录所选平台。'
-            : canRemoteYoutubeSync
-              ? '通过 Mac mini 读取，去重后加入参考库。请先在这台 Mac mini 上登录 YouTube。'
-              : '当前账号无同步权限，请联系管理员开启选题中台权限。'}
-        </Alert>
+        {!hasBridge && (
+          <Alert tone="info" title={canRemoteYoutubeSync ? '将通过 Mac mini 抓取节点同步 YouTube 点赞与稍后观看' : !canDispatchYoutubeNode ? '当前账号无选题中台同步权限' : '当前网页环境无法直接读取本机抖音/小红书收藏'}>
+            {canRemoteYoutubeSync
+              ? '请确认节点已登录对应 YouTube 账号，读取完成后将自动去重归入参考库。'
+              : !canDispatchYoutubeNode
+                ? '请联系管理员开启选题中台权限后再发起收藏同步。'
+                : '抖音与小红书收藏请在桌面端工作台中读取；若只需同步 YouTube，可在上方切换为「仅 YouTube（点赞+稍后观看）」。'}
+          </Alert>
+        )}
         {remoteError && !hasBridge && (
           <Alert tone="error" title="派发失败">
             {remoteError}

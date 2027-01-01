@@ -11,7 +11,7 @@ import { coldResource, preloadPage, preparePage, resourceKeyForPage, scheduleIdl
 import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
+import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
@@ -975,10 +975,6 @@ function App() {
     return [...INSTALLERS].sort((a, b) => (a.key === deviceInfo.target ? -1 : b.key === deviceInfo.target ? 1 : 0))
   }, [deviceInfo.target])
 
-  const breadcrumbExtra = page === 'review' && activeReviewCtx?.projectName
-    ? `${activeReviewCtx.projectName}${activeReviewCtx.stageKind ? ' · ' + activeReviewCtx.stageKind : ''}`
-    : ''
-
   const quickPages = useMemo(() => {
     const q = quickQuery.trim().toLowerCase()
     return visiblePages.filter(([, label, , desc]) => !q || `${label} ${desc}`.toLowerCase().includes(q))
@@ -1047,9 +1043,7 @@ function App() {
           <a href={'#' + fallbackPage} className="mobile-app-brand" aria-label="返回首页"><BrandMark size={26}/></a>
           <div className="breadcrumbs">
             <h1 title={activePage[3] || undefined}>{activePage[1]}</h1>
-            {breadcrumbExtra
-              ? <span className="breadcrumb-trail"><ChevronRight size={14}/><span>{breadcrumbExtra}</span></span>
-              : page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
+            {page !== 'review' && page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
           </div>
         </div>
         <div className="topbar-actions">
