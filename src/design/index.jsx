@@ -1,3 +1,4 @@
+import {BrandMark,BrandWordmark} from '../components/BrandMark.jsx'
 import Inspection from './Inspection.jsx'
 import pickStyles from '../components/ui/picker.css?raw'
 import dateStyles from '../components/ui/date-input.css?raw'
@@ -135,7 +136,7 @@ function App(){
  <a href="#main" className="ds-skip" onClick={e=>{e.preventDefault();title.current.focus()}}>跳转到内容</a>
  {drawer&&<button className="ds-shade" aria-label="关闭菜单" onClick={()=>showDrawer(false)}/>}
  <aside className="ds-sidebar">
-  <a className="ds-brand" href="#overview"><span><Layers/></span>向量森林 <small>设计系统</small></a>
+  <a className="ds-brand" href="#overview"><BrandMark size={26}/><BrandWordmark height={15}/><small>设计系统</small></a>
   <div className="ds-search"><Search/><input aria-label="查找组件" placeholder="查找组件…" ref={field} value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
     if(e.nativeEvent.isComposing||e.keyCode===229)return
     if(e.key==='Enter'&&results[0]){

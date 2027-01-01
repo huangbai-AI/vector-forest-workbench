@@ -51,6 +51,7 @@ test('手机端 PWA 安装清单、图标比例与移动端全屏元数据齐全
   assert.equal(manifest.icons.length, 2)
 
   for (const [file, expectedSize] of [
+    ['brand-icon.png', 128],
     ['apple-touch-icon.png', 180],
     ['icon-192.png', 192],
     ['icon-512.png', 512],
@@ -63,6 +64,21 @@ test('手机端 PWA 安装清单、图标比例与移动端全屏元数据齐全
     assert.equal(width, expectedSize, `${file} width`)
     assert.equal(height, expectedSize, `${file} height`)
   }
+})
+
+test('网页标签、安装描述文件与安卓桌面图标引用工作台品牌资源', async () => {
+  for (const file of ['index.html', 'src/design/index.html']) {
+    const html = await readFile(join(root, file), 'utf8')
+    const icons = html.match(/<link rel="icon"[^>]*>/g)
+    assert.equal(icons?.length, 1)
+    assert.match(icons[0], /href="\/brand-icon\.png"/)
+  }
+  const profile = await readFile(join(root, 'public/downloads/workbench-ios.mobileconfig'), 'utf8')
+  const icon = profile.match(/<key>Icon<\/key>\s*<data>([^<]+)<\/data>/)
+  assert.deepEqual(Buffer.from(icon[1], 'base64'), await readFile(join(root, 'public/apple-touch-icon.png')))
+  const build = await readFile(join(root, 'mobile-app/android/build.sh'), 'utf8')
+  const manifest = JSON.parse(await readFile(join(root, 'public/manifest.webmanifest'), 'utf8'))
+  for (const {src} of manifest.icons) assert.ok(build.includes('"$DIR/../../public' + src + '"'))
 })
 
 test('同一账号手机端与桌面端同时在线、数据实时双向同步、单端退出互不影响', async () => {

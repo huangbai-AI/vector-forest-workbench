@@ -1126,6 +1126,16 @@ tbody tr:hover { background: var(--sidebar); }
 
 /* 客户端下载弹窗与全局快速跳转面板 */
 .install-guide-dialog { width: min(480px, calc(100vw - 24px)); }
+.install-guide-dialog .install-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 28px;
+  font-size: var(--vf-title, 16px);
+  font-weight: 500;
+}
+.install-brand .brand-mark-img { width: 36px; height: 36px; }
+.install-brand span { border-left: 1px solid var(--border); padding-left: 10px; white-space: nowrap; }
 .install-guide-steps { display: grid; gap: 11px; margin-bottom: 4px; }
 .install-wechat-tip {
   padding: 10px 12px;
@@ -1158,6 +1168,7 @@ tbody tr:hover { background: var(--sidebar); }
   gap: 8px;
 }
 .install-guide-card strong { font-size: 13.5px; font-weight: 650; color: var(--foreground); }
+.install-rec-pill, .install-unavail-pill { flex: none; white-space: nowrap; }
 .install-rec-pill {
   padding: 2px 8px;
   border-radius: 999px;
