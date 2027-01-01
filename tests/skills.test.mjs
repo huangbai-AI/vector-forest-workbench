@@ -24,6 +24,9 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     checkGithubSkillUpdates, computeGitBlobSha1, createZipBuffer, getActiveSkillEntryText,
     getActiveSkillMarkdown, parseGithubRepoUrl, parseSkillFrontmatter, parseZipBuffer,
   } = await import('../skills.mjs')
+  const {
+    installSkillZipToLocal, listLocalInstalledSkills, resolveLocalSkillRoots,
+  } = await import('../local-skills.mjs')
   const { readJson: rawReadJson, writeJson: rawWriteJson } = await import('../storage.mjs')
 
   const server = createServer(api)
@@ -1636,5 +1639,47 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     )
     assert.equal(cmpLegacyBridge.status, 'local_modified')
     assert.equal(cmpLegacyBridge.needsSync, false)
+
+    // 场景 4（BLK-SKILLS-01 真实落盘回归）：通过 installSkillZipToLocal 落盘 seed-* 版本号，单方改本机文件后经 listLocalInstalledSkills 真实读盘（无 legacyVersionHash 兜底），必须透传 localHash 并识别为 local_modified
+    resetRememberedSyncedHashes()
+    const seedZip = createZipBuffer([
+      { path: 'qa-legacy-seed-disk/SKILL.md', data: Buffer.from('---\nname: qa-legacy-seed-disk\ndescription: 初始安装版本\n---\n# 初始版本\n') },
+      { path: 'qa-legacy-seed-disk/scripts/tool.py', data: Buffer.from('print("v1")\n') },
+    ])
+    const installed = await installSkillZipToLocal({
+      slug: 'qa-legacy-seed-disk',
+      versionHash: 'seed-old-001',
+      zipBuffer: seedZip,
+    })
+    assert.equal(installed.ok, true)
+    assert.equal(installed.syncedHash, 'seed-old-001')
+    assert.equal(installed.localHash, installed.contentHash)
+
+    const { codexDir } = resolveLocalSkillRoots()
+    await writeFile(
+      join(codexDir, 'qa-legacy-seed-disk', 'SKILL.md'),
+      '---\nname: qa-legacy-seed-disk\ndescription: 本机单方微调版本\n---\n# 本机单方微调\n',
+      'utf8',
+    )
+    const diskSnapshot = await listLocalInstalledSkills()
+    const diskItem = diskSnapshot.skills['qa-legacy-seed-disk']
+    assert.ok(diskItem)
+    assert.equal(diskItem.syncedHash, 'seed-old-001')
+    assert.equal(diskItem.localHash, installed.contentHash)
+    assert.notEqual(diskItem.contentHash, installed.contentHash)
+
+    const cmpRealDisk = compareSkillWithLocal(
+      {
+        slug: 'qa-legacy-seed-disk',
+        contentHash: installed.contentHash,
+        versionHash: installed.contentHash,
+      },
+      {
+        supported: true,
+        skills: diskSnapshot.skills,
+      },
+    )
+    assert.equal(cmpRealDisk.status, 'local_modified')
+    assert.equal(cmpRealDisk.needsSync, false)
   })
 })

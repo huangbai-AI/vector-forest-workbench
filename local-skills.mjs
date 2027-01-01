@@ -109,6 +109,7 @@ async function inspectLocalSkillFolder(skillDir, slug) {
     contentHash,
     fileCount: normalizedEntries.length,
     syncedHash: typeof syncMeta?.syncedHash === 'string' ? syncMeta.syncedHash : '',
+    localHash: typeof syncMeta?.localHash === 'string' ? syncMeta.localHash : '',
     syncedAt: typeof syncMeta?.syncedAt === 'string' ? syncMeta.syncedAt : '',
   }
 }
@@ -232,6 +233,7 @@ export async function installSkillZipToLocal({ slug: rawSlug, versionHash = '', 
       slug,
       contentHash: actualHash,
       syncedHash: syncMeta.syncedHash,
+      localHash: actualHash,
       syncedAt: syncMeta.syncedAt,
       fileCount: inspected.fileCount,
     }
@@ -283,6 +285,7 @@ export async function markLocalSkillSyncedOnDisk(rawSlug, versionHash = '') {
     slug,
     contentHash: info.contentHash,
     syncedHash,
+    localHash: info.contentHash,
     syncedAt,
     fileCount: info.fileCount,
   }

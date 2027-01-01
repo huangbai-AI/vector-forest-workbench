@@ -1116,6 +1116,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setPushConfirmModal({
         title: '确认上传本机目录并推送到 GitHub',
         confirmLabel: '确认上传并推送',
+        cancelLabel: '取消',
         packageLabel: `${localSnap.baseDir || '~/.codex/skills'}/${skill.slug}`,
         fileCountText: localEntry?.fileCount ? `共 ${localEntry.fileCount} 个文件` : '',
         targetSkillName: skill.name,
@@ -1240,6 +1241,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setPushConfirmModal({
         title: '确认推送工作台版本到 GitHub',
         confirmLabel: '确认上传并推送',
+        cancelLabel: '取消',
         packageLabel: `工作台已存安装包（${skill.slug}.zip）`,
         fileCountText: skill.fileCount ? `共 ${skill.fileCount} 个文件` : '',
         targetSkillName: skill.name,
@@ -2640,7 +2642,7 @@ export default function SkillLibrary({ refreshAuth }) {
 
                 <div className="skill-dialog-foot">
                   <Button type="button" variant="outline" onClick={() => setPushConfirmModal(null)}>
-                    返回修改
+                    {pushConfirmModal.cancelLabel || '返回修改'}
                   </Button>
                   <Button type="button" onClick={() => pushConfirmModal.onConfirm?.()}>
                     {pushConfirmModal.confirmLabel || '确认上传并推送'}
