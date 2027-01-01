@@ -5,8 +5,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { milestoneStatus, shiftStageSlots } from '../src/model.js'
-import { workflowStatus } from '../src/studio-model.js'
+import { milestoneStatus, shiftStageSlots, timelineProjects, filterCollabProjects } from '../src/model.js'
+import { timelineKinds, timelineLabel, milestoneKinds, workflowStatus } from '../src/studio-model.js'
 
 test('排期与项目协作双向同步', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'workbench-timeline-'))
@@ -160,4 +160,21 @@ test('视频已上传、提审、退回和通过时排期与协作同步，初�
     assert.equal(milestoneStatus(project, stages, draft), '已完成')
     assert.equal(milestoneStatus(project, stages, revision), expected)
   }
+})
+
+test('甘特图默认四个常用节点，不删其他协作阶段', () => {
+  assert.deepEqual(timelineKinds, ['大纲审核', '脚本审核', '视频初稿', '发布／发稿'])
+  assert.deepEqual(timelineKinds.map(timelineLabel), ['大纲', '脚本', '初稿', '发布'])
+  assert.ok([...timelineKinds, '口播粗剪', '视频修改'].every(kind => milestoneKinds.includes(kind)))
+})
+
+test('甘特图跨年保留已完成项目与其他筛选，总览仍可单月查看', () => {
+  const projects = [
+    { name: '十二月', month: '2026-12', end: '2026-12-28', status: '已完成', ownerId: 'a' },
+    { name: '一月', month: '2027-01', end: '2027-01-09', status: '进行中', ownerId: 'a' },
+    { name: '二月', month: '2027-02', end: '2027-02-01', status: '已排期', ownerId: 'b' },
+  ]
+  assert.deepEqual(timelineProjects(projects, { owner: 'a' }).map(p => p.name), ['一月', '十二月'])
+  assert.deepEqual(timelineProjects(projects, { query: '二月', status: '已排期' }), [projects[2]])
+  assert.deepEqual(filterCollabProjects(projects, { month: '2027-01' }), [projects[1]])
 })

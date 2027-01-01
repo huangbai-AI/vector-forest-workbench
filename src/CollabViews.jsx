@@ -51,22 +51,24 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
   const filteredBy = Object.values(filters || {}).some(Boolean)
   const ownerLabel = page === 'tasks' ? '全部执行人' : '全部负责人'
   return <div className="toolbar">
-    <div className="select-box month-select">
-      <CalendarDays size={15}/>
-      <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
-        <option value="">全部月度</option>
-        {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
-      </select>
-      <ChevronDown size={14}/>
-    </div>
-    {month && carryoverCount > 0 && (
-      <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
-        aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
-        title="显示前序月份尚未完结的跨月项目">
-        含跨月未完结 ({carryoverCount})
-      </button>
-    )}
-    <div className="filter-divider"/>
+    {page !== 'timeline' && <>
+      <div className="select-box month-select">
+        <CalendarDays size={15}/>
+        <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
+          <option value="">全部月度</option>
+          {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
+        </select>
+        <ChevronDown size={14}/>
+      </div>
+      {month && carryoverCount > 0 && (
+        <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
+          aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
+          title="显示前序月份尚未完结的跨月项目">
+          含跨月未完结 ({carryoverCount})
+        </button>
+      )}
+      <div className="filter-divider"/>
+    </>}
     <label className="select-box">
       <Users size={15}/>
       <select aria-label={page === 'tasks' ? '执行人筛选' : '负责人筛选'} value={filters.owner} onChange={event => onFilter('owner', event.target.value)}>
