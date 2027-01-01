@@ -1,4 +1,4 @@
-import { isProjectClosed, roughKind, fineKinds, linkedStepKey, linkedStage, latestStageVideo, workflowStageStatus, workflowStatus } from './studio-model.js'
+import { isProjectClosed, isTimelineNode, timelineKinds, timelineLabel, roughKind, fineKinds, linkedStepKey, linkedStage, latestStageVideo, workflowStageStatus, workflowStatus } from './studio-model.js'
 
 export { isProjectClosed, isProjectFinished } from './studio-model.js'
 
@@ -133,11 +133,45 @@ export function filterCollabProjects(projects = [], { month = '', includeCarryov
 }
 
 // 甘特图按连续日期浏览，不使用总览的月份范围。已结束项目放在后面，最近结束的在前。
-export function timelineProjects(projects, filters) {
-  return filterCollabProjects(projects, { filters }).sort((a, b) => {
+export function timelineProjects(projects, filters, rows) {
+  const selection = filters?.node
+  return filterCollabProjects(projects, { filters }).filter(project => {
+    if (!selection) return true
+    const row = rows?.get(project.id)
+    if (selection.startsWith('kind:')) return row?.current?.stage.kind === selection.slice(5)
+    return row?.nodes.some(node => node.status === selection ||
+      (selection === '已完成' && ['项目已完成', '项目已发布'].includes(node.status)))
+  }).sort((a, b) => {
     if (isProjectClosed(a) !== isProjectClosed(b)) return isProjectClosed(a) ? 1 : -1
     return isProjectClosed(a) ? (b.end || '').localeCompare(a.end || '') : 0
   })
+}
+
+export function nodeLabel(stage) {
+  return timelineKinds.includes(stage.kind) ? timelineLabel(stage.kind)
+    : stage.name && stage.name !== stage.kind ? stage.name : timelineLabel(stage.kind)
+}
+
+// 排期点、展开列表和筛选使用完全相同的记录，隐藏或跳过不影响协作和审片。
+export function timelineRows(projects, stages) {
+  const rows = new Map(projects.map(project => [project.id, { stages: [], nodes: [] }]))
+  for (const stage of stages) rows.get(stage.projectId)?.stages.push(stage)
+  for (const project of projects) {
+    const row = rows.get(project.id)
+    for (const stage of row.stages) {
+      if (!isTimelineNode(stage)) continue
+      const status = milestoneStatus(project, row.stages, stage)
+      if (status === '已跳过') continue
+      const rank = timelineKinds.indexOf(stage.kind)
+      row.nodes.push({ stage, status, order: rank < 0 ? timelineKinds.length : rank })
+    }
+    row.nodes.sort((a,b) => a.order - b.order)
+    if (!isProjectClosed(project)) {
+      const unfinished = row.nodes.filter(n => n.status !== '已完成')
+      row.current = unfinished.find(n => n.status !== '未开始') || unfinished[0]
+    }
+  }
+  return rows
 }
 
 export function stageEffectiveOwnerIds(stage, project) {
@@ -223,6 +257,20 @@ function formatSlotRange(range) {
     : `${halfDate(range[0])} ${periodName(halfPeriod(range[0]))} – ${halfDate(range[1])} ${periodName(halfPeriod(range[1]))}`
 }
 
+export function shiftClock(value, period) {
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '')) return ''
+  const hour = Number(value.slice(0,2)) % 12 + (period === 'pm' ? 12 : 0)
+  return String(hour).padStart(2,'0') + value.slice(2)
+}
+
+export function nodeTime(stage, project, slot = stagePoint(stage, project), short = false) {
+  if (slot == null) return '待排期'
+  const clock = stage.kind === release ? project.endTime : stage.endTime
+  if (!clock) return halfLabel(slot, short)
+  const date = halfDate(slot)
+  return (short ? shortDate(date) : date) + ' ' + shiftClock(clock, halfPeriod(slot))
+}
+
 export function shiftStageSlots(stage, delta) {
   if (!delta || !stage || stage.kind === release) return stage
   const first = stage.start ? halfNumber(stage.start, stage.startPeriod || 'am') : null
@@ -232,6 +280,7 @@ export function shiftStageSlots(stage, delta) {
     ...stage,
     ...(first === null ? {} : { start: halfDate(first + delta), startPeriod: halfPeriod(first + delta) }),
     ...(last === null ? {} : { end: halfDate(last + delta), endPeriod: halfPeriod(last + delta) }),
+    ...(last !== null && stage.endTime ? { endTime: shiftClock(stage.endTime, halfPeriod(last + delta)) } : {}),
   }
 }
 

@@ -2,15 +2,14 @@ import { Tooltip } from './components/ui/controls.jsx'
 import { Card } from './components/ui/card.jsx'
 import { Button } from './components/ui/button.jsx'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, FolderKanban, Layers3, Link2, Link2Off, Plus } from 'lucide-react'
-import { addDays, timelineProjects, halfDate, halfLabel, halfNumber, halfPeriod, isProjectClosed, isProjectFinished, isProjectOverdue, isStageOverdue, milestoneStatus, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stageEnd, stageLabel, stagePoint, stageSlotRange, todayDate } from './model.js'
+import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, FolderKanban, Circle, CircleCheck, CircleDashed, CircleAlert, CirclePause, CircleX, Clock3, Link2, Link2Off, Plus } from 'lucide-react'
+import { addDays, timelineProjects, timelineRows, nodeLabel, nodeTime, shiftClock, shiftStageSlots, halfDate, halfLabel, halfNumber, halfPeriod, isProjectClosed, isProjectFinished, isProjectOverdue, isStageOverdue, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stagePoint, stageSlotRange, todayDate } from './model.js'
 import { CollabBadge } from './CollabViews.jsx'
-import { timelineKinds, timelineLabel } from './studio-model.js'
 import './studio.css'
 import './timeline-nodes.css'
 
-const nodeLabel = stage => stage.name && stage.name !== stage.kind ? stageLabel(stage) : timelineLabel(stage.kind)
-const columns = { '半天': 34, '天': 20, '周': 12 }
+const width = 34 // 每格半天，表头按天展示
+const statusIcons = { 进行中: CircleDashed, 已停滞: CirclePause, 待审核: Clock3, 待修改: CircleAlert, 项目已取消: CircleX }
 const weekday = ['日', '一', '二', '三', '四', '五', '六']
 const slotStyle = (slot, base, width, edge = false) => ({ left: (slot - base) * width + (edge ? 0 : width / 2) })
 const rangeFields = (start, end) => ({ start: halfDate(start), startPeriod: halfPeriod(start), end: halfDate(end), endPeriod: halfPeriod(end) })
@@ -53,9 +52,9 @@ function TrackBody({ children, pointerSlot, base, width, onPointerMove, ...props
   </div>
 }
 
-export default function Timeline({ data, filters, owner, editProject, editStage, save, notify, syncControl }) {
-  const projects = useMemo(() => timelineProjects(data.projects, filters), [data.projects, filters])
-  const [zoom, setZoom] = useState('半天')
+export default function Timeline({ data, filters, owner, editProject, editStage, save, notify }) {
+  const rows = useMemo(() => timelineRows(data.projects, data.stages), [data.projects, data.stages])
+  const projects = useMemo(() => timelineProjects(data.projects, filters, rows), [data.projects, filters, rows])
   const [show, setShow] = useState('')
   const [choosing, setChoosing] = useState(false)
   const [picked, setPicked] = useState('')
@@ -68,9 +67,9 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
   const openingRow = useRef(null)
   const pendingSlot = useRef(null)
   const positioned = useRef(false)
-  const width = columns[zoom]
   const today = todayDate()
 
+  useEffect(() => { setFocusedProjectId('') }, [filters])
   // 从其他页面跳转时，即使有筛选也能定位到目标项目。
   useEffect(() => {
     const checkFocus = () => {
@@ -96,12 +95,6 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
     return extra ? [extra, ...projects] : projects
   }, [projects, data?.projects, focusedProjectId])
 
-  const stageByProject = useMemo(() => {
-    const groups = new Map(visibleProjects.map(project => [project.id, []]))
-    for (const stage of data.stages) groups.get(stage.projectId)?.push(stage)
-    return groups
-  }, [data.stages, visibleProjects])
-
   const [base, setBase] = useState(() => halfNumber(today, 'am') - sideDays * 2)
   const start = halfDate(base)
   const days = useMemo(() => Array.from({ length: windowDays }, (_, index) => addDays(start, index)), [start])
@@ -114,23 +107,6 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
     else runs.push({ month: key, days: 1 })
     return runs
   }, []), [days])
-
-  const weeks = useMemo(() => {
-    if (zoom !== '周') return []
-    const runs = []
-    for (const day of days) {
-      const dow = new Date(day + 'T00:00:00Z').getUTCDay()
-      if (!runs.length || dow === 1) {
-        runs.push({ first: day, last: day, days: 1, hasToday: day === today })
-      } else {
-        const cur = runs.at(-1)
-        cur.last = day
-        cur.days++
-        if (day === today) cur.hasToday = true
-      }
-    }
-    return runs
-  }, [days, zoom, today])
 
   const fit = windowDays * width * 2
   const trackWidth = () => scroll.current.clientWidth - (scroll.current.querySelector('.timeline-fixed')?.offsetWidth || 0)
@@ -180,15 +156,6 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
     jumpTo(projectLast(proj))
     document.getElementById('timeline-row-' + focusedProjectId)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
   }, [focusedProjectId, hasRows])
-
-  function changeZoom(nextZoom) {
-    if (nextZoom === zoom) return
-    if (scroll.current) {
-      const half = trackWidth() / 2
-      pendingSlot.current = base + (scroll.current.scrollLeft + half) / width - half / columns[nextZoom]
-    }
-    setZoom(nextZoom)
-  }
 
   function begin(event, details) {
     if (event.button !== 0) return
@@ -257,12 +224,8 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
     if (!delta && mode !== 'new') return
     try {
       if (stage && stage.kind !== release) {
-        const first = stage.start ? halfNumber(stage.start, stage.startPeriod || 'am') : null
-        const last = stage.end ? halfNumber(stage.end, stage.endPeriod || 'pm') : null
         const stagePayload = {
-          ...stage,
-          ...(first === null ? {} : { start: halfDate(first + delta), startPeriod: halfPeriod(first + delta) }),
-          ...(last === null ? {} : { end: halfDate(last + delta), endPeriod: halfPeriod(last + delta) }),
+          ...shiftStageSlots(stage, delta),
           milestone: true,
           baseUpdatedAt: stage.updatedAt || '',
           checkScheduleImpact: true,
@@ -271,7 +234,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
           await save('stage.save', stage.id, stagePayload)
         } catch (err) {
           if (err.scheduleImpact) {
-            if (confirm(formatImpactConfirm(err.scheduleImpact, `调整阶段「${stageLabel(stage)}」日期：`))) {
+            if (confirm(formatImpactConfirm(err.scheduleImpact, `调整阶段「${nodeLabel(stage)}」日期：`))) {
               await save('stage.save', stage.id, { ...stagePayload, confirmScheduleImpact: true })
             }
           } else {
@@ -298,6 +261,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
         const payload = {
           ...project,
           ...fields,
+          ...(project.endTime ? { endTime: shiftClock(project.endTime, fields.endPeriod) } : {}),
           status: mode === 'new' && project.status === '未排期' ? '已排期' : project.status,
           baseUpdatedAt: project.updatedAt || '',
           ...(shouldShiftChildren ? { shiftStagesDelta: delta } : {}),
@@ -372,15 +336,13 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
           </p>
         </div>
         <div className="panel-actions">
-          <div className="tabs" aria-label="时间线缩放">{Object.keys(columns).map(item => <button key={item} aria-pressed={item === zoom} className={item === zoom ? 'active' : ''} onClick={() => changeZoom(item)}>{item}</button>)}</div>
           <Tooltip label={shiftChildren ? '联动已开启，拖动总排期时未完成节点一起移动' : '联动已关闭，拖动时只移动总排期'}>
             <Button variant="outline" size="icon" className="timeline-shift-toggle" aria-label="拖动总排期时联动平移未完成阶段" aria-pressed={shiftChildren} onClick={() => setShiftChildren(value => !value)}>
               {shiftChildren ? <Link2 size={16}/> : <Link2Off size={16}/>}
             </Button>
           </Tooltip>
-          {syncControl?.(show && stageByProject.has(show) ? visibleProjects.filter(p => p.id === show) : visibleProjects)}
           <Button variant="outline" onClick={() => jumpTo(todaySlot)}><CalendarDays size={15}/> 今天</Button>
-          <Button variant={show && stageByProject.has(show) ? 'outline' : 'default'} onClick={addNode} disabled={!visibleProjects.length} aria-expanded={choosing}><Plus size={16}/> 添加节点</Button>
+          <Button variant={visibleProjects.some(item => item.id === show) ? 'outline' : 'default'} onClick={addNode} disabled={!visibleProjects.length} aria-expanded={choosing}><Plus size={16}/> 添加节点</Button>
         </div>
       </div>
       {choosing && visibleProjects.length > 0 && <form className="timeline-picker" onSubmit={event => {
@@ -400,31 +362,21 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
             <div className="timeline-fixed">项目 / 状态</div>
             <div className="timeline-track">
               <div className="months">{months.map(item => <span key={item.month} style={{ width: item.days * width * 2 }}><b>{monthLabel(item.month).replaceAll(' ', '')}</b></span>)}</div>
-              {zoom === '周' ? (
-                <div className="days timeline-weeks">{weeks.map(w => (
-                  <span key={w.first} style={{ flex: `0 0 ${w.days * width * 2}px` }} className={w.hasToday ? 'today' : ''}>
-                    <b>{w.days >= 3 ? `${w.first.slice(5).replace('-', '/')} – ${w.last.slice(5).replace('-', '/')}` : Number(w.first.slice(-2))}</b>
-                  </span>
-                ))}</div>
-              ) : (
-                <div className="days">{days.map(date => {
-                  const week = new Date(date + 'T00:00:00Z').getUTCDay()
-                  return <span key={date} className={(week % 6 === 0 ? 'weekend' : '') + (date === today ? ' today' : '')}>
-                    <b>{Number(date.slice(-2))}{zoom === '半天' && ' 周' + weekday[week]}</b>
-                  </span>
-                })}</div>
-              )}
+              <div className="days">{days.map(date => {
+                const week = new Date(date + 'T00:00:00Z').getUTCDay()
+                return <span key={date} className={(week % 6 === 0 ? 'weekend' : '') + (date === today ? ' today' : '')}>
+                  <b>{Number(date.slice(-2))} 周{weekday[week]}</b>
+                </span>
+              })}</div>
             </div>
           </div>
           {visibleProjects.map(project => {
-            const stages = stageByProject.get(project.id) || []
+            const { nodes, current } = rows.get(project.id)
             const [first, last] = projectRange(project, preview)
             const shiftingWholeProject = preview?.project.id === project.id && preview.mode === 'shift' && shiftChildren && preview.delta !== 0
             const complete = isProjectFinished(project)
             const closed = isProjectClosed(project)
-            const markers = stages.flatMap(stage => {
-              const status = milestoneStatus(project, stages, stage)
-              if (status === '已跳过') return []
+            const markers = nodes.flatMap(({ stage, status }) => {
               const isRelease = stage.kind === release
               const originalRange = stageSlotRange(stage, project)
               const original = stagePoint(stage, project)
@@ -449,13 +401,10 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
             const offset = Math.max(0, lanes.length - 1) * 22
             const draggingHere = preview?.project.id === project.id
             const draggedPoint = markers.find(marker => marker.stage.id === preview?.stage?.id)
-            const dragLabel = draggingHere && (draggedPoint ? halfLabel(draggedPoint.date, true)
+            const dragLabel = draggingHere && (draggedPoint ? nodeTime(draggedPoint.stage, project, draggedPoint.date, true)
               : halfLabel(first, true) + ' – ' + halfLabel(last, true))
             const projOverdue = isProjectOverdue(project, today)
             const isFocused = focusedProjectId === project.id
-            const nodes = show === project.id ? stages.filter(stage =>
-              timelineKinds.includes(stage.kind) || stagePoint(stage, project) !== null || !kinds.includes(stage.kind) || stage.videos?.length || stage.status !== '未开始'
-            ) : []
             return <React.Fragment key={project.id}>
               <div id={'timeline-row-' + project.id} className={'timeline-row' + (isFocused ? ' studio-focused-row' : '')} style={{ minHeight: 74 + offset, '--offset': offset + 'px', '--lane': '22px' }}>
                 <div className="timeline-fixed">
@@ -474,7 +423,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
                       <ChevronRight size={14} aria-hidden/>{project.name}
                       {projOverdue && <em className="studio-overdue-dot" title="项目已过计划发布日仍未完成">逾期</em>}
                     </span>
-                    {dragLabel ? <output>{dragLabel}</output> : <small><CollabBadge value={project.status}/><span>{projectOwnerIds(project).map(id => owner(id)?.name).filter(Boolean).join('、') || '待分配'}</span></small>}
+                    {dragLabel ? <output>{dragLabel}</output> : <small><CollabBadge value={project.status}/>{current && <span className="timeline-current-node" title={nodeLabel(current.stage) + ' · ' + current.status}>{nodeLabel(current.stage)}</span>}<span>{projectOwnerIds(project).map(id => owner(id)?.name).filter(Boolean).join('、') || '待分配'}</span></small>}
                   </button>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
                     <a className="icon-button timeline-studio-jump" href={'#studio/' + project.id} title={'打开「' + project.name + '」项目协作'} aria-label={'打开「' + project.name + '」项目协作'}>
@@ -499,6 +448,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
                     const label = nodeLabel(stage)
                     const stDone = complete || status === '已完成'
                     const stOverdue = !stDone && isStageOverdue(stage, project, today)
+                    const time = nodeTime(stage, project, date, true)
                     const spanSlots = spanEnd - spanStart
                     return <React.Fragment key={stage.id}>
                       {!isRelease && spanSlots >= 1 && (
@@ -509,10 +459,10 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
                             '--stack': stack,
                           }}/>
                       )}
-                      <Tooltip label={`${label} · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' : ''}${halfLabel(date, true)} · ${status}${stOverdue ? ' · 已逾期' : ''}`}>
+                      <Tooltip label={`${label} · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' : ''}${time} · ${status}${stOverdue ? ' · 已逾期' : ''}`}>
                         <button className={'milestone' + (isRelease ? ' release' : '') + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
                           style={{ ...slotStyle(date, base, width), '--dot': stageColors[kinds.indexOf(stage.kind)] || 'var(--primary)', '--stack': stack }}
-                          aria-label={project.name + ' ' + label + ' ' + halfLabel(date) + ' ' + status}
+                          aria-label={project.name + ' ' + label + ' ' + nodeTime(stage, project, date) + ' ' + status}
                           onClick={event => { if (event.detail === 0) editStage(project, stage) }}
                           {...gesture({ project, stage, mode: 'point' })}>
                           <i>{stDone && <Check size={11} strokeWidth={3}/>}</i>
@@ -534,19 +484,20 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
                     <Button size="sm" onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/>添加节点</Button>
                   </div>
                 </div>
-                {nodes.length ? <div className="stage-chips">{nodes.map(stage => {
-                  const status = milestoneStatus(project, stages, stage)
-                  const done = status === '已完成' || (complete && status !== '已跳过')
+                {nodes.length ? <div className="stage-chips">{nodes.map(({ stage, status }) => {
+                  const done = complete || status === '已完成'
                   const overdue = !done && isStageOverdue(stage, project, today)
-                  return <button key={stage.id} className={'stage-chip' + (overdue ? ' is-overdue' : '') + (done ? ' is-done' : '')} onClick={() => editStage(project, stage)}>
-                    <Layers3 size={16}/>
-                    <span>
-                      {nodeLabel(stage)}
-                      <small>
-                        {status}{overdue ? ' · 已逾期' : ''}{stageEnd(stage, project) ? ' · ' + halfLabel(stagePoint(stage, project)) : done || status === '已跳过' || project.status === '已取消' ? '' : ' · 待排期'}
-                      </small>
-                    </span>
-                  </button>
+                  const Icon = done ? CircleCheck : overdue ? CircleAlert : statusIcons[status] || Circle
+                  const title = nodeLabel(stage)
+                  const time = nodeTime(stage, project, undefined, true)
+                  const hint = status + (overdue ? ' · 已逾期' : '')
+                  return <Tooltip key={stage.id} label={hint}>
+                    <button className={'stage-chip' + (overdue ? ' is-overdue' : done ? ' is-done' : '')}
+                      data-status={status} aria-label={[title, nodeTime(stage, project), hint].join(' ')} onClick={() => editStage(project, stage)}>
+                      <Icon size={16} aria-hidden/>
+                      <span>{title}<small>{time}</small></span>
+                    </button>
+                  </Tooltip>
                 })}</div> : <p className="timeline-no-nodes">还没有节点</p>}
               </section>}
             </React.Fragment>

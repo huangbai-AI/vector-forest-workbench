@@ -4,7 +4,7 @@ import { Button } from './components/ui/button.jsx'
 import { callNativeCli, hasNativeCliBridge, setPreferredLocalCli } from './local-cli-bridge.js'
 import AgentReply from './AgentReply.jsx'
 import { isTopicSearch, searchTopics, topicIndex, topicPrompt, topicReply } from './agent-topics.js'
-import { stageEnd, stageStart } from './model.js'
+import { agentProjectStages, agentScheduleRule, agentStageInfo } from './agent-schedule.js'
 import { useAccount } from './Account.jsx'
 import { canUserViewModule } from './modules.js'
 import './agent.css'
@@ -240,13 +240,7 @@ export default function AgentDock({ topicPanel, open, width = 370, onResize, onC
         owner: (Array.isArray(p.ownerIds) && p.ownerIds.length ? p.ownerIds : (p.ownerId ? [p.ownerId] : [])).map(memberName).join('、') || '待分配',
         start: p.start || '',
         end: p.end || '',
-        stages: (wb?.stages || []).filter(s => s.projectId === p.id).map(s => ({
-          id: s.id,
-          kind: s.kind,
-          status: s.status,
-          start: stageStart(s, p) || '',
-          end: stageEnd(s, p) || '',
-        })),
+        stages: agentProjectStages(wb?.stages || [], p, turnCtx).map(s => agentStageInfo(s, p)),
       }))
       const topicPartition = turnCtx?.page === 'topics' ? (turnCtx.topicPartition || topicPanel?.partition || '') : ''
       const scopedTopicItems = (tp?.items || []).filter(t => !t.deletedAt && (!topicPartition || t.category === topicPartition))
@@ -262,6 +256,7 @@ export default function AgentDock({ topicPanel, open, width = 370, onResize, onC
         : ''
       const system = [
         turnAgent.systemPrompt || '你是向量森林视频团队的 AI 助手，回答简洁务实。',
+        agentScheduleRule,
         turnCtx?.projectId ? '当前项目 ID：' + turnCtx.projectId : '',
         turnCtx?.summary ? `当前页面上下文：${turnCtx.summary}` : '',
         `当前工作台实时数据：项目(${projects.length})=${JSON.stringify(projects)}；选题中台=${topics}`,

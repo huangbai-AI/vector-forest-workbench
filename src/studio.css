@@ -97,11 +97,9 @@
 .timeline-shift-toggle { color: var(--muted-foreground); }
 .timeline-studio-jump { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; }
 .timeline-studio-jump:hover { background: var(--accent); color: var(--foreground); }
-.timeline-weeks > span { min-height: 35px; display: grid; align-content: center; text-align: center; border-right: 1px solid var(--border); font-size: 11px; }
 .timeline-panel .timeline-project small { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .timeline-project small > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-project output { color: var(--vf-info); font-size: 12px; font-variant-numeric: tabular-nums; }
-.timeline-head .tabs { height: var(--vf-control); }
 .timeline-panel .timeline-scroll { overflow-anchor: none; }
 .timeline-panel .axis .timeline-track, .timeline-panel .months span, .timeline-panel .track-body { overflow: clip; }
 .timeline-panel .months b { position: sticky; left: calc(var(--fixed) + 7px); font-weight: 600; }

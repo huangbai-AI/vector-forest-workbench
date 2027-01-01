@@ -807,7 +807,11 @@ function App() {
     const index = data?.members.findIndex(member => member.id === id)
     return index >= 0 ? data.members[index] : null
   }
-  const filter = (key, value) => setFilters(current => ({ ...current, [key]: value }))
+  const filter = (key, value) => setFilters(current => ({
+    ...current,
+    ...(key === 'node' ? { status: '' } : key === 'status' ? { node: '' } : {}),
+    [key]: value,
+  }))
   const editProject = (record, field) => setEditor({ type: 'project', record, field, month: month || todayDate().slice(0, 7) })
   const editStage = (project, record, date, period) => setEditor({ type: 'stage', project, record, date, period })
   const activePage = visiblePages.find(item => item[0] === page) || visiblePages[0] || pages[0]
@@ -1167,6 +1171,7 @@ function App() {
               months={months}
               members={data.members}
               filters={filters}
+              stages={data.stages}
               onFilter={filter}
               onClearFilters={() => setFilters(emptyFilters)}
               includeCarryover={includeCarryover}
@@ -1179,6 +1184,7 @@ function App() {
           {visibleModuleSet.has('overview') && (
             <WorkspacePage active={page === 'overview'}>
               <OverviewWorkspace
+                syncControl={<CooperationSync projects={filtered} request={request} refresh={refresh} editProject={editProject}/>}
                 projects={filtered}
                 month={month}
                 members={data.members}
@@ -1193,7 +1199,7 @@ function App() {
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
               <Timeline data={data} filters={filters}
-                syncControl={projects => <CooperationSync projects={projects} request={request} refresh={refresh} editProject={editProject}/>} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
+                owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}
         </> : <Card className="panel empty">{problem ? <><p>{problem}</p><Button variant="outline" onClick={() => refresh().catch(error => setProblem(error.message))}>重新读取</Button></> : '正在读取项目…'}</Card>}

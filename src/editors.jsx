@@ -8,7 +8,7 @@ import { ArrowUpRight, Check, ChevronDown, Trash2, X } from 'lucide-react'
 import { VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, materialKind, readMaterial } from './project-material.js'
 import { linkedStepKey, milestoneKinds, stageReviewLocks, timelineKinds, timelineLabel, workflowStageStatus } from './studio-model.js'
-import { assignableMembers, categories, isProjectClosed, isProjectFinished, defaultStageKinds, monthLabel, platforms, projectCategories, projectOwnerIds, projectStates, release, stageStates, reviewKinds, halfLabel, stagePoint, milestoneStatus } from './model.js'
+import { assignableMembers, categories, isProjectClosed, isProjectFinished, defaultStageKinds, monthLabel, platforms, projectCategories, projectOwnerIds, projectStates, release, stageStates, reviewKinds, nodeLabel, nodeTime, shiftClock, stagePoint, milestoneStatus } from './model.js'
 
 export const options = values => values.map(value => <option key={value} value={value}>{value}</option>)
 
@@ -62,7 +62,7 @@ export const projectFieldLabels = {
 
 function milestoneOptions(project, stages) {
   const projectStages = stages.filter(st => st.projectId === project.id)
-  const orderedKinds = [...timelineKinds, ...milestoneKinds.filter(kind => !timelineKinds.includes(kind))]
+  const orderedKinds = [...new Set([...timelineKinds, ...milestoneKinds, ...projectStages.map(stage => stage.kind).filter(Boolean)])]
   return orderedKinds.flatMap(kind => {
     const step = project.workflow?.steps?.[linkedStepKey(kind)]
     if (step?.status === 'skipped') return []
@@ -70,11 +70,10 @@ function milestoneOptions(project, stages) {
     const records = matches.length ? matches : [{ kind, projectId: project.id, ownerId: step?.ownerId || '', status: workflowStageStatus[step?.status] || '未开始' }]
     return records.filter(st => st.status !== '已跳过').map((record, index, visible) => {
       const slot = stagePoint(record, project)
-      const shortName = timelineLabel(kind)
-      const name = record.name && record.name !== kind && record.name !== shortName ? record.name : ''
-      const title = visible.length > 1 ? shortName + ' ' + (index + 1) : shortName
-      const label = name ? title + ' · ' + name : title
-      return { record, slot, label, status: milestoneStatus(project, projectStages, record), value: record.id || kind }
+      const shortName = nodeLabel(record)
+      const label = visible.length > 1 ? shortName + ' ' + (index + 1) : shortName
+      const schedule = slot === null ? '' : nodeTime(record, project, slot, true)
+      return { record, slot, label, schedule, status: milestoneStatus(project, projectStages, record), value: record.id || kind }
     })
   })
 }
@@ -82,11 +81,13 @@ function milestoneOptions(project, stages) {
 function milestoneForm(editor, record) {
   const { project, date, period } = editor
   const publish = record.kind === release
+  const endPeriod = period || (publish ? project.endPeriod : record.end ? record.endPeriod : record.startPeriod) || 'pm'
   return {
     ...record,
     start: publish ? '' : record.start || '',
     end: date || (publish ? project.end : record.end || record.start) || '',
-    endPeriod: period || (publish ? project.endPeriod : record.end ? record.endPeriod : record.startPeriod) || 'pm',
+    endPeriod,
+    endTime: shiftClock(publish ? project.endTime : record.endTime, endPeriod),
   }
 }
 
@@ -148,8 +149,9 @@ export function Editor({ editor, data, close, save, onUploaded }) {
         link: '',
         reviewUrl: '',
         ...editor.record,
+        ...(editor.record && editor.record.name === editor.record.kind ? { name: '' } : {}),
         ...(editor.record?.status === '未开始' && currentStatus === '进行中' ? { status: currentStatus } : {}),
-        ...(editor.record?.kind === release ? { start: '', end: project?.end || '', endPeriod: project?.endPeriod || 'pm' } : {}),
+        ...(editor.record?.kind === release ? { start: '', end: project.end || '', endPeriod: project.endPeriod || 'pm', endTime: project.endTime || '' } : {}),
       }
     }
     const initCategories = editor.record ? projectCategories(editor.record) : ['AIGC 类']
@@ -207,6 +209,8 @@ export function Editor({ editor, data, close, save, onUploaded }) {
     if (key === 'status') setStatusTouched(true)
     updateForm(current => {
       const next = { ...current, [key]: value }
+      if (key === 'endTime' && value) next.endPeriod = value < '12:00' ? 'am' : 'pm'
+      if (key === 'endPeriod') next.endTime = shiftClock(current.endTime, value)
       if (editingProject && (key === 'start' || key === 'end') && !statusTouched) {
         if ((next.start || next.end) && current.status === '未排期') next.status = '已排期'
       }
@@ -228,6 +232,14 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   </div>
 
   const isRelease = !editingProject && form.kind === release
+  const timeField = <div className="grid min-w-0 content-start gap-[5px] text-xs font-semibold">
+    <label htmlFor="editor-endTime">{editingProject || isRelease ? '发布时间' : '完成时间'} · 选填</label>
+    <div className="flex items-center gap-2">
+      {input('endTime', { type: 'time', id: 'editor-endTime', step: 60, disabled: !form.end, className: 'h-9 tabular-nums disabled:opacity-50 max-sm:h-11' })}
+      {form.endTime && <Button type="button" variant="ghost" size="icon" className="max-sm:size-11" aria-label="清空具体时间" title="清空具体时间" onClick={() => set('endTime', '')}><X size={15}/></Button>}
+    </div>
+  </div>
+
   const title = editingProject ? (editor.record ? (field ? '编辑' + projectFieldLabels[field] : '编辑项目') : '新建项目') : (editor.record ? '编辑节点' : '添加节点')
   const projectPlatforms = [...new Set([...platforms, ...(form.platforms || [])])]
   const effectiveStart = project?.start || ''
@@ -248,7 +260,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
     setCustomKindMode(!next)
     setError('')
     const draft = milestoneForm(editor, next?.record || { kind: '', name: '', projectId: project.id, status: '未开始' })
-    updateForm(!draft.end && form.end && !selected?.slot ? { ...draft, end: form.end, endPeriod: form.endPeriod } : draft)
+    updateForm(!draft.end && form.end && !selected?.slot ? { ...draft, end: form.end, endPeriod: form.endPeriod, endTime: form.endTime } : draft)
   }
 
   async function deleteProject() {
@@ -285,8 +297,8 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   const submit = async (event, confirmImpact = false) => {
     event?.preventDefault?.()
     if (uploading || busy) return
-    if (adding && customKindMode && milestoneKinds.includes(form.kind.trim())) {
-      setError('这是已有的协作阶段，请直接从上方选择，已跳过的阶段请先在项目协作中恢复。')
+    if (adding && customKindMode && (milestoneKinds.includes(form.kind.trim()) || choices.some(item => item.record.kind === form.kind.trim()))) {
+      setError('该节点已存在，请从上方选择。已跳过的节点请先在项目协作中恢复。')
       return
     }
     if (editingProject && (!field || field === 'category') && !(form.categories && form.categories.length)) {
@@ -307,11 +319,12 @@ export function Editor({ editor, data, close, save, onUploaded }) {
       }
       let payload = edited
       const opened = selected?.record.id ? selected.record : openedRecordRef.current
+      if (!editingProject && opened && !statusTouched) edited.status = opened.status
       if (field && editor.record) {
         const latest = data.projects.find(item => item.id === editor.record.id)
         if (!latest) throw new Error('项目已找不到')
         const keys = field === 'date'
-          ? ['start', 'end', 'startPeriod', 'endPeriod']
+          ? ['start', 'end', 'startPeriod', 'endPeriod', 'endTime']
           : field === 'category'
             ? ['category', 'categories']
             : field === 'ownerId'
@@ -337,6 +350,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
       }
       payload = {
         ...payload,
+        ...(!editingProject ? { timelineVisible: adding || form.timelineVisible !== false } : {}),
         ...(selected ? { milestone: true } : {}),
         ...(isRelease ? { baseProjectUpdatedAt: project.updatedAt || '' } : {}),
         checkScheduleImpact: true,
@@ -386,6 +400,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
               {showField('date') && <>
                 {dateField('start', '项目开始')}
                 {dateField('end', '项目结束')}
+                {timeField}
                 {showMonthSyncOption && <label className="span-2 studio-inline-check">
                   <input type="checkbox" checked={syncMonthToDate} onChange={e => setSyncMonthToDate(e.target.checked)}/>
                   <span>排期已跨月，将归属月份同步更新为 {monthLabel(derivedDateMonth)}</span>
@@ -422,29 +437,30 @@ export function Editor({ editor, data, close, save, onUploaded }) {
             </CreateSection>
           </> : <>
             {adding && <div className="span-2 min-w-0 text-[12.5px]">
-              <label htmlFor="editor-stage" className="font-semibold">选择阶段</label>
+              <label htmlFor="editor-stage" className="font-semibold">选择节点</label>
               <div className="mt-1 flex items-center gap-2">
-                <select id="editor-stage" ref={stageSelect} aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
-                  {(showAllStages ? choices : commonChoices).map(({ value, label, slot }) => <option key={value} value={value}>{label}{slot !== null ? ' · ' + halfLabel(slot, true) : ''}</option>)}
-                  {showAllStages && <option value="__custom__">自定义阶段</option>}
+                <select id="editor-stage" ref={stageSelect} aria-label="选择节点" value={selection} onChange={event => chooseMilestone(event.target.value)}>
+                  {(showAllStages ? choices : commonChoices).map(({ value, label, schedule }) => <option key={value} value={value}>{label}{schedule && ' · ' + schedule}</option>)}
+                  {showAllStages && <option value="__custom__">自定义节点</option>}
                 </select>
                 {!showAllStages && <Button type="button" variant="ghost" size="sm" onClick={() => {
                   flushSync(() => setShowAllStages(true))
                   stageSelect.current.focus()
                   try { stageSelect.current.showPicker?.() } catch { /* 部分内嵌浏览器只允许手动点开下拉框 */ }
-                }}>其他阶段…</Button>}
+                }}>其他节点…</Button>}
               </div>
             </div>}
             {selected ? <>
               {dateField('end', isRelease ? '计划发布日期' : '计划完成日期', { required: true, min: (isRelease ? effectiveStart : form.start) || undefined })}
-              <div className="milestone-summary">
+              {timeField}
+              {(!isProjectClosed(project) || selected.schedule) && <div className="milestone-summary span-2">
                 {!isProjectClosed(project) && <span>阶段状态 · {selected.status}</span>}
-                {selected.slot !== null && <small>原排期 {halfLabel(selected.slot, true)}</small>}
-              </div>
+                {selected.schedule && <small>原排期 {selected.schedule}</small>}
+              </div>}
             </> : <>
-              <label className="span-2">阶段名称{input('name', { placeholder: form.kind || '例如：第一轮客户审核' })}</label>
+              <label className="span-2">节点名称{input('name', { placeholder: timelineLabel(form.kind) || '例如：第一轮客户审核' })}</label>
               {!adding && (isRelease ? <div className="release-hint span-2">发布日期与项目结束日期联动。</div> : <label>阶段类型
-                {kindLocked ? <input name="kind" value={videoStage.kind} readOnly title="已有审片视频或保留审核结果，不能更换类型"/>
+                {kindLocked ? <input value={timelineLabel(videoStage.kind)} readOnly title="已有审片视频或保留审核结果，不能更换类型"/>
                   : <select value={customKindMode ? '__custom__' : (kindOptionsList.includes(form.kind) ? form.kind : '__custom__')}
                       onChange={event => {
                         const val = event.target.value
@@ -456,7 +472,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
                           set('kind', val)
                         }
                       }}>
-                      {options(kindOptionsList)}
+                      {kindOptionsList.map(kind => <option key={kind} value={kind}>{timelineLabel(kind)}</option>)}
                       <option value="__custom__">自定义</option>
                     </select>}
               </label>)}
@@ -470,6 +486,11 @@ export function Editor({ editor, data, close, save, onUploaded }) {
                 {dateField('start', '开始日期')}
                 {dateField('end', '计划完成日期', { required: adding })}
               </>}
+              {timeField}
+              {!adding && <label className="studio-inline-check min-h-11 self-end">
+                <input type="checkbox" checked={form.timelineVisible !== false} onChange={event => set('timelineVisible', event.target.checked)}/>
+                在甘特图显示
+              </label>}
               {!isRelease && (effectiveStart || effectiveEnd) && (form.end || form.start) && (
                 (effectiveStart && (form.start || form.end) < effectiveStart) ||
                 (effectiveEnd && (form.end || form.start) > effectiveEnd)
