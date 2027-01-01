@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, CircleHelp,
@@ -64,11 +65,11 @@ function Period({ weeks, week, setWeek }) {
     </button>
     <label>
       <CalendarDays size={15}/><span>{weekLabel(week)}</span>
-      <select aria-label="选择统计周" value={week} onChange={e => setWeek(e.target.value)}>
+      <Picker aria-label="选择统计周" value={week} onChange={e => setWeek(e.target.value)}>
         {weeks.map(start => <option key={start} value={start}>
           {start === now ? '本周 · 截至昨日　' : ''}{start.slice(0, 4)}　{weekLabel(start)}
         </option>)}
-      </select>
+      </Picker>
     </label>
     <button aria-label="下一周" title="下一周" disabled={!weeks[current - 1]} onClick={() => setWeek(weeks[current - 1])}>
       <ChevronRight size={16}/>

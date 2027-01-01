@@ -40,9 +40,9 @@
   margin-left:auto;
 }
 .analytics-account-filters select { text-overflow:ellipsis; }
+.analytics-custom-dates .vf-date-field { width:136px; }
 .analytics-custom-dates .analytics-input {
   min-width:0;
-  width:136px;
   padding-inline:6px;
   font-variant-numeric:tabular-nums;
 }
@@ -1012,7 +1012,7 @@
   .analytics .panel-head { flex-wrap: wrap; }
   .analytics-account-filters, .analytics-custom-dates, .analytics .analytics-periods { width:100%; }
   .analytics .analytics-periods button { min-width:0; padding-inline:2px; flex:auto; white-space:nowrap; }
-  .analytics-custom-dates .analytics-input { flex:1; }
+  .analytics-custom-dates .vf-date-field { flex:1; }
   .analytics .analytics-page-tabs, .analytics .analytics-periods { height:auto; flex-wrap:wrap; }
   .analytics .analytics-page-tabs button, .analytics .analytics-periods button,
   .analytics-custom-dates .analytics-input, .analytics-account-filters select,

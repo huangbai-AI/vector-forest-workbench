@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AlertTriangle, Check, Loader2, Lock, Plus, SlidersHorizontal, Trash2, X } from 'lucide-react'
@@ -357,7 +358,7 @@ export default function RoleAccessSection({ currentUser, refreshTick = 0, onNoti
                       </span>
                     ) : (
                       <>
-                        <select
+                        <Picker
                           aria-label={`设置 ${member.name} 的身份`}
                           className="ops-role-select"
                           value={currentSelectVal}
@@ -376,7 +377,7 @@ export default function RoleAccessSection({ currentUser, refreshTick = 0, onNoti
                           {roles.map(r => (
                             <option key={r.id} value={r.id}>{r.name}</option>
                           ))}
-                        </select>
+                        </Picker>
 
                         {isDirty && (
                           <div className="ops-role-confirm-group">

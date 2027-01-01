@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -508,7 +509,7 @@ export default function FeedbackWorkspace({ refreshAuth }) {
                       <div className="feedback-item-controls">
                         {isSuper && (
                           <span className="feedback-select-wrap is-compact">
-                            <select
+                            <Picker
                               aria-label={`更新「${labelForAria}」的处理状态`}
                               className="feedback-status-select"
                               value={item.status}
@@ -518,7 +519,7 @@ export default function FeedbackWorkspace({ refreshAuth }) {
                               {FEEDBACK_STATUSES.map(st => (
                                 <option key={st} value={st}>{st}</option>
                               ))}
-                            </select>
+                            </Picker>
                             <ChevronDown size={13} className="feedback-select-chevron" aria-hidden="true"/>
                           </span>
                         )}

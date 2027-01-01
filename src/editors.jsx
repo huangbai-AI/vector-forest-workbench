@@ -1,3 +1,6 @@
+import { DateInput } from './components/ui/DateInput.jsx'
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import './project-create.css'
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import { Button } from './components/ui/button.jsx'
@@ -100,6 +103,7 @@ function CreateSection({ enabled, title, summary, children, ...props }) {
 
 export function Editor({ editor, data, close, save, onUploaded }) {
   if (!data || !editor) return null
+  const ask = useConfirm(editor.record?.id)
   const editingProject = editor.type === 'project'
   const creating = editingProject && !editor.record
   const Fields = creating ? 'div' : React.Fragment
@@ -183,7 +187,11 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   }
 
   async function attachMaterial(file) {
-    if (form.materialText && !confirm('用文件正文替换当前项目资料？')) return
+    if (form.materialText && !await ask({
+      title: '替换项目资料？',
+      description: '文件正文将覆盖当前编辑的项目资料。',
+      action: '替换正文',
+    })) return
     setUploading(true)
     setError('')
     try {
@@ -215,15 +223,15 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   }
 
   const input = (key, props) => <input {...props} name={key} value={form[key] || ''} onChange={event => set(key, event.target.value)}/>
-  const select = (key, children) => <select value={form[key] || ''} onChange={event => set(key, event.target.value)}>{children}</select>
+  const select = (key, children) => <Picker value={form[key] || ''} onChange={event => set(key, event.target.value)}>{children}</Picker>
   const dateField = (key, label, props = {}) => <div className="date-field">
     <label htmlFor={'editor-' + key}>{label}</label>
     <div>
-      <input type="date" id={'editor-' + key} name={key} value={form[key] || ''}
+      <DateInput type="date" id={'editor-' + key} name={key} value={form[key] || ''}
         onChange={event => set(key, event.currentTarget.value)} {...props}/>
-      <select name={key + 'Period'} value={form[key + 'Period'] || (key === 'start' ? 'am' : 'pm')} aria-label={label + '时段'} onChange={event => set(key + 'Period', event.target.value)}>
+      <Picker name={key + 'Period'} value={form[key + 'Period'] || (key === 'start' ? 'am' : 'pm')} aria-label={label + '时段'} onChange={event => set(key + 'Period', event.target.value)}>
         <option value="am">上午</option><option value="pm">下午</option>
-      </select>
+      </Picker>
     </div>
   </div>
 
@@ -253,7 +261,11 @@ export function Editor({ editor, data, close, save, onUploaded }) {
 
   async function deleteProject() {
     const { id, name } = editor.record
-    if (!confirm(`确定删除「${name}」？\n项目、排期和审片记录将从团队工作台移除。外部文档不受影响。`)) return
+    if (!await ask({
+      title: '删除项目？',
+      description: `「${name}」及其排期和审片记录将从团队工作台移除。外部文档不受影响。`,
+      action: '删除项目', destructive: true,
+    })) return
     setPending('delete')
     setError('')
     try {
@@ -269,7 +281,11 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   async function deleteStage() {
     if (!editor.record || isRelease) return
     const label = editor.record.name || editor.record.kind
-    if (!confirm(`确定删除阶段「${label}」吗？`)) return
+    if (!await ask({
+      title: '删除阶段？',
+      description: `将从「${project.name}」中删除「${label}」阶段。`,
+      action: '删除阶段', destructive: true,
+    })) return
     setPending('delete')
     setError('')
     try {
@@ -361,7 +377,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay"/>
       <Dialog.Content className={creating ? 'dialog-content project-create-dialog' : 'dialog-content'} onOpenAutoFocus={event => {
-        const firstInput = formRef.current?.querySelector('input, select, textarea')
+        const firstInput = formRef.current?.querySelector('input, .vf-picker-trigger, textarea')
         if (firstInput) { event.preventDefault(); firstInput.focus() }
       }}>
         <div className="dialog-head">
@@ -376,7 +392,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
           <Fields>
           {editingProject ? <>
             {showField('name') && <label className="span-2">项目名称{input('name', { required: true, placeholder: '填写项目名称' })}</label>}
-            {!field && <label>归属月份{input('month', { type: 'month', required: true })}</label>}
+            {!field && <label>归属月份<DateInput type="month" required name="month" value={form.month || ''} onChange={e => set('month', e.target.value)}/></label>}
             {creating && <label>审核人{select('reviewerId', <OwnerOptions members={data.members} currentId={form.reviewerId} empty="项目负责人兼任"/>)}</label>}
             {showField('category') && <CategoryChecks value={form.categories || []} onChange={next => updateForm(cur => ({ ...cur, categories: next, category: next[0] || '' }))}/>}
             {showField('ownerId') && <OwnerChecks members={data.members} value={form.ownerIds || []} onChange={next => updateForm(cur => ({ ...cur, ownerIds: next, ownerId: next[0] || '' }))}/>}
@@ -405,11 +421,11 @@ export function Editor({ editor, data, close, save, onUploaded }) {
               {...fileDrop(pickMaterial, busy || uploading)}>
               {showField('link') && <label className="span-2">项目文档链接{input('link', { type: 'url', placeholder: '粘贴团队内部飞书文档链接，选题和脚本共用这份文档' })}</label>}
               {creating && <div className="span-2 studio-extra-body"><label>项目资料
-                  <select value={form.materialType || 'auto'} onChange={event => set('materialType', event.target.value)}>
+                  <Picker value={form.materialType || 'auto'} onChange={event => set('materialType', event.target.value)}>
                     <option value="auto">自动识别</option>
                     <option value="brief">品牌 brief</option>
                     <option value="script">视频脚本</option>
-                  </select>
+                  </Picker>
                 </label>
                 <FileDrop label={form.materialName ? '更换项目资料' : '上传项目资料'} hint="点击或拖入 DOCX、TXT、MD、SRT" accept={acceptMaterials}
                   disabled={busy || uploading} onFiles={pickMaterial}/>
@@ -424,14 +440,14 @@ export function Editor({ editor, data, close, save, onUploaded }) {
             {adding && <div className="span-2 min-w-0 text-[12.5px]">
               <label htmlFor="editor-stage" className="font-semibold">选择阶段</label>
               <div className="mt-1 flex items-center gap-2">
-                <select id="editor-stage" ref={stageSelect} aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
+                <Picker id="editor-stage" ref={stageSelect} aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
                   {(showAllStages ? choices : commonChoices).map(({ value, label, slot }) => <option key={value} value={value}>{label}{slot !== null ? ' · ' + halfLabel(slot, true) : ''}</option>)}
                   {showAllStages && <option value="__custom__">自定义阶段</option>}
-                </select>
+                </Picker>
                 {!showAllStages && <Button type="button" variant="ghost" size="sm" onClick={() => {
                   flushSync(() => setShowAllStages(true))
                   stageSelect.current.focus()
-                  try { stageSelect.current.showPicker?.() } catch { /* 部分内嵌浏览器只允许手动点开下拉框 */ }
+                  stageSelect.current.click()
                 }}>其他阶段…</Button>}
               </div>
             </div>}
@@ -445,7 +461,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
               <label className="span-2">阶段名称{input('name', { placeholder: form.kind || '例如：第一轮客户审核' })}</label>
               {!adding && (isRelease ? <div className="release-hint span-2">发布日期与项目结束日期联动。</div> : <label>阶段类型
                 {kindLocked ? <input name="kind" value={videoStage.kind} readOnly title="已有审片视频或保留审核结果，不能更换类型"/>
-                  : <select value={customKindMode ? '__custom__' : (kindOptionsList.includes(form.kind) ? form.kind : '__custom__')}
+                  : <Picker value={customKindMode ? '__custom__' : (kindOptionsList.includes(form.kind) ? form.kind : '__custom__')}
                       onChange={event => {
                         const val = event.target.value
                         if (val === '__custom__') {
@@ -458,7 +474,7 @@ export function Editor({ editor, data, close, save, onUploaded }) {
                       }}>
                       {options(kindOptionsList)}
                       <option value="__custom__">自定义</option>
-                    </select>}
+                    </Picker>}
               </label>)}
               {!isRelease && !kindLocked && customKindMode && (
                 <label>自定义类型<input required value={form.kind || ''} placeholder="输入阶段类型名称" onChange={event => set('kind', event.target.value)}/></label>

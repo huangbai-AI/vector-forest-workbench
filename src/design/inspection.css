@@ -1,0 +1,41 @@
+.inspection .ds-heading { flex-wrap:wrap; }
+.inspection .ds-heading h1 { font-size:18px; }
+.ins-filters, .ins-actions, .ins-status, .ins-empty, .ins-edit>div { display:flex; align-items:center; gap:8px; }
+.ins-filters { flex-wrap:wrap; margin-bottom:12px; }
+.ins-filters .vf-select { flex:1 1 112px; }
+.ins-filters .vf-date-field { flex:1 1 132px; }
+.ins-search { flex:3 1 180px; position:relative; }
+.ins-search svg { position:absolute; top:50%; left:10px; transform:translateY(-50%); color:var(--muted-foreground); }
+.ins-search input { padding-left:34px; }
+.ins-list { border:1px solid var(--border); border-radius:var(--vf-radius-lg); overflow:hidden; }
+.ins-row { display:grid; align-items:center; grid-template-columns:minmax(132px,2fr) 1fr 1fr minmax(156px,1.6fr) 72px; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border); }
+.ins-row time { font-variant-numeric:tabular-nums; }
+.ins-name { text-align:left; font-weight:550; }
+.ins-name:hover { text-decoration:underline; }
+.ins-head, .ins-status { font-size:12px; color:var(--muted-foreground); }
+.ins-head { background:var(--muted); }
+.ins-head span:last-child { text-align:center; }
+.ins-status { padding:10px 16px; justify-content:space-between; }
+.ins-status span { color:var(--vf-success); }
+.ins-state { color:var(--vf-info); background:var(--vf-info-soft); padding:2px 8px; border-radius:var(--vf-radius-sm); justify-self:start; font-size:12px; }
+.ins-state[data-stage=审片] { color:var(--vf-warning); background:var(--vf-warning-soft); }
+.ins-state[data-stage=脚本] { color:var(--foreground); background:var(--secondary); }
+.ins-empty { padding:24px 8px; justify-content:center; flex-wrap:wrap; }
+.ins-edit, .ins-edit label, .ins-log { display:grid; gap:12px; }
+.ins-edit label { gap:6px; font-size:13px; }
+.ins-edit>div { margin-top:8px; justify-content:flex-end; }
+.ins-edit>div button:first-child { margin-right:auto; color:var(--vf-danger); }
+.ins-log { grid-template-columns:auto 1fr; }
+.ins-log dt { font-weight:550; }
+.ins-log dd { color:var(--muted-foreground); }
+@media(max-width:940px) {
+  .ins-head { display:none; }
+  .ins-row:not(.ins-head) { grid-template-columns:1fr auto auto; gap:5px 8px; padding:12px; }
+  .ins-name { grid-column:1/4; font-size:14px; }
+  .ins-row time { grid-column:1/3; grid-row:3; color:var(--muted-foreground); }
+  .ins-actions { grid-column:3; grid-row:2/4; gap:0; }
+  .ins-state { grid-column:2; grid-row:2; }
+  .ins-filters .vf-date-field { flex-basis:100%; }
+  .inspection [data-slot=button], .ins-edit [data-slot=button], .inspection .vf-input, .ins-edit .vf-input { min-height:44px; }
+  .inspection [data-slot=button], .ins-edit [data-slot=button] { min-width:44px; }
+}

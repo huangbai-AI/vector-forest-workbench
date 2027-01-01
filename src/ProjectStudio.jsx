@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
@@ -79,6 +81,7 @@ function VideoLane({ stages, step, progress, stepState, onToggleSkip, busySkip }
 }
 
 function StepEditor({ step, project, members, current, draft, hasLocalDraft, onDraft, onDiscardDraft, blockers, request, save, expanded, linkedTopics, stepState }) {
+  const ask = useConfirm(project.id)
   const [work, setWork] = useState('')
   const [derived, setDerived] = useState('')
   const [problem, setProblem] = useState('')
@@ -120,7 +123,11 @@ function StepEditor({ step, project, members, current, draft, hasLocalDraft, onD
   const tools = { step, project, current, draft, update, act, work, save, request, blockers }
   const pickBrief = singleFile(file => act('import', async () => {
     const text = await readMaterial(file)
-    if (draft.text && draft.text !== text && !confirm('用文件正文替换现有品牌资料？')) return
+    if (draft.text && draft.text !== text && !await ask({
+      title: '替换品牌资料？',
+      description: '文件正文将覆盖现有品牌资料并保存到项目。',
+      action: '替换并保存', destructive: true,
+    })) return
     await save('workflow.step', project.id, payloadForSave({ text }))
   }), setProblem)
 
@@ -141,10 +148,10 @@ function StepEditor({ step, project, members, current, draft, hasLocalDraft, onD
       <Button type="button" size="xs" variant="outline" onClick={onDiscardDraft}>放弃本地草稿并载入最新内容</Button>
     </div>}
     <div className={extra ? '' : 'studio-fields'}>
-      {!extra && <label>执行人<select value={draft.ownerId || ''} onChange={event => update({ ownerId: event.target.value })}>
+      {!extra && <label>执行人<Picker value={draft.ownerId || ''} onChange={event => update({ ownerId: event.target.value })}>
         <option value="">沿用项目负责人</option>
         {visibleMembers.map(member => <option key={member.id} value={member.id}>{member.name}{member.disabled ? '（已停用）' : ''}</option>)}
-      </select></label>}
+      </Picker></label>}
       {!assets && !topic && (!writing || draft.link || !project.link) && <label>{extra ? extra.label + '链接' : step.key === 'publish' ? '已发布作品链接' : '节点资料链接'}
         <input type="url" placeholder={step.key === 'publish' ? '粘贴已发布的小红书/抖音/B站作品链接' : '粘贴文档或素材链接'} value={draft.link || ''} onChange={event => update({ link: event.target.value })}/>
       </label>}
@@ -390,14 +397,14 @@ export default function ProjectStudio({ productionStep, project, projects, stage
           <h2 className="studio-project-title">
             <label className="studio-project-picker">
               <span>{project.name}</span><ChevronDown size={16} aria-hidden/>
-              <select aria-label="当前协作项目" value={project.id} onChange={event => { onProject(event.target.value); setProjectQuery('') }}>
+              <Picker aria-label="当前协作项目" value={project.id} onChange={event => { onProject(event.target.value); setProjectQuery('') }}>
                 {groupedProjects.active.length > 0 && <optgroup label={`推进中项目 (${groupedProjects.active.length})`}>
                   {groupedProjects.active.map(row => <option key={row.id} value={row.id}>{formatOptionLabel(row)}</option>)}
                 </optgroup>}
                 {groupedProjects.archived.length > 0 && <optgroup label={`已完结 / 已取消 (${groupedProjects.archived.length})`}>
                   {groupedProjects.archived.map(row => <option key={row.id} value={row.id}>{formatOptionLabel(row)}</option>)}
                 </optgroup>}
-              </select>
+              </Picker>
             </label>
           </h2>
           <span className="studio-month">{monthLabel(project.month)}</span>

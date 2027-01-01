@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { Tooltip } from './components/ui/controls.jsx'
 import { Card } from './components/ui/card.jsx'
 import { Button } from './components/ui/button.jsx'
@@ -54,6 +56,7 @@ function TrackBody({ children, pointerSlot, base, width, onPointerMove, ...props
 }
 
 export default function Timeline({ data, filters, owner, editProject, editStage, save, notify, syncControl }) {
+  const ask = useConfirm()
   const projects = useMemo(() => timelineProjects(data.projects, filters), [data.projects, filters])
   const [zoom, setZoom] = useState('半天')
   const [show, setShow] = useState('')
@@ -234,14 +237,17 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
     return [first, last]
   }
 
-  function formatImpactConfirm(imp, heading) {
-    return [
+  function confirmImpact(imp, heading) {
+    const description = [
       heading,
       imp.outOfRangeStages?.length ? `• 超出项目排期范围：${imp.outOfRangeStages.map(s => `${s.name}（${s.ownerName} · ${s.date}${s.reason ? ' · ' + s.reason : ''}）`).join('、')}` : '',
       imp.ownerConflicts?.length ? `• 人员时间冲突：${imp.ownerConflicts.map(c => `${c.ownerName} 同时段有「${c.projectName} · ${c.stageKind}」（${c.rangeText || c.date}）`).join('；')}` : '',
       imp.affectedStages?.length ? `• 涉及未完成节点：${imp.affectedStages.map(s => `${s.name}（${s.ownerName}）`).join('、')}` : '',
-      '确认继续保存这次排期调整吗？',
     ].filter(Boolean).join('\n')
+    return ask({
+      title: '继续保存这次排期调整？', description,
+      action: '继续保存',
+    })
   }
 
   async function finish(event) {
@@ -271,7 +277,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
           await save('stage.save', stage.id, stagePayload)
         } catch (err) {
           if (err.scheduleImpact) {
-            if (confirm(formatImpactConfirm(err.scheduleImpact, `调整阶段「${stageLabel(stage)}」日期：`))) {
+            if (await confirmImpact(err.scheduleImpact, `调整阶段「${stageLabel(stage)}」日期：`)) {
               await save('stage.save', stage.id, { ...stagePayload, confirmScheduleImpact: true })
             }
           } else {
@@ -311,7 +317,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
             const heading = imp.releaseChanged
               ? `将发布排期从 ${imp.previousRelease} 调整为 ${imp.nextRelease}：`
               : `调整项目「${project.name}」排期：`
-            if (confirm(formatImpactConfirm(imp, heading))) {
+            if (await confirmImpact(imp, heading)) {
               await save('project.save', project.id, { ...payload, confirmScheduleImpact: true })
             }
           } else {
@@ -390,9 +396,9 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
         setChoosing(false)
         openAddOrScheduleStage(project)
       }}>
-        <label>选择项目<select required value={visibleProjects.some(project => project.id === picked) ? picked : ''} onChange={event => setPicked(event.target.value)}>
+        <label>选择项目<Picker required value={visibleProjects.some(project => project.id === picked) ? picked : ''} onChange={event => setPicked(event.target.value)}>
           <option value="">请选择项目</option>{visibleProjects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select></label><Button size="sm" type="submit">继续</Button>
+        </Picker></label><Button size="sm" type="submit">继续</Button>
       </form>}
       {visibleProjects.length ? <div className={'timeline-scroll' + (dragging ? ' dragging' : '')} ref={scroll} onScroll={extendAxis}>
         <div className="timeline-grid" style={{ '--half-width': width + 'px', '--date-width': width * 2 + 'px', '--axis-width': fit + 'px', '--weekend-start': firstSaturday * width + 'px' }}>

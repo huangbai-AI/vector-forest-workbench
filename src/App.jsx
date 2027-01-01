@@ -10,6 +10,7 @@ import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState 
 import { coldResource, preloadPage, preparePage, resourceKeyForPage, scheduleIdlePreload } from './page-data.js'
 import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
+import { ConfirmationProvider } from './components/ui/confirm.jsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
@@ -516,7 +517,7 @@ function App() {
         return
       }
       if (mobileNavOpen || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
-      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"]')) return
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="dialog"][aria-modal="true"], dialog[open], [role="alertdialog"][data-state="open"], .vf-menu')) return
       const closingAssistant = event.shiftKey && event.target.closest?.('.agent-composer')
       if (!closingAssistant && event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
       if (showAssistant && event.shiftKey) {
@@ -1432,4 +1433,4 @@ function App() {
   </>
 }
 
-createRoot(document.querySelector('#root')).render(<AccountProvider><App/></AccountProvider>)
+createRoot(document.querySelector('#root')).render(<AccountProvider><ConfirmationProvider><App/></ConfirmationProvider></AccountProvider>)

@@ -1,3 +1,6 @@
+import { DateInput } from './components/ui/DateInput.jsx'
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useState } from 'react'
 import { AlertTriangle, CheckSquare, ChevronDown, Clock, RefreshCw, Send } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
@@ -69,6 +72,7 @@ export default function ReviewWorkflow({
   onRefresh,
   readOnlyArchived = false,
 }) {
+  const ask = useConfirm(video?.id)
   const [form, setForm] = useState(null)
   const [checkedKeys, setCheckedKeys] = useState([])
   const [selectedDueDate, setSelectedDueDate] = useState('')
@@ -152,21 +156,29 @@ export default function ReviewWorkflow({
     run(() => onAction('review.submit', { submitter: user.name, selfChecks: checkedKeys, requireChecks: true }))
   }
 
-  function withdrawDirect() {
-    if (!confirm('确定撤回本次审核吗？')) return
+  async function withdrawDirect() {
+    if (!await ask({
+      title: '撤回本次审核？',
+      description: `将撤回「${video.name}」的审核申请。`,
+      action: '撤回审核', destructive: true,
+    })) return
     run(() => onAction('review.withdraw', {}))
   }
 
-  function approveWithChecks(event) {
+  async function approveWithChecks(event) {
     event.preventDefault()
     if (!decisionItems.every(([key]) => checkedKeys.includes(key))) {
       setError('请完成审核核对项')
       return
     }
-    if (openCommentCount > 0) {
-      if (!confirm(`当前还有 ${openCommentCount} 条批注未标为「已修改」，确定直接通过审核吗？`)) return
-    }
     const values = new FormData(event.currentTarget)
+    if (openCommentCount > 0) {
+      if (!await ask({
+        title: '直接通过审核？',
+        description: `当前还有 ${openCommentCount} 条批注未标为「已修改」。`,
+        action: '通过审核',
+      })) return
+    }
     const note = (values.get('approveNote') || '').toString().trim()
     run(() => onAction('review.decide', {
       decision: 'approved',
@@ -312,15 +324,15 @@ export default function ReviewWorkflow({
       <div className="review-workflow-form-row">
         {members.length > 0 && <label>改稿负责人
           <span className="review-form-select">
-            <select name="reworkOwnerId" defaultValue={defaultReworkOwnerId}>
+            <Picker name="reworkOwnerId" defaultValue={defaultReworkOwnerId}>
               {members.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}
-            </select>
+            </Picker>
             <ChevronDown size={14} aria-hidden="true"/>
           </span>
         </label>}
         <div className="review-workflow-deadline">
           <label>改稿截止日期
-            <input type="date" name="dueDate" min={today} value={selectedDueDate}
+            <DateInput type="date" name="dueDate" min={today} value={selectedDueDate}
               onChange={e => {
                 const nextDate = e.target.value
                 setSelectedDueDate(nextDate)
@@ -329,10 +341,10 @@ export default function ReviewWorkflow({
           </label>
           <label>时段
             <span className="review-form-select">
-              <select name="duePeriod" value={blockTodayAm ? 'pm' : selectedDuePeriod} onChange={e => setSelectedDuePeriod(e.target.value)}>
+              <Picker name="duePeriod" value={blockTodayAm ? 'pm' : selectedDuePeriod} onChange={e => setSelectedDuePeriod(e.target.value)}>
                 <option value="am" disabled={blockTodayAm}>{blockTodayAm ? '上午（今日已过）' : '上午'}</option>
                 <option value="pm">下午</option>
-              </select>
+              </Picker>
               <ChevronDown size={14} aria-hidden="true"/>
             </span>
           </label>

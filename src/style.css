@@ -443,6 +443,10 @@ select:not([multiple]):not([size]):not(:is(.select-box, .vf-select, .feedback-se
   width: 14px;
   height: 14px;
 }
+:is(.select-box, .footage-player-select, .footage-version-select, .review-project-select, .review-stage-select, .review-form-select) > .vf-picker {
+  height:100%;
+  flex:auto;
+}
 .select-box select {
   appearance: none;
   -webkit-appearance: none;

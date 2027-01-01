@@ -1,3 +1,4 @@
+import { useConfirm } from './components/ui/confirm.jsx'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Bot, Check, ChevronDown, Circle, CircleCheck, Clipboard, Clapperboard, History, Network, Play, Send, UserRound, X } from 'lucide-react'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -86,6 +87,7 @@ async function copyTask(text) {
 }
 
 function LocalTask({ project, step, snapshot, request, dispatches }) {
+  const ask = useConfirm(project.id)
   const [brief, setBrief] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -122,7 +124,11 @@ function LocalTask({ project, step, snapshot, request, dispatches }) {
     setBusy(false)
   }
   async function cancel() {
-    if (!window.confirm('取消派单后将不再接收成果。已启动的助手需在本机另行停止，确定取消吗？')) return
+    if (!await ask({
+      title: '取消派单？',
+      description: '取消后将不再接收成果。已启动的助手需在本机另行停止。', cancel: '保留派单',
+      action: '取消派单', destructive: true,
+    })) return
     setBusy(true)
     try {
       await request('ops.cancelAgentDispatch', { dispatchId: recent.id, operation: 'cancel' })

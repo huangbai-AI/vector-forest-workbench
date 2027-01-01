@@ -1,3 +1,4 @@
+import { useConfirm } from './components/ui/confirm.jsx'
 import { FileDrop, fileDrop } from './FileDrop.jsx'
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Download, FileText, Play, Plus, Search, Sparkles, X } from 'lucide-react'
@@ -228,6 +229,7 @@ export function WritingTable({ text }) {
 }
 
 export function WritingTools({ step, project, draft, current, work, act, request, save, update, blockers }) {
+  const ask = useConfirm(project.id)
   const [instruction, setInstruction] = useState('')
   const [notice, setNotice] = useState('')
   const [proposal, setProposal] = useState('')
@@ -287,7 +289,11 @@ export function WritingTools({ step, project, draft, current, work, act, request
         </Button>
         {doc && <Button type="button" size="sm" variant="outline" onClick={() => act('read', async () => {
           const result = await request('studio.import', { ...args, link: draft.link || current.link || '' })
-          if (draft.text?.trim() && draft.text !== result.text && !confirm('用飞书中的' + name + '替换当前编辑框内容？保存前不会修改已存工作稿。')) return
+          if (draft.text?.trim() && draft.text !== result.text && !await ask({
+            title: '替换当前' + name + '？',
+            description: '将读入飞书中的' + name + '。保存前不会修改已存工作稿。',
+            action: '替换正文',
+          })) return
           update({ text: result.text })
           setNotice('已从「' + result.title + '」读入' + name + '，请核对后保存或确认')
         })}><FileText/>{work === 'read' ? '正在读取…' : '读入飞书' + name}</Button>}

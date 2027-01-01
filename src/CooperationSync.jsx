@@ -1,3 +1,4 @@
+import { useConfirm } from './components/ui/confirm.jsx'
 import React, { useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
@@ -10,6 +11,7 @@ const pending = row => !row.done && (selected(row).length || row.auto !== row.sa
 
 export default function CooperationSync({ projects, request, refresh, editProject }) {
   const [open, setOpen] = useState(false)
+  const ask = useConfirm(open)
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -53,7 +55,7 @@ export default function CooperationSync({ projects, request, refresh, editProjec
     for (const row of rows.filter(pending)) {
       const input = { projectId: row.id, version: row.version, changes: selected(row), auto: row.auto }
       try {
-        const result = await request('cooperation.apply', input).catch(error => {
+        const result = await request('cooperation.apply', input).catch(async error => {
           const impact = error.scheduleImpact
           if (!impact) throw error
           const lines = [
@@ -61,7 +63,11 @@ export default function CooperationSync({ projects, request, refresh, editProjec
             ...impact.outOfRangeStages.map(s => [s.name, s.date, s.reason].join(' · ')),
             ...impact.affectedStages.map(s => s.name),
           ]
-          if (!confirm([row.name, error.message, ...lines, '仍要同步这个项目吗？'].join('\n'))) return null
+          if (!await ask({
+            title: '仍要同步这个项目吗？',
+            description: [row.name, error.message, ...lines].join('\n'),
+            action: '继续同步',
+          })) return null
           return request('cooperation.apply', { ...input, confirmScheduleImpact: true })
         })
         if (!result) continue

@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { hasFiles } from './FileDrop.jsx'
 import { copyPlainText } from './clipboard.js'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -162,6 +164,7 @@ function productionSynced(stage, message) {
 }
 
 export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
+  const ask = useConfirm(stage?.id)
   const [busy, setBusy] = useState(false)
   const { user } = useAccount()
   const controller = useRef(null)
@@ -188,6 +191,11 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
     if (savedKey) setDismissedSavedKey(savedKey)
   }
 
+  const confirmReplacement = description => ask({
+    title: '替换最早的版本？', description,
+    action: '继续上传', destructive: true,
+  })
+
   async function store(file, retry = pending) {
     if ((!stage && !ensureStage) || busy) return
     const { name, size } = retry?.descriptor || file || {}
@@ -200,7 +208,7 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
     let replaceVideoId = retry?.descriptor.replaceVideoId
     if (!retry && stage?.videos?.length >= maxVideosPerStage) {
       const oldest = stage.videos[0]
-      if (!confirm(videoReplacementPrompt(oldest))) return
+      if (!await confirmReplacement(videoReplacementPrompt(oldest))) return
       replaceVideoId = oldest.id
     }
     const control = new AbortController()
@@ -224,7 +232,7 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
         setProgress(pct)
         if (pct > 0 && pct < 100) writeSavedUploadEntry(user.id, targetStage.id, { name, size, percent: pct })
       }
-      const result = await runVideoUpload(job, control.signal, onPct, setEstimate)
+      const result = await runVideoUpload(job, control.signal, onPct, setEstimate, confirmReplacement)
       setPending(null)
       writeSavedUploadEntry(user.id, targetStage.id, null)
       onUploaded(result, targetStage, { id: job.descriptor.videoId, file: job.file })
@@ -386,6 +394,7 @@ export default function VideoReview({
   uploading = false,
   uploader: sharedUploader = null,
 }) {
+  const ask = useConfirm(video?.id)
   const { user, openAccount } = useAccount()
   const standaloneLocalFiles = useRef(new Map())
   const standalonePicker = useRef(null)
@@ -1005,7 +1014,7 @@ export default function VideoReview({
     }
     if (event.metaKey || event.ctrlKey || event.altKey && !['ArrowLeft', 'ArrowRight'].includes(event.key)) return
     if (/INPUT|TEXTAREA|SELECT|BUTTON|VIDEO/.test(event.target.tagName) || event.target.isContentEditable) return
-    if (event.target.closest?.('.review-workflow, [role="dialog"]')) return
+    if (event.target.closest?.('.review-workflow, [role="dialog"], [role="alertdialog"]')) return
 
     if (event.code === 'Space') {
       event.preventDefault()
@@ -1147,8 +1156,12 @@ export default function VideoReview({
         : <div className="review-note-history">{reviewDate(item.createdAt)}</div>}
       {!archivedOnly && editing?.id !== item.id && <footer>
         <button type="button" disabled={busy} onClick={() => edit(item)}>编辑</button>
-        <button type="button" disabled={busy} onClick={() => {
-          if (confirm('删除这条批注？')) {
+        <button type="button" disabled={busy} onClick={async () => {
+          if (await ask({
+            title: '删除这条批注？',
+            description: `${timecode(item.time)} · ${item.text || '附件批注'}`,
+            action: '删除批注', destructive: true,
+          })) {
             update({ operation: 'delete', id: item.id })
           }
         }}>删除</button>
@@ -1210,12 +1223,12 @@ export default function VideoReview({
 
   const versionPicker = (stage.videos?.length || 0) >= 1 && !archivedOnly && (
           <label className="footage-version-select">
-            <select aria-label="审片版本" disabled={uploading || uploader.busy} value={video.id} onChange={event => {
+            <Picker aria-label="审片版本" disabled={uploading || uploader.busy} value={video.id} onChange={event => {
               if (onVersionChange) onVersionChange(event.target.value)
               else location.hash = videoReviewLink(stage.id, event.target.value)
             }}>
               {stage.videos.map((item, index) => <option key={item.id} value={item.id}>第 {videoVersion(stage, item, index)} 版</option>)}
-            </select>
+            </Picker>
             <ChevronDown size={14} aria-hidden="true"/>
           </label>
         )
@@ -1342,17 +1355,17 @@ export default function VideoReview({
               <div className="footage-settings">
                 {isFullscreen && <button type="button" className="footage-step-btn" onClick={() => pin(true)}>+ 批注 (C)</button>}
                 <label className="footage-player-select">
-                  <select aria-label="播放速度" value={playbackRate} onChange={event => {
+                  <Picker aria-label="播放速度" value={playbackRate} onChange={event => {
                     const nextRate = Number(event.target.value)
                     setPlaybackRate(nextRate)
                     if (player.current) player.current.defaultPlaybackRate = player.current.playbackRate = nextRate
                   }}>
                     {[0.5, 0.75, 1, 1.25, 1.5, 2].map(speed => <option value={speed} key={speed}>{speed} 倍</option>)}
-                  </select>
+                  </Picker>
                   <ChevronDown size={12} aria-hidden="true"/>
                 </label>
                 {ready && <label className="footage-player-select">
-                  <select className="footage-quality" aria-label="播放画质" value={quality} onChange={event => {
+                  <Picker className="footage-quality" aria-label="播放画质" value={quality} onChange={event => {
                     retryCount.current = 0
                     const val = event.target.value
                     setPreferred(val)
@@ -1360,7 +1373,7 @@ export default function VideoReview({
                   }}>
                     <option value="smooth">流畅版</option>
                     <option value="original">{localFile && !localFailed ? '本机原片' : '原片'}</option>
-                  </select>
+                  </Picker>
                   <ChevronDown size={12} aria-hidden="true"/>
                 </label>}
                 {processing && <span className="footage-preparing">{file ? '本机原片（流畅版转码中）' : '流畅版准备中'}</span>}

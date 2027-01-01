@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
@@ -404,6 +406,7 @@ function TopicThumbBox({ item, index = 999, isTopic, isImageNote, isRepoNote = f
 }
 
 function TopicRecommendationsPanel({ item, user, postAction, dark = false }) {
+  const ask = useConfirm(item.id)
   const ownManual = ownManualRecommendation(item, user)
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
@@ -434,7 +437,11 @@ function TopicRecommendationsPanel({ item, user, postAction, dark = false }) {
   }
 
   async function removeOwnReason() {
-    if (busy || !confirm('删除你在这条卡片上的个人推荐理由？')) return
+    if (busy || !await ask({
+      title: '删除推荐理由？',
+      description: '只删除你在这条卡片上的个人推荐理由。',
+      action: '确认删除', destructive: true,
+    })) return
     setBusy(true)
     setErr('')
     try {
@@ -573,6 +580,7 @@ function TopicCommentsPanel({ item, user, postAction, dark = false }) {
 }
 
 export default function TopicLibrary({ onPanel, members = [], refreshAuth, projects = [], onWorkspaceUpdated }) {
+  const ask = useConfirm()
   const { user, pages } = useAccount()
   const [nowTick, setNowTick] = useState(() => Date.now())
   const currentWeek = useMemo(() => topicWeekStart(new Date(nowTick)), [nowTick])
@@ -1394,7 +1402,11 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
 
   async function toggleDelete(item, restore = false, event) {
     event?.stopPropagation()
-    if (!restore && !confirm('确定将这条记录移入「已删除」回收站？团队成员随时可在左侧恢复。')) return
+    if (!restore && !await ask({
+      title: '移入回收站？',
+      description: `「${resolveDisplayTopicTitle(item) || '这条记录'}」将移入「已删除」，团队成员可随时恢复。`,
+      action: '移入回收站', destructive: true,
+    })) return
     try {
       await postAction('topics.delete', { id: item.id, restore })
       if (!restore) {
@@ -2082,11 +2094,11 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
               <Users size={14} aria-hidden="true"/>
               <span>{currentMember.label} · {activePartition === '选题' ? currentMember.topics : activePartition === '参考' ? currentMember.references : currentMember.total}</span>
             </span>
-            <select value={selectedMember} onChange={event => setSelectedMember(event.target.value)} aria-label="按成员筛选">
+            <Picker value={selectedMember} onChange={event => setSelectedMember(event.target.value)} aria-label="按成员筛选">
               {memberOptions.map(option => <option key={option.name} value={option.name}>
                 {option.label} · 选题 {option.topics} · 参考 {option.references}
               </option>)}
-            </select>
+            </Picker>
             <ChevronDown size={14} aria-hidden="true"/>
           </label>
 

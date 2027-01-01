@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Archive, Ellipsis, Search, Check, ChevronDown, Clapperboard, FileText, HardDrive, Plus, Trash2, Upload, X } from 'lucide-react'
@@ -51,6 +53,7 @@ export default function ReviewWorkspace({
   const {
     project, reviewStages, stage, versions, video, archivedVideo, missingProject, missingNotice,
   } = reviewSelection(projects, stages, teamVideos, activeTarget)
+  const ask = useConfirm(stage?.id)
   const archivedVersions = stage?.archivedVideos || []
   const viewingVideo = archivedVideo || video
   const isViewingArchived = Boolean(archivedVideo && !video)
@@ -203,7 +206,11 @@ export default function ReviewWorkspace({
   async function removeVersion(item) {
     if (!stage || !request || deletingId) return
     const ver = videoVersion(stage, item)
-    if (!confirm(`删除第 ${ver} 版「${item.name}」？\n删除后将一并清理服务器上的该版视频与批注，立即释放磁盘空间（后续新传版本号仍继续递增）。`)) return
+    if (!await ask({
+      title: `删除第 ${ver} 版？`,
+      description: `将从服务器删除「${item.name}」及该版批注，立即释放磁盘空间。后续上传的版本号仍会递增。`,
+      action: '删除版本', destructive: true,
+    })) return
     setDeletingId(item.id)
     setSyncError('')
     try {
@@ -351,22 +358,22 @@ export default function ReviewWorkspace({
       </Dialog.Root>
       {(project || missingProject) && <>
         <label className="review-project-select" title={project?.name}>
-          <select disabled={uploading} aria-label="选择审片项目" value={project?.id || ''} onChange={event => {
+          <Picker disabled={uploading} aria-label="选择审片项目" value={project?.id || ''} onChange={event => {
             setDismissedNotice('')
             setSelection({ projectId: event.target.value })
           }}>
             {!project && <option value="" disabled>选择在用项目…</option>}
             {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select><ChevronDown size={14}/>
+          </Picker><ChevronDown size={14}/>
         </label>
         {project && reviewStages.length > 0 && (
           <label className="review-stage-select" title={stageDisplayLabel(stage)}>
-            <select disabled={uploading} aria-label="选择审片阶段" value={stage?.id || ''} onChange={event => {
+            <Picker disabled={uploading} aria-label="选择审片阶段" value={stage?.id || ''} onChange={event => {
               setDismissedNotice('')
               setSelection({ projectId: project.id, stageId: event.target.value })
             }}>
               {reviewStages.map(item => <option key={item.id} value={item.id}>{stageDisplayLabel(item)}</option>)}
-            </select><ChevronDown size={14}/>
+            </Picker><ChevronDown size={14}/>
           </label>
         )}
       </>}

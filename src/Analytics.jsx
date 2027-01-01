@@ -1,3 +1,5 @@
+import { DateInput } from './components/ui/DateInput.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { pageResult } from './page-data.js'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { usePageState } from './Account.jsx'
@@ -291,9 +293,9 @@ function Trend({ points, metric, change }) {
       </div>
       <div className="analytics-head-actions">
         {hasReleaseMarks && <span className="analytics-release-legend"><i/>发布作品日</span>}
-        <select className="analytics-select" aria-label="趋势指标" value={metric} onChange={event => { setFocused(null); change(event.target.value) }}>
+        <Picker className="analytics-select" aria-label="趋势指标" value={metric} onChange={event => { setFocused(null); change(event.target.value) }}>
           {metrics.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
+        </Picker>
       </div>
     </div>
     <div ref={containerRef} className="analytics-trend-wrap">
@@ -548,10 +550,10 @@ function ImportDrawer({ open, onClose, onImported, localSyncCapable }) {
     <div className="analytics-import-controls">
       <label>
         <span>表格默认平台（表格未含平台信息时使用）</span>
-        <select className="analytics-select" value={defaultPlatform} onChange={e => setDefaultPlatform(e.target.value)} disabled={anyBusy}>
+        <Picker className="analytics-select" value={defaultPlatform} onChange={e => setDefaultPlatform(e.target.value)} disabled={anyBusy}>
           <option value="">自动根据文件名与表头识别</option>
           {platforms.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
+        </Picker>
       </label>
       <label>
         <span>账号名称（选填，区分同平台多账号）</span>
@@ -659,10 +661,10 @@ function WorkAssociation({ item, projects, owners, save, sample }) {
 
   return <div className="studio-association">
     <span>关联项目</span>
-    {projects.length ? <select className="analytics-select" aria-label="作品关联项目" value={owner} disabled={busy} onChange={e => change(e.target.value)}>
+    {projects.length ? <Picker className="analytics-select" aria-label="作品关联项目" value={owner} disabled={busy} onChange={e => change(e.target.value)}>
       <option value="">{owner ? '— 解除项目关联 —' : '选择要关联的项目…'}</option>
       {sortedProjects.map(row => <option key={row.id} value={row.id}>{row.name}{row.month ? ' · ' + row.month : ''}</option>)}
-    </select> : <span className="analytics-muted">工作台暂无项目</span>}
+    </Picker> : <span className="analytics-muted">工作台暂无项目</span>}
     {owner && (
       <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => change('')}>
         解除关联
@@ -887,18 +889,18 @@ function Contents({
               <button type="button" className={viewMode === 'projects' ? 'active' : ''} aria-pressed={viewMode === 'projects'} onClick={() => onViewMode('projects')}><Layers size={13}/>按项目四平台对比</button>
             </div>
           )}
-          <select className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
+          <Picker className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
             <option value="">全部体裁</option>
             <option value="视频">视频</option>
             <option value="图文">图文</option>
-          </select>
+          </Picker>
           {!sample && projects.length > 0 && (
-            <select className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
+            <Picker className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
               <option value="">全部项目归属</option>
               <option value="__linked__">已关联项目的作品</option>
               <option value="__unlinked__">未关联项目的作品</option>
               {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.month ? ' · ' + p.month : ''}</option>)}
-            </select>
+            </Picker>
           )}
           <label className="analytics-content-search">
             <Search size={15}/>
@@ -1521,9 +1523,9 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       </div>
       {period === 'custom' ? (
         <div className="analytics-custom-dates">
-          <input type="date" className="analytics-input" aria-label="起始日期" value={customFrom || range.from} onChange={e => setCustomFrom(e.target.value)}/>
+          <DateInput type="date" className="analytics-input" aria-label="起始日期" value={customFrom || range.from} onChange={e => setCustomFrom(e.target.value)}/>
           <span>至</span>
-          <input type="date" className="analytics-input" aria-label="截止日期" value={customTo || range.to} onChange={e => setCustomTo(e.target.value)}/>
+          <DateInput type="date" className="analytics-input" aria-label="截止日期" value={customTo || range.to} onChange={e => setCustomTo(e.target.value)}/>
         </div>
       ) : (
         <span className="analytics-dates">

@@ -52,7 +52,7 @@ textarea.vf-input,select.vf-input[multiple],select.vf-input[size]:not([size="1"]
   .vf-progress[data-state=indeterminate]>div {animation:vf-indeterminate 1.4s ease-in-out infinite alternate}
 }
 @keyframes vf-indeterminate {to{transform:translateX(185%)}}
-.vf-menu,.vf-tip{z-index:1200;font:var(--vf-body,13.5px)/1.4 var(--vf-font,inherit)}
+.vf-menu,.vf-tip{z-index:calc(var(--z-review-alert,85) - 1);font:var(--vf-body,13.5px)/1.4 var(--vf-font,inherit)}
 .vf-menu{background:var(--popover,var(--background));color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);border-radius:var(--vf-radius-lg,10px);padding:5px;min-width:176px;box-shadow:var(--vf-popover-shadow,0 8px 28px rgb(0 0 0 / 0.14));max-height:var(--radix-dropdown-menu-content-available-height);overflow:auto}
 .vf-menu-item{display:flex;align-items:center;gap:8px;min-height:var(--vf-control-sm,32px);padding:4px 10px;border-radius:var(--vf-radius-sm,6px);cursor:pointer;outline:none;font-size:13px}
 .vf-menu-item svg{width:15px;height:15px;stroke-width:var(--vf-icon-stroke,1.75)}
@@ -64,3 +64,8 @@ textarea.vf-input,select.vf-input[multiple],select.vf-input[size]:not([size="1"]
 .vf-skeleton{display:block;border-radius:5px;background:var(--muted)}
 @media(prefers-reduced-motion:no-preference){.vf-skeleton{animation:vf-fade 1.2s ease-in-out infinite alternate}}
 @keyframes vf-fade{to{opacity:.4}}
+
+@media(max-width:640px), (pointer:coarse) {
+  .vf-close { width:44px; height:44px; top:5px; right:5px; }
+  .vf-menu .vf-menu-item { min-height:44px; }
+}

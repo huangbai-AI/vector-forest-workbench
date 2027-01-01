@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { fileDrop, singleFile } from './FileDrop.jsx'
 import { copyPlainText } from './clipboard.js'
 import { composeDualReferenceDataUrl, flushCoverReports, hasCoverCodex, runCover } from './cover-agent.js'
@@ -202,6 +204,7 @@ function AICoverWorkspace({
   accountId, projectId, projects, project, missingProject, workflow, refreshAuth,
   switchProject, documentCache, onSaveOutput, onCopyDraft, onOpenInLayout, onBridgeStateChange,
 }) {
+  const ask = useConfirm(projectId)
   const projectUrl = coverDocumentUrl(workflow?.steps?.script?.link || project?.link || '')
   const { cover: plan, loading: planLoading, error: planError } = useProjectPlans(project)
   const [shownLink, setDocumentLink] = useState(projectUrl)
@@ -404,7 +407,7 @@ function AICoverWorkspace({
     })
   }, [plan, planLoading, planError, latestWorkflowScript, docUrl, projectUrl, pending, draft.planId, draft.planEdited])
 
-  function useConcept(concept) {
+  async function useConcept(concept) {
     if (draft.planId === plan.id) {
       patchDraft({
         coverTitle: concept.title || draft.coverTitle,
@@ -416,7 +419,11 @@ function AICoverWorkspace({
       })
     } else {
       if ((draft.scriptEdited || draft.coverTitle || draft.creativeIdea || hasCandidates) &&
-        !confirm('将当前编辑区换成本次脚本和推荐方案？已保存到项目的内容会保留。')) return
+        !await ask({
+          title: '替换当前编辑内容？',
+          description: '将换成本次脚本和推荐方案。已保存到项目的内容会保留。',
+          action: '替换内容',
+        })) return
       lastRead.current?.abort()
       setDocumentData(null)
       setDocumentStatus('')
@@ -478,7 +485,11 @@ function AICoverWorkspace({
       return
     }
     if (draft.copyManuallyEdited && (titles.length || copies.length)) {
-      if (!confirm('重新生成会覆盖你刚才手动修改过的标题或文案，确定重新生成吗？')) return
+      if (!await ask({
+        title: '重新生成？',
+        description: '这会覆盖你刚才手动修改过的标题或文案。',
+        action: '重新生成', destructive: true,
+      })) return
     }
     setPackaging(true)
     setPackageError('')
@@ -532,7 +543,7 @@ function AICoverWorkspace({
     } finally {
       setPackaging(false)
     }
-  }, [patchDraft, draft.copyManuallyEdited, titles.length, copies.length, syncProjectCopyDraftIfEligible])
+  }, [ask, patchDraft, draft.copyManuallyEdited, titles.length, copies.length, syncProjectCopyDraftIfEligible])
 
   const autoFillCreative = useCallback(async () => {
     const clean = sourceText.trim().slice(0, sourceLimit)
@@ -605,7 +616,11 @@ function AICoverWorkspace({
       setDocumentError('请填写有效的飞书云文档或知识库文档链接')
       return
     }
-    if (!useCache && draft.scriptEdited && draft.script?.trim() && !confirm('读取飞书脚本会替换当前编辑的正文，继续吗？')) return
+    if (!useCache && draft.scriptEdited && draft.script?.trim() && !await ask({
+      title: '读取飞书脚本？',
+      description: '这会替换当前编辑的正文。',
+      action: '读取并替换',
+    })) return
     lastRead.current?.abort()
     const cacheKey = coverDraftKey(projectId, url, accountId)
     const cachedEntry = useCache ? documentCache.get(cacheKey) : null
@@ -657,7 +672,7 @@ function AICoverWorkspace({
       setDocumentStatus('failed')
       setDocumentError(error.message || '同步失败，请检查飞书文档权限或本机 lark-cli 登录状态')
     }
-  }, [documentCache, projectId, accountId, missingProject, patchDraft, hasCandidates, draft.script, draft.scriptEdited])
+  }, [ask, documentCache, projectId, accountId, missingProject, patchDraft, hasCandidates, draft.script, draft.scriptEdited])
 
   // Do NOT block script sync merely because workflow.plans.brief exists! Only check workflow?.plans?.script.
   useEffect(() => {
@@ -1160,12 +1175,12 @@ function AICoverWorkspace({
     <Card className="panel cover-panel cover-form-card">
       <div className="panel-head cover-settings-head">
         <h2>封面与文案创作</h2>
-        <select className="cover-project" aria-label="关联项目" value={projectId}
+        <Picker className="cover-project" aria-label="关联项目" value={projectId}
           onChange={event => switchProject(event.target.value)} disabled={pending}>
           <option value={generalKey}>不关联项目（个人独立归档）</option>
           {missingProject && <option value={projectId} disabled>（当前项目不存在或已删除）</option>}
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
+        </Picker>
       </div>
 
       <form className="cover-form cover-generation" onSubmit={generate}>
@@ -1452,7 +1467,15 @@ function AICoverWorkspace({
           {unsaved && <div className="plan-actions">
             <a download={'封面-' + unsaved.jobId.slice(0, 8) + (unsaved.image.startsWith('data:image/png') ? '.png' : '.jpg')} href={unsaved.image} onClick={event => downloadCover(event, unsaved.image)}>下载未保存原图</a>
             <Button type="button" size="sm" disabled={pending} onClick={() => runCodexCoverTask({ retry: unsaved })}>只补存这张图</Button>
-            <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={() => { if (confirm('放弃这张未同步的图片？')) { setUnsaved(null); setProblem('') } }}>放弃</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={async () => {
+              if (!await ask({
+                title: '放弃这张图片？',
+                description: '这张图片还没有同步到项目。',
+                action: '放弃图片', destructive: true,
+              })) return
+              setUnsaved(null)
+              setProblem('')
+            }}>放弃</Button>
           </div>}
 
           <div className="cover-submit">
@@ -1506,11 +1529,11 @@ function AICoverWorkspace({
         {historyFailed && <p className="form-error" role="alert">封面历史同步失败，稍后将自动重试。</p>}
         {results.length > 1 && <div className="cover-versions">
           {results.length > 3 ? (
-            <select className="cover-project" aria-label="切换封面版本" value={result.id} disabled={pending} onChange={e => showVersion(e.target.value)}>
+            <Picker className="cover-project" aria-label="切换封面版本" value={result.id} disabled={pending} onChange={e => showVersion(e.target.value)}>
               {results.map((item, index) => <option key={item.id} value={item.id}>
                 第 {results.length - index} 版{item.coverTitle ? `（${item.coverTitle}）` : ''}{item.createdBy?.name ? ` · ${item.createdBy.name}` : ''}{item.isFinal ? ' · 已定稿' : item.expiresAt ? ' · 待清理' : ''}
               </option>)}
-            </select>
+            </Picker>
           ) : results.map((item, index) => <Button key={item.id} size="sm" disabled={pending} aria-pressed={result.id === item.id}
             variant={result.id === item.id ? 'secondary' : 'ghost'} onClick={() => showVersion(item.id)}>
             {item.isFinal && <Check size={12}/>}

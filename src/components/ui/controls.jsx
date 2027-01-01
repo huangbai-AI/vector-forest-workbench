@@ -1,7 +1,9 @@
+import { Picker } from './Picker.jsx'
 import React, { cloneElement, forwardRef, useId, useRef } from 'react'
 import { Checkbox as CheckBox, Switch as Toggle, Tabs as Tab, Progress as Meter, Dialog, DropdownMenu as Menu, Tooltip as Tip } from 'radix-ui'
-import { Check, Minus, ChevronDown, X, CircleCheck, Info, TriangleAlert, CircleAlert } from 'lucide-react'
+import { Check, Minus, X, CircleCheck, Info, TriangleAlert, CircleAlert } from 'lucide-react'
 import { cn } from './utils.js'
+import { DateInput } from './DateInput.jsx'
 import './controls.css'
 
 export function Field({ label, hint, error, children, className, ...props }) {
@@ -18,16 +20,14 @@ export function Field({ label, hint, error, children, className, ...props }) {
 }
 
 export const Input = forwardRef(function Input({ className, ...props }, ref) {
+  if (['date', 'time', 'month'].includes(props.type)) return <DateInput ref={ref} className={className} {...props}/>
   return <input ref={ref} className={cn('vf-input',className)} {...props}/>
 })
 export const Textarea = forwardRef(function Textarea({ className, ...props }, ref) {
   return <textarea ref={ref} rows={3} className={cn('vf-input',className)} {...props}/>
 })
-export const Select = forwardRef(function Select({ className, children, ...props }, ref) {
-  return <span className="vf-select">
-    <select ref={ref} className={cn('vf-input',className)} {...props}>{children}</select>
-    {!props.multiple && !(props.size > 1) && <ChevronDown size={14} aria-hidden="true"/>}
-  </span>
+export const Select = forwardRef(function Select(props, ref) {
+  return <Picker ref={ref} framed {...props}/>
 })
 
 function choice(Root, kind, content) {
