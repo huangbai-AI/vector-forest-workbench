@@ -11,7 +11,7 @@ import { inferTopicPlatform, kvReadRevision, queryTopicsIndex } from './db.mjs'
 import { isTosEnabled, presignDailyCachedThumbUrl } from './volc-tos.mjs'
 import {
   cleanScrapedTitleNoise, computeToggledTopicFavorites, extractVideoShare, hasMeaningfulChineseTitle,
-  isPlaceholderShareTitle, matchesAccount, mergeTopicFavoritePairLists, normalizeTopicMemberName,
+  isPlaceholderShareTitle, isTopicFavorited, matchesAccount, mergeTopicFavoritePairLists, normalizeTopicMemberName,
   normalizeTopicTags, normalizeTopicTypeTag, normalizeTopicTypeTags, resolveDisplayTopicTitle,
   sanitizeTopicWording, shanghaiDate, topicDescriptionIssue, topicReasonIssue, topicWeekEnd, topicWeekStart,
 } from './src/topic-week.js'
@@ -2758,10 +2758,48 @@ export function markTopicPromoted(topicId, projectId, meetingNote = '', actor = 
 }
 
 export function toggleTopicFavorite(input, actor) {
-  const id = cleanText(input?.id, 80)
-  if (!id) fail('缺少选题标识')
   const explicitFavorited = typeof input?.favorited === 'boolean' ? input.favorited : undefined
   const compact = input?.compact === true
+
+  if (Array.isArray(input?.ids)) {
+    const batchIds = [...new Set(input.ids.map(v => cleanText(v, 80)).filter(Boolean))]
+    if (!batchIds.length) fail('缺少选题标识')
+    if (batchIds.length > 500) fail('单次批量操作最多 500 条')
+    const idSet = new Set(batchIds)
+
+    return runWrite(async () => {
+      const { data, etag } = await readJson(path, empty, true)
+      const matched = data.items.filter(row => row && !row.deletedAt && idSet.has(row.id))
+      if (!matched.length) fail('找不到选中的记录', 404)
+
+      const targetFavorited = explicitFavorited !== undefined
+        ? explicitFavorited
+        : !matched.every(row => isTopicFavorited(row, actor))
+
+      for (const item of matched) {
+        const next = computeToggledTopicFavorites(item, actor, targetFavorited)
+        item.favorites = next.favorites
+        if (next.favoriteIds !== undefined) {
+          item.favoriteIds = next.favoriteIds
+        } else {
+          delete item.favoriteIds
+        }
+        item.itemRevision = (item.itemRevision || 1) + 1
+      }
+      data.revision++
+      await writeJson(path, data, etag)
+
+      return {
+        ...libraryView(data),
+        favorited: targetFavorited,
+        updatedCount: matched.length,
+        ids: matched.map(row => row.id),
+      }
+    })
+  }
+
+  const id = cleanText(input?.id, 80)
+  if (!id) fail('缺少选题标识')
 
   return runWrite(async () => {
     const { data, etag } = await readJson(path, empty, true)
@@ -2823,88 +2861,164 @@ export function addTopicComment(input, actor) {
   })
 }
 
-// 团队平级共享（G1）：任何登录成员均可删除或从回收站恢复选题；恢复时自动与同源有效卡合并防重。
+async function applyTopicDeleteState(data, id, { restore, purge, actor, linked, toProtect, mediaToCleanList }) {
+  const item = data.items.find(row => row.id === id)
+  if (!item) return false
+  const linkedRefs = collectLinkedReferenceTopicIds(data.items)
+  const projectLinked = isTopicProjectProtected(item) || linked.has(id)
+  const protectedTopic = isCardProtectedOrEdited(item, linked, linkedRefs)
+
+  if (restore) {
+    if (!item.deletedAt) return false
+    delete item.deletedAt
+    delete item.deletedBy
+    item.itemRevision = (item.itemRevision || 1) + 1
+    const key = item.url ? canonicalPostKey(item) : ''
+    const duplicateActive = data.items.find(other =>
+      other.id !== id && !other.deletedAt && (
+        (!item.url && !other.url && item.title && other.title === item.title) ||
+        (item.url && (
+          other.url === item.url ||
+          (Array.isArray(other.aliasUrls) && other.aliasUrls.includes(item.url)) ||
+          (Array.isArray(item.aliasUrls) && item.aliasUrls.includes(other.url)) ||
+          (key && canonicalPostKey(other) === key)
+        ))
+      )
+    )
+    if (duplicateActive) {
+      const dupProtected = isCardProtectedOrEdited(duplicateActive, linked, linkedRefs)
+      // 两卡均受立项/人工编辑/选题反向引用保护时，完整保留两卡；仅单卡受保护时保留受保护卡并迁移引用
+      if (!(protectedTopic && dupProtected)) {
+        const winner = protectedTopic && !dupProtected ? item : duplicateActive
+        const donor = winner === item ? duplicateActive : item
+        const adoptedMedia = !winner.mediaKey && Boolean(donor.mediaKey)
+        const needCopyThumb = !cloud && (!winner.hasThumb || !(await hasPersistedTopicThumb(winner.id))) && Boolean(donor.hasThumb || donor.fallbackThumbOwnerId)
+        let keepDonorThumbOnFail = false
+        mergeDuplicateItems(winner, donor)
+        if (needCopyThumb) {
+          const srcThumbId = donor.fallbackThumbOwnerId || donor.id
+          if (await copyPersistedTopicThumb(srcThumbId, winner.id)) {
+            winner.hasThumb = true
+            delete winner.fallbackThumbOwnerId
+            if (isTosEnabled()) winner.thumbKey = topicThumbObjectKey(winner.id)
+          } else {
+            winner.hasThumb = false
+            winner.fallbackThumbOwnerId = srcThumbId
+            keepDonorThumbOnFail = true
+          }
+        }
+        remapTopicReferences(data.items, donor.id, winner.id)
+        const unresolvedRefsRemain = collectLinkedReferenceTopicIds(data.items, donor.id).has(donor.id)
+        if (!unresolvedRefsRemain) {
+          if (isTopicProjectProtected(winner) || linked.has(winner.id)) toProtect.push(winner)
+          if (!adoptedMedia) mediaToCleanList.push({ id: donor.id, keepThumb: keepDonorThumbOnFail, mediaKey: donor.mediaKey || '' })
+          data.items = data.items.filter(other => other.id !== donor.id)
+        }
+      }
+    }
+    return true
+  }
+
+  if (purge) {
+    if (projectLinked) fail('该记录仍关联项目，请先解除关联再彻底删除', 409)
+    if (!item.deletedAt) fail('请先将记录移入回收站', 409)
+    mediaToCleanList.push({ id, keepThumb: false, mediaKey: item.mediaKey || '' })
+    data.items = data.items.filter(other => other.id !== id)
+    return true
+  }
+
+  item.deletedAt = new Date().toISOString()
+  if (actor) item.deletedBy = { id: actor.id, name: actor.name }
+  item.itemRevision = (item.itemRevision || 1) + 1
+  if (!projectLinked && item.mediaKey) {
+    mediaToCleanList.push({ id, keepThumb: true, mediaKey: item.mediaKey })
+    delete item.mediaKey
+    delete item.mediaSize
+    delete item.mediaCachedAt
+    item.mediaStatus = item.url && !isNonVideoTopicItem(item) ? 'link_only' : 'none'
+  }
+  return true
+}
+
+// 团队平级共享（G1）：任何登录成员均可删除或从回收站恢复选题；恢复时自动与同源有效卡合并防重。支持单条 id 与批量 ids 原子写入。
 export function setTopicDeleted(input, actor) {
-  const id = cleanText(input.id, 80)
+  const restore = Boolean(input?.restore)
+  const purge = Boolean(input?.purge)
+
+  if (Array.isArray(input?.ids)) {
+    const batchIds = [...new Set(input.ids.map(v => cleanText(v, 80)).filter(Boolean))]
+    if (!batchIds.length) fail('缺少选题标识')
+    if (batchIds.length > 500) fail('单次批量操作最多 500 条')
+
+    return runWrite(async () => {
+      const { data, etag } = await readJson(path, empty, true)
+      const linked = await projectSourceIds()
+      const toProtect = []
+      const mediaToCleanList = []
+      const affectedIds = []
+
+      if (purge) {
+        for (const targetId of batchIds) {
+          const item = data.items.find(row => row.id === targetId)
+          if (!item) continue
+          if (isTopicProjectProtected(item) || linked.has(targetId)) {
+            fail('所选记录中含有关联项目条目，请先解除关联再彻底删除', 409)
+          }
+          if (!item.deletedAt) fail('请先将记录移入回收站', 409)
+        }
+      }
+
+      for (const targetId of batchIds) {
+        const changed = await applyTopicDeleteState(data, targetId, {
+          restore,
+          purge,
+          actor,
+          linked,
+          toProtect,
+          mediaToCleanList,
+        })
+        if (changed) affectedIds.push(targetId)
+      }
+
+      if (!affectedIds.length) fail('找不到选中的记录', 404)
+      data.revision++
+      await saveWithProtection(data, etag, toProtect)
+      for (const mediaToClean of mediaToCleanList) {
+        await removeTopicMediaArtifacts(mediaToClean.id, {
+          keepThumb: mediaToClean.keepThumb,
+          mediaKey: mediaToClean.mediaKey,
+          retainedKeys: retainedMediaKeys(data),
+        }).catch(() => {})
+      }
+      return {
+        ...libraryView(data),
+        updatedCount: affectedIds.length,
+        ids: affectedIds,
+      }
+    })
+  }
+
+  const id = cleanText(input?.id, 80)
   if (!id) fail('缺少选题标识')
-  const restore = Boolean(input.restore)
-  const purge = Boolean(input.purge)
 
   return runWrite(async () => {
     const { data, etag } = await readJson(path, empty, true)
     const item = data.items.find(row => row.id === id)
     if (!item) fail('找不到这条记录', 404)
     const linked = await projectSourceIds()
-    const linkedRefs = collectLinkedReferenceTopicIds(data.items)
-    const projectLinked = isTopicProjectProtected(item) || linked.has(id)
-    const protectedTopic = isCardProtectedOrEdited(item, linked, linkedRefs)
-    let mediaToClean = null
     const toProtect = []
-    if (restore) {
-      delete item.deletedAt
-      delete item.deletedBy
-      const key = item.url ? canonicalPostKey(item) : ''
-      const duplicateActive = data.items.find(other =>
-        other.id !== id && !other.deletedAt && (
-          (!item.url && !other.url && item.title && other.title === item.title) ||
-          (item.url && (
-            other.url === item.url ||
-            (Array.isArray(other.aliasUrls) && other.aliasUrls.includes(item.url)) ||
-            (Array.isArray(item.aliasUrls) && item.aliasUrls.includes(other.url)) ||
-            (key && canonicalPostKey(other) === key)
-          ))
-        )
-      )
-      if (duplicateActive) {
-        const dupProtected = isCardProtectedOrEdited(duplicateActive, linked, linkedRefs)
-        // 两卡均受立项/人工编辑/选题反向引用保护时，完整保留两卡；仅单卡受保护时保留受保护卡并迁移引用
-        if (!(protectedTopic && dupProtected)) {
-          const winner = protectedTopic && !dupProtected ? item : duplicateActive
-          const donor = winner === item ? duplicateActive : item
-          const adoptedMedia = !winner.mediaKey && Boolean(donor.mediaKey)
-          const needCopyThumb = !cloud && (!winner.hasThumb || !(await hasPersistedTopicThumb(winner.id))) && Boolean(donor.hasThumb || donor.fallbackThumbOwnerId)
-          let keepDonorThumbOnFail = false
-          mergeDuplicateItems(winner, donor)
-          if (needCopyThumb) {
-            const srcThumbId = donor.fallbackThumbOwnerId || donor.id
-            if (await copyPersistedTopicThumb(srcThumbId, winner.id)) {
-              winner.hasThumb = true
-              delete winner.fallbackThumbOwnerId
-              if (isTosEnabled()) winner.thumbKey = topicThumbObjectKey(winner.id)
-            } else {
-              winner.hasThumb = false
-              winner.fallbackThumbOwnerId = srcThumbId
-              keepDonorThumbOnFail = true
-            }
-          }
-          remapTopicReferences(data.items, donor.id, winner.id)
-          const unresolvedRefsRemain = collectLinkedReferenceTopicIds(data.items, donor.id).has(donor.id)
-          if (!unresolvedRefsRemain) {
-            if (isTopicProjectProtected(winner) || linked.has(winner.id)) toProtect.push(winner)
-            if (!adoptedMedia) mediaToClean = { id: donor.id, keepThumb: keepDonorThumbOnFail, mediaKey: donor.mediaKey || '' }
-            data.items = data.items.filter(other => other.id !== donor.id)
-          }
-        }
-      }
-    } else if (purge) {
-      if (projectLinked) fail('该记录仍关联项目，请先解除关联再彻底删除', 409)
-      if (!item.deletedAt) fail('请先将记录移入回收站', 409)
-      mediaToClean = { id, keepThumb: false, mediaKey: item.mediaKey || '' }
-      data.items = data.items.filter(other => other.id !== id)
-    } else {
-      item.deletedAt = new Date().toISOString()
-      if (actor) item.deletedBy = { id: actor.id, name: actor.name }
-      if (!projectLinked && item.mediaKey) {
-        mediaToClean = { id, keepThumb: true, mediaKey: item.mediaKey }
-        delete item.mediaKey
-        delete item.mediaSize
-        delete item.mediaCachedAt
-        item.mediaStatus = item.url && !isNonVideoTopicItem(item) ? 'link_only' : 'none'
-      }
-    }
+    const mediaToCleanList = []
+    await applyTopicDeleteState(data, id, {
+      restore,
+      purge,
+      actor,
+      linked,
+      toProtect,
+      mediaToCleanList,
+    })
     data.revision++
     await saveWithProtection(data, etag, toProtect)
-    if (mediaToClean) {
+    for (const mediaToClean of mediaToCleanList) {
       await removeTopicMediaArtifacts(mediaToClean.id, {
         keepThumb: mediaToClean.keepThumb,
         mediaKey: mediaToClean.mediaKey,

@@ -399,9 +399,21 @@ export function itemActiveMonths(item) {
 }
 
 export function isAutoSyncedTopic(item) {
-  if (!item?.favoriteTheme) return false
-  if (item.category === '选题') return false
+  if (!item || item.category === '选题') return false
+  if (!isFavoriteSyncTopic(item) && item.sourceChannel !== 'youtube_favorites' && item.sourceChannel !== 'favorite_sync') {
+    return false
+  }
   return !(item.recommendations || []).some(rec => rec && !isSystemTopicSourceType(rec.sourceType))
+}
+
+export function isOldAutoSyncedTopic(item, referenceWeekStart = '') {
+  if (!isAutoSyncedTopic(item)) return false
+  const pub = typeof item?.publishedAt === 'string' ? item.publishedAt.trim() : ''
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(pub)) return true
+  const cutoffWeek = /^\d{4}-\d{2}-\d{2}$/.test(referenceWeekStart)
+    ? referenceWeekStart
+    : itemWeekStart(item)
+  return pub < cutoffWeek
 }
 
 const playableHostPattern = /(?:^|\.)(xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|bilibili\.com|b23\.tv|youtube\.com|youtu\.be|instagram\.com|tiktok\.com|x\.com|twitter\.com)$/i
