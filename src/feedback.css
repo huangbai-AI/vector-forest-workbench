@@ -458,12 +458,6 @@
   justify-content: center;
 }
 
-.feedback-confirm-del {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .feedback-item-title {
   margin: 0;
   font-size: 14.5px;

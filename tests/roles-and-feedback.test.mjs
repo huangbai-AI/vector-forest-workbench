@@ -732,6 +732,17 @@ await (async () => {
   states[0].click();
   await until(() => document.querySelector('.feedback-item-body'), 'restore all issues');
 
+  // 误触删除时默认聚焦取消，取消不改动反馈，并把焦点还给原按钮。
+  const deleteFeedbackButton = document.querySelector('.feedback-del-btn');
+  deleteFeedbackButton.focus();
+  deleteFeedbackButton.click();
+  const warning = await until(() => document.querySelector('.vf-confirm[role="alertdialog"]'), 'feedback delete confirmation');
+  if (!warning.textContent.includes('审片快捷键') || !warning.textContent.includes('无法恢复')) throw new Error('missing feedback deletion details');
+  const cancelDelete = await until(() => [...warning.querySelectorAll('button')].find(b => b.textContent === '取消' && b === document.activeElement), 'default to cancel');
+  cancelDelete.click();
+  await until(() => !warning.isConnected && document.activeElement === deleteFeedbackButton, 'return focus on cancel');
+  if (!document.querySelector('.feedback-item-body')) throw new Error('feedback lost after cancelling deletion');
+
   // 修改结束时间不能覆盖已手填的实际工时。
   document.querySelector('.sidebar a[href="#attendance"]').click();
   const actual = await until(() => document.querySelector('#actual-hours'), 'actual hours');
