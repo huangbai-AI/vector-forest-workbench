@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
-import { Input, Select, Textarea, Tooltip } from './components/ui/controls.jsx'
+import { Checkbox, Input, Modal, Select, Switch, Textarea, Tooltip } from './components/ui/controls.jsx'
 import { MemberAvatar, MemberAvatarGroup } from './components/MemberAvatar.jsx'
 import {
   COVER_RETRY_DELAYS_MS,
@@ -32,7 +32,7 @@ import { CategoryChecks, OwnerChecks, OwnerOptions, options } from './editors.js
 import {
   TOPIC_SOURCE_FILTER_OPTIONS, TOPIC_TYPE_TAGS, classifyTopicSourceMethod, cleanScrapedTitleNoise,
   computeToggledTopicFavorites, displayCardTypeTags, extractVideoShare, formatLikes,
-  isAiProposedTopic, isAutoSyncedTopic, isFavoriteSyncTopic, isGenericSystemRecommendationText, isOpenSourceTopic,
+  isAiProposedTopic, isAutoSyncedTopic, isFavoriteSyncTopic, isGenericSystemRecommendationText, isOldAutoSyncedTopic, isOpenSourceTopic,
   isOverseasFeedTopic, isOverseasTopic, isPlayableTopicMedia, isSystemTopicSourceType, isTopicFavorited,
   isWeeklyHotTopic, isYoutubeFavoritesTopic, isYoutubeFeedTopic, isYoutubeSearchOrTargetTopic,
   itemActiveMonths, itemActiveWeeks, itemCollectedDate, itemMonth, itemWeekStart,
@@ -589,8 +589,14 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const [typeTagFilter, setTypeTagFilter] = usePageState('topics.typeTag', '')
   const [sourceChannel, setSourceChannel] = usePageState('topics.sourceChannel', '')
   const [decisionFilter, setDecisionFilter] = usePageState('topics.decision', '')
+  const [hideOldSynced, setHideOldSynced] = usePageState('topics.hideOldSynced', false)
   const [sortBy, setSortBy] = usePageState('topics.sort', 'recent')
   const [query, setQuery] = usePageState('topics.query', '')
+
+  const [selectedIds, setSelectedIds] = useState([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchNotice, setBatchNotice] = useState('')
+  const [batchDeleteConfirmIds, setBatchDeleteConfirmIds] = useState(null)
 
   const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH_SIZE)
   const [expandedSummaryIds, setExpandedSummaryIds] = useState(() => new Set())
@@ -945,16 +951,23 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }, [sourceChannel, normalizedSourceChannel, platformFilter])
 
   const activeSourceChannel = activePartition === '选题' ? '' : normalizedSourceChannel
+  const activeHideOldSynced = activePartition === '参考' && periodMode !== 'deleted' && Boolean(hideOldSynced)
+  const oldSyncCutoffDate = useMemo(() => {
+    if (periodMode === 'week') return selectedWeek === 'all' ? currentWeek : selectedWeek
+    if (periodMode === 'month' && selectedMonth !== 'all') return `${selectedMonth}-01`
+    return currentWeek
+  }, [periodMode, selectedWeek, selectedMonth, currentWeek])
 
   const sourceMethodCounts = useMemo(() => {
     const counts = new Map(TOPIC_SOURCE_FILTER_OPTIONS.map(opt => [opt.value, 0]))
     for (const item of partitionScoped) {
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) continue
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) continue
       const method = classifyTopicSourceMethod(item)
       counts.set(method, (counts.get(method) || 0) + 1)
     }
     return counts
-  }, [partitionScoped, effectivePlatformFilter])
+  }, [partitionScoped, effectivePlatformFilter, activeHideOldSynced, oldSyncCutoffDate])
 
   // 预聚合各周与各月条数，避免左侧栏每个周按钮重复遍历全库
   const { weeksList, weekCounts } = useMemo(() => {
@@ -967,6 +980,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     )
     for (const item of pool) {
       for (const wk of itemActiveWeeks(item)) {
+        if (activeHideOldSynced && isOldAutoSyncedTopic(item, wk)) continue
         counts.set(wk, (counts.get(wk) || 0) + 1)
       }
     }
@@ -974,7 +988,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       weeksList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       weekCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, currentWeek])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, currentWeek])
 
   const { monthsList, monthCounts } = useMemo(() => {
     const counts = new Map()
@@ -986,6 +1000,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     )
     for (const item of pool) {
       for (const m of itemActiveMonths(item)) {
+        if (activeHideOldSynced && isOldAutoSyncedTopic(item, `${m}-01`)) continue
         counts.set(m, (counts.get(m) || 0) + 1)
       }
     }
@@ -993,16 +1008,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       monthsList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       monthCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced])
 
   const sidebarTotalActiveCount = useMemo(() =>
     activeItems.filter(item =>
       (!activePartition || item.category === activePartition) &&
       matchesTopicMember(item, selectedMember, members) &&
       matchesTopicSourceChannel(item, activeSourceChannel) &&
-      (!effectivePlatformFilter || topicPlatformFilterLabel(item) === effectivePlatformFilter)
+      (!effectivePlatformFilter || topicPlatformFilterLabel(item) === effectivePlatformFilter) &&
+      (!activeHideOldSynced || !isOldAutoSyncedTopic(item, currentWeek))
     ).length,
-  [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter])
+  [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, currentWeek])
 
   const platformsList = useMemo(
     () => sortPlatformFilterOptions(partitionScoped.map(item => topicPlatformFilterLabel(item)).filter(Boolean)),
@@ -1022,12 +1038,28 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     for (const item of partitionScoped) {
       if (!matchesTopicSourceChannel(item, activeSourceChannel)) continue
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) continue
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) continue
       for (const tag of normalizeTopicTypeTags(item.typeTags)) {
         if (counts.has(tag)) counts.set(tag, (counts.get(tag) || 0) + 1)
       }
     }
     return counts
-  }, [partitionScoped, activeSourceChannel, effectivePlatformFilter])
+  }, [partitionScoped, activeSourceChannel, effectivePlatformFilter, activeHideOldSynced, oldSyncCutoffDate])
+
+  const oldAutoSyncedInScopeCount = useMemo(() => {
+    if (activePartition !== '参考' || periodMode === 'deleted') return 0
+    const q = query.trim().toLowerCase()
+    const qTokens = q ? q.split(/\s+/).filter(Boolean) : []
+    return partitionScoped.filter(item => {
+      if (!isOldAutoSyncedTopic(item, oldSyncCutoffDate)) return false
+      if (!matchesTopicSourceChannel(item, activeSourceChannel)) return false
+      if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) return false
+      if (effectiveTypeTagFilter && !normalizeTopicTypeTags(item.typeTags).includes(effectiveTypeTagFilter)) return false
+      if (!qTokens.length) return true
+      const hay = getTopicSearchHaystack(item)
+      return qTokens.every(tok => hay.includes(tok))
+    }).length
+  }, [activePartition, periodMode, partitionScoped, oldSyncCutoffDate, activeSourceChannel, effectivePlatformFilter, effectiveTypeTagFilter, query])
 
   const hasAnyTypeTags = useMemo(
     () => [...typeTagCounts.values()].some(v => v > 0),
@@ -1062,6 +1094,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     const qTokens = q ? q.split(/\s+/).filter(Boolean) : []
     const filtered = partitionScoped.filter(item => {
       if (!matchesTopicSourceChannel(item, activeSourceChannel)) return false
+      if (activeHideOldSynced && isOldAutoSyncedTopic(item, oldSyncCutoffDate)) return false
       if (effectivePlatformFilter && topicPlatformFilterLabel(item) !== effectivePlatformFilter) return false
       if (effectiveTypeTagFilter && !normalizeTopicTypeTags(item.typeTags).includes(effectiveTypeTagFilter)) return false
       if (decisionFilter && activePartition !== '参考') {
@@ -1096,11 +1129,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       })
     }
     return filtered
-  }, [agentResult, partitionActiveItems, partitionScoped, activeSourceChannel, effectivePlatformFilter, effectiveTypeTagFilter, decisionFilter, activePartition, query, sortBy])
+  }, [agentResult, partitionActiveItems, partitionScoped, activeSourceChannel, activeHideOldSynced, oldSyncCutoffDate, effectivePlatformFilter, effectiveTypeTagFilter, decisionFilter, activePartition, query, sortBy])
 
   useEffect(() => {
     setVisibleLimit(PAGE_BATCH_SIZE)
-  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, sortBy, query, agentResult])
+  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, activeHideOldSynced, sortBy, query, agentResult])
+
+  useEffect(() => {
+    setSelectedIds([])
+    setBatchDeleteConfirmIds(null)
+    setBatchNotice('')
+  }, [activePartition, periodMode, selectedWeek, selectedMonth, selectedMember, effectivePlatformFilter, effectiveTypeTagFilter, activeSourceChannel, decisionFilter, activeHideOldSynced, query, agentResult])
 
   useEffect(() => {
     if (shown.length > 0) {
@@ -1113,6 +1152,209 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }, [shown])
 
   const visibleItems = shown.slice(0, visibleLimit)
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const effectiveSelectedItems = useMemo(
+    () => shown.filter(item => selectedIdSet.has(item.id)),
+    [shown, selectedIdSet],
+  )
+  const effectiveSelectedIds = useMemo(
+    () => effectiveSelectedItems.map(item => item.id),
+    [effectiveSelectedItems],
+  )
+  const selectedCount = effectiveSelectedIds.length
+  const allShownSelected = shown.length > 0 && selectedCount === shown.length
+  const allSelectedFavorited = useMemo(
+    () => selectedCount > 0 && effectiveSelectedItems.every(it => isTopicFavorited(it, user)),
+    [selectedCount, effectiveSelectedItems, user],
+  )
+
+  const appliedFilterChips = useMemo(() => {
+    const chips = []
+    const qTrim = query.trim()
+    if (qTrim) {
+      chips.push({
+        key: 'query',
+        prefix: '关键词 · ',
+        value: qTrim,
+        onRemove: () => setQuery(''),
+      })
+    }
+    if (selectedMember !== 'all') {
+      chips.push({
+        key: 'member',
+        prefix: periodMode === 'favorites' ? '收藏范围 · ' : '成员 · ',
+        value: currentMember?.label || selectedMember,
+        onRemove: () => setSelectedMember('all'),
+      })
+    }
+    if (activePartition !== '参考' && decisionFilter) {
+      chips.push({
+        key: 'decision',
+        prefix: '会议结论 · ',
+        value: decisionFilter === 'pending' ? '待上会' : decisionFilter,
+        onRemove: () => setDecisionFilter(''),
+      })
+    }
+    if (effectivePlatformFilter) {
+      chips.push({
+        key: 'platform',
+        prefix: '平台 · ',
+        value: effectivePlatformFilter,
+        onRemove: () => setPlatformFilter(''),
+      })
+    }
+    if (activePartition !== '选题' && activeSourceChannel) {
+      const srcLabel = TOPIC_SOURCE_FILTER_OPTIONS.find(o => o.value === activeSourceChannel)?.label || activeSourceChannel
+      chips.push({
+        key: 'source',
+        prefix: '入库来源 · ',
+        value: srcLabel,
+        onRemove: () => setSourceChannel(''),
+      })
+    }
+    if (effectiveTypeTagFilter) {
+      chips.push({
+        key: 'typeTag',
+        prefix: '内容方向 · ',
+        value: effectiveTypeTagFilter,
+        onRemove: () => setTypeTagFilter(''),
+      })
+    }
+    if (activeHideOldSynced) {
+      chips.push({
+        key: 'hideOldSynced',
+        prefix: '',
+        value: '已隐藏收藏夹老视频',
+        onRemove: () => setHideOldSynced(false),
+      })
+    }
+    return chips
+  }, [
+    query,
+    selectedMember,
+    periodMode,
+    currentMember,
+    activePartition,
+    decisionFilter,
+    effectivePlatformFilter,
+    activeSourceChannel,
+    effectiveTypeTagFilter,
+    activeHideOldSynced,
+  ])
+
+  function clearAllFilters() {
+    setQuery('')
+    setSelectedMember('all')
+    setDecisionFilter('')
+    setPlatformFilter('')
+    setSourceChannel('')
+    setTypeTagFilter('')
+    setHideOldSynced(false)
+    setSelectedIds([])
+    setBatchNotice('')
+  }
+
+  function toggleCardSelected(id, checked) {
+    setBatchNotice('')
+    setSelectedIds(cur => {
+      if (checked) return cur.includes(id) ? cur : [...cur, id]
+      return cur.filter(x => x !== id)
+    })
+  }
+
+  async function handleBatchFavorite() {
+    if (!user || batchBusy || !effectiveSelectedIds.length) return
+    const targetIds = [...effectiveSelectedIds]
+    const targetIdSet = new Set(targetIds)
+    const targetFavorited = !allSelectedFavorited
+    const prevSnapshots = new Map()
+    for (const row of allItems) {
+      if (row && targetIdSet.has(row.id)) {
+        prevSnapshots.set(row.id, {
+          favorites: Array.isArray(row.favorites) ? [...row.favorites] : [],
+          hadFavoriteIds: Array.isArray(row.favoriteIds),
+          favoriteIds: Array.isArray(row.favoriteIds) ? [...row.favoriteIds] : undefined,
+        })
+      }
+    }
+
+    setBatchBusy(true)
+    setLoadProblem('')
+    setLibrary(current => {
+      if (!current || !Array.isArray(current.items)) return current
+      return {
+        ...current,
+        items: current.items.map(row => {
+          if (!row || !targetIdSet.has(row.id)) return row
+          const next = computeToggledTopicFavorites(row, user, targetFavorited)
+          const updated = { ...row, favorites: next.favorites }
+          if (next.favoriteIds !== undefined) updated.favoriteIds = next.favoriteIds
+          else delete updated.favoriteIds
+          return updated
+        }),
+      }
+    })
+
+    try {
+      await postAction('topics.favorite', { ids: targetIds, favorited: targetFavorited })
+      setSelectedIds([])
+      setBatchNotice(targetFavorited ? `已批量标星收藏 ${targetIds.length} 条` : `已批量取消收藏 ${targetIds.length} 条`)
+    } catch (error) {
+      setLibrary(current => {
+        if (!current || !Array.isArray(current.items)) return current
+        return {
+          ...current,
+          items: current.items.map(row => {
+            if (!row || !prevSnapshots.has(row.id)) return row
+            const snap = prevSnapshots.get(row.id)
+            const reverted = { ...row, favorites: snap.favorites }
+            if (snap.hadFavoriteIds) reverted.favoriteIds = snap.favoriteIds
+            else delete reverted.favoriteIds
+            return reverted
+          }),
+        }
+      })
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleConfirmBatchDelete() {
+    const targetIds = Array.isArray(batchDeleteConfirmIds) ? batchDeleteConfirmIds.filter(Boolean) : []
+    if (batchBusy || !targetIds.length) return
+    setBatchBusy(true)
+    setLoadProblem('')
+    try {
+      await postAction('topics.delete', { ids: targetIds, restore: false })
+      if (selectedId && targetIds.includes(selectedId)) closeDetailModal()
+      if (playingId && targetIds.includes(playingId)) setPlayingId(null)
+      setBatchDeleteConfirmIds(null)
+      setSelectedIds([])
+      setBatchNotice(`已将 ${targetIds.length} 条记录移入「已删除」回收站`)
+    } catch (error) {
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function handleBatchRestore() {
+    if (batchBusy || !effectiveSelectedIds.length) return
+    const targetIds = [...effectiveSelectedIds]
+    setBatchBusy(true)
+    setLoadProblem('')
+    try {
+      await postAction('topics.delete', { ids: targetIds, restore: true })
+      setSelectedIds([])
+      setBatchNotice(`已从回收站恢复 ${targetIds.length} 条记录`)
+    } catch (error) {
+      setLoadProblem(error.message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
   const playingItem = allItems.find(item => item.id === playingId) || null
   const selected = allItems.find(item => item.id === selectedId) || null
   const activeItemById = useMemo(() => {
@@ -1679,6 +1921,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
             setAgentResult(null)
             setPartitionPref('参考')
             setSourceChannel('')
+            setHideOldSynced(false)
             setPeriodMode('week')
             setSelectedWeek(currentWeek)
             setSelectedMember('all')
@@ -2141,22 +2384,146 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           </div>
         </div>}
 
-        {!agentResult && (hasAnyTypeTags || Boolean(effectiveTypeTagFilter)) && (
+        {!agentResult && (hasAnyTypeTags || Boolean(effectiveTypeTagFilter) || partitionActiveItems.length > 0 || activePartition === '参考') && (
           <div className="topic-type-filter-bar" role="group" aria-label="按内容类型标签筛选">
-            <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
-              onClick={() => setTypeTagFilter('')}>
-              全部类型
-            </button>
-            {TOPIC_TYPE_TAGS.map(tag => {
-              const cnt = typeTagCounts.get(tag) || 0
-              const active = effectiveTypeTagFilter === tag
-              return <button key={tag} type="button"
-                className={'topic-type-pill' + (active ? ' is-active' : '')}
-                onClick={() => setTypeTagFilter(active ? '' : tag)}>
-                <span>{tag}</span>
-                {cnt > 0 && <small>{cnt}</small>}
+            <div className="topic-type-pills-group">
+              <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
+                onClick={() => setTypeTagFilter('')}>
+                全部类型
               </button>
-            })}
+              {TOPIC_TYPE_TAGS.map(tag => {
+                const cnt = typeTagCounts.get(tag) || 0
+                const active = effectiveTypeTagFilter === tag
+                return <button key={tag} type="button"
+                  className={'topic-type-pill' + (active ? ' is-active' : '')}
+                  onClick={() => setTypeTagFilter(active ? '' : tag)}>
+                  <span>{tag}</span>
+                  {cnt > 0 && <small>{cnt}</small>}
+                </button>
+              })}
+            </div>
+
+            {activePartition === '参考' && periodMode !== 'deleted' && (
+              <div
+                className="topic-hide-old-sync"
+                data-active={activeHideOldSynced || undefined}
+                title="一键隐藏收藏夹同步进来的非当周发布老视频（已有成员手写推荐理由的仍保留），方便周四开会防刷屏"
+              >
+                <Switch
+                  id="topic-hide-old-sync-switch"
+                  checked={activeHideOldSynced}
+                  onCheckedChange={checked => setHideOldSynced(Boolean(checked))}
+                  label={`隐藏收藏夹老视频${oldAutoSyncedInScopeCount > 0 ? `（${oldAutoSyncedInScopeCount}）` : ''}`}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {!agentResult && appliedFilterChips.length > 0 && (
+          <div className="topic-applied-filters" role="region" aria-label="已选筛选条件">
+            <div className="topic-applied-chips">
+              {appliedFilterChips.map(chip => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  className="topic-applied-chip"
+                  aria-label={`移除${chip.prefix}${chip.value}`}
+                  onClick={chip.onRemove}
+                >
+                  <span>
+                    {chip.prefix && <span className="topic-applied-prefix">{chip.prefix}</span>}
+                    {chip.value}
+                  </span>
+                  <X size={13} aria-hidden="true"/>
+                </button>
+              ))}
+              <button type="button" className="topic-applied-clear" onClick={clearAllFilters}>
+                清空全部
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(shown.length > 0 || Boolean(batchNotice)) && (
+          <div className="topic-batch-bar" data-has-selection={selectedCount > 0 || undefined}>
+            <div className="topic-batch-left">
+              {shown.length > 0 && (
+                <>
+                  <Checkbox
+                    id="topic-select-all"
+                    aria-label="全选当前列表"
+                    disabled={batchBusy}
+                    checked={allShownSelected ? true : (selectedCount > 0 ? 'indeterminate' : false)}
+                    onCheckedChange={yes => {
+                      setBatchNotice('')
+                      setSelectedIds(yes ? shown.map(row => row.id) : [])
+                    }}
+                  />
+                  <label htmlFor="topic-select-all" className="topic-select-all-label">全选当前列表</label>
+                </>
+              )}
+              <span className="topic-batch-count" aria-live="polite">
+                {selectedCount > 0
+                  ? `已选 ${selectedCount} 条`
+                  : shown.length > 0
+                    ? (appliedFilterChips.length > 0 && shown.length !== partitionScoped.length
+                      ? `筛选命中 ${shown.length} / 共 ${partitionScoped.length} 条`
+                      : `共 ${shown.length} 条`)
+                    : ''}
+              </span>
+              {selectedCount === 0 && batchNotice && (
+                <small className="topic-batch-status" role="status"><Check size={12}/>{batchNotice}</small>
+              )}
+            </div>
+
+            {selectedCount > 0 && (
+              <div className="topic-batch-actions">
+                {periodMode !== 'deleted' ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={batchBusy}
+                      onClick={() => void handleBatchFavorite()}
+                    >
+                      <Star size={13} fill={allSelectedFavorited ? 'currentColor' : 'none'}/>
+                      {allSelectedFavorited ? '批量取消收藏' : '批量标星收藏'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="topic-batch-danger-btn"
+                      disabled={batchBusy}
+                      onClick={() => setBatchDeleteConfirmIds(effectiveSelectedIds)}
+                    >
+                      <Trash2 size={13}/>批量删除归档
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={batchBusy}
+                    onClick={() => void handleBatchRestore()}
+                  >
+                    <RotateCcw size={13}/>批量恢复
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={batchBusy}
+                  onClick={() => setSelectedIds([])}
+                >
+                  取消选择
+                </Button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2201,11 +2568,22 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 ''
               )
 
+            const isCardChecked = selectedIdSet.has(item.id)
+
             return <Card key={item.id} id={'topic-' + item.id} className="topic-row panel"
+              data-selected={isCardChecked || undefined}
               onClick={() => {
                 if (hasActiveTextSelection()) return
                 openDetailModal(item, false)
               }}>
+              <div className="topic-row-select" onClick={e => e.stopPropagation()}>
+                <Checkbox
+                  aria-label={`选择${displayTitle || item.title || '当前卡片'}`}
+                  checked={isCardChecked}
+                  disabled={batchBusy}
+                  onCheckedChange={yes => toggleCardSelected(item.id, Boolean(yes))}
+                />
+              </div>
               <TopicThumbBox item={item} index={idx} isTopic={isTopic} isImageNote={isImageNote} isRepoNote={isRepoNote} hasPreview={hasPreview} previewOwner={primaryRefPreviewOwner}/>
 
               <div className="topic-row-main">
@@ -2367,15 +2745,28 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
               <h2>{agentResult ? '选题中台没有匹配的记录' : `当前${activePartition === '选题' ? '「选题库」' : activePartition === '参考' ? '「参考库」' : '筛选'}下暂无记录`}</h2>
               <p>{agentResult
                 ? '可以换个关键词，或补充作者、平台和画面细节。'
-                : activePartition === '选题' && totalRefsCount > 0
-                  ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
-                  : periodMode === 'week' && selectedWeek !== 'all'
-                    ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
-                    : '换个成员、日期或关键词试试。'}</p>
-              {!agentResult && activePartition === '选题' && totalRefsCount > 0 && (
+                : activeHideOldSynced && oldAutoSyncedInScopeCount > 0
+                  ? `当前已隐藏 ${oldAutoSyncedInScopeCount} 条收藏夹同步的老视频，关闭上方「隐藏收藏夹老视频」开关或清空筛选即可查看。`
+                  : appliedFilterChips.length > 0
+                    ? `当前已启用 ${appliedFilterChips.length} 项筛选条件，未找到匹配的记录。`
+                    : activePartition === '选题' && totalRefsCount > 0
+                      ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
+                      : periodMode === 'week' && selectedWeek !== 'all'
+                        ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
+                        : '换个成员、日期或关键词试试。'}</p>
+              {!agentResult && (appliedFilterChips.length > 0 || (activePartition === '选题' && totalRefsCount > 0)) && (
                 <div className="topic-empty-actions">
-                  <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
-                  <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
+                  {appliedFilterChips.length > 0 && (
+                    <Button type="button" size="sm" variant="outline" onClick={clearAllFilters}>
+                      <RotateCcw size={14}/>清空全部筛选
+                    </Button>
+                  )}
+                  {activePartition === '选题' && totalRefsCount > 0 && (
+                    <>
+                      <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -2957,5 +3348,23 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+    <Modal
+      open={Array.isArray(batchDeleteConfirmIds) && batchDeleteConfirmIds.length > 0}
+      onOpenChange={open => { if (!open && !batchBusy) setBatchDeleteConfirmIds(null) }}
+      title="确认批量删除归档"
+      description={Array.isArray(batchDeleteConfirmIds)
+        ? `确定将选中的 ${batchDeleteConfirmIds.length} 条记录移入左侧「已删除」回收站？团队成员随时可在回收站恢复。`
+        : undefined}
+      footer={Array.isArray(batchDeleteConfirmIds) && (
+        <>
+          <Button type="button" variant="outline" size="sm" disabled={batchBusy} onClick={() => setBatchDeleteConfirmIds(null)}>
+            取消
+          </Button>
+          <Button type="button" variant="destructive" size="sm" disabled={batchBusy} onClick={() => void handleConfirmBatchDelete()}>
+            <Trash2 size={14}/>{batchBusy ? '处理中…' : `确认移入回收站（${batchDeleteConfirmIds.length}）`}
+          </Button>
+        </>
+      )}
+    />
   </section>
 }

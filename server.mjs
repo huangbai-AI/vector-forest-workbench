@@ -2198,8 +2198,12 @@ export async function api(request, response) {
     if (body.action === 'topics.favorite') {
       assertModuleAccess(actor, 'topics')
       const result = await toggleTopicFavorite(body.input, actor)
-      const saved = result.item || result.items?.find(i => i.id === body.input?.id)
-      activityTarget = saved?.title || ''
+      if (Array.isArray(body.input?.ids)) {
+        activityTarget = `批量${result.favorited === false ? '取消收藏' : '标星收藏'} ${result.updatedCount ?? body.input.ids.length} 条`
+      } else {
+        const saved = result.item || result.items?.find(i => i.id === body.input?.id)
+        activityTarget = saved?.title || ''
+      }
       return await success(result)
     }
     if (body.action === 'topics.comment') {
@@ -2212,8 +2216,12 @@ export async function api(request, response) {
     if (body.action === 'topics.delete') {
       assertModuleAccess(actor, 'topics')
       const result = await setTopicDeleted(body.input, actor)
-      const saved = result.items?.find(i => i.id === body.input.id)
-      activityTarget = saved?.title || ''
+      if (Array.isArray(body.input?.ids)) {
+        activityTarget = `批量${body.input?.restore ? '恢复' : '删除归档'} ${result.updatedCount ?? body.input.ids.length} 条`
+      } else {
+        const saved = result.items?.find(i => i.id === body.input?.id)
+        activityTarget = saved?.title || ''
+      }
       return await success(result)
     }
     if (body.action === 'topics.generateWeeklySummary') {
