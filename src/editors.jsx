@@ -2,11 +2,12 @@ import './project-create.css'
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import { Button } from './components/ui/button.jsx'
 import React, { useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowUpRight, Check, ChevronDown, Trash2, X } from 'lucide-react'
 import { VideoUpload } from './VideoReview.jsx'
 import { acceptMaterials, materialKind, readMaterial } from './project-material.js'
-import { linkedStepKey, milestoneKinds, milestoneName, stageReviewLocks, workflowStageStatus } from './studio-model.js'
+import { linkedStepKey, milestoneKinds, stageReviewLocks, timelineKinds, timelineLabel, workflowStageStatus } from './studio-model.js'
 import { assignableMembers, categories, defaultStageKinds, monthLabel, platforms, projectCategories, projectOwnerIds, projectStates, release, stageStates, reviewKinds, halfLabel, stagePoint, milestoneStatus } from './model.js'
 
 export const options = values => values.map(value => <option key={value} value={value}>{value}</option>)
@@ -61,14 +62,18 @@ export const projectFieldLabels = {
 
 function milestoneOptions(project, stages) {
   const projectStages = stages.filter(st => st.projectId === project.id)
-  return milestoneKinds.flatMap(kind => {
+  const orderedKinds = [...timelineKinds, ...milestoneKinds.filter(kind => !timelineKinds.includes(kind))]
+  return orderedKinds.flatMap(kind => {
     const step = project.workflow?.steps?.[linkedStepKey(kind)]
     if (step?.status === 'skipped') return []
     const matches = projectStages.filter(st => st.kind === kind)
     const records = matches.length ? matches : [{ kind, projectId: project.id, ownerId: step?.ownerId || '', status: workflowStageStatus[step?.status] || '未开始' }]
-    return records.filter(st => st.status !== '已跳过').map(record => {
+    return records.filter(st => st.status !== '已跳过').map((record, index, visible) => {
       const slot = stagePoint(record, project)
-      const label = record.name && record.name !== kind ? record.name : milestoneName(kind)
+      const shortName = timelineLabel(kind)
+      const name = record.name && record.name !== kind && record.name !== shortName ? record.name : ''
+      const title = visible.length > 1 ? shortName + ' ' + (index + 1) : shortName
+      const label = name ? title + ' · ' + name : title
       return { record, slot, label, status: milestoneStatus(project, projectStages, record), value: record.id || kind }
     })
   })
@@ -105,8 +110,12 @@ export function Editor({ editor, data, close, save, onUploaded }) {
   const openedRecordRef = useRef(editor.record ? structuredClone(editor.record) : null)
   const adding = !editingProject && !editor.record
   const [choices] = useState(() => adding ? milestoneOptions(project, data.stages) : [])
-  const initial = choices.find(item => item.slot === null && item.status !== '已完成')
-    || choices.find(item => item.slot === null) || choices[0]
+  const commonChoices = choices.filter(item => timelineKinds.includes(item.record.kind))
+  const defaults = commonChoices.length ? commonChoices : choices
+  const initial = defaults.find(item => item.slot === null && item.status !== '已完成')
+    || defaults.find(item => item.slot === null) || defaults[0]
+  const [showAllStages, setShowAllStages] = useState(!commonChoices.length)
+  const stageSelect = useRef(null)
   const [selection, setSelection] = useState(initial?.value || '__custom__')
   const selected = choices.find(item => item.value === selection)
   const kindOptionsList = milestoneKinds.filter(kind => kind !== release)
@@ -412,12 +421,20 @@ export function Editor({ editor, data, close, save, onUploaded }) {
               {showField('note') && <label className="span-2">备注<textarea rows="3" value={form.note || ''} onChange={event => set('note', event.target.value)} placeholder="补充项目要求或待确认事项"/></label>}
             </CreateSection>
           </> : <>
-            {adding && <label className="span-2">选择阶段
-              <select aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
-                {choices.map(({ value, label, slot }) => <option key={value} value={value}>{label}{slot !== null ? ' · ' + halfLabel(slot, true) : ''}</option>)}
-                <option value="__custom__">自定义阶段</option>
-              </select>
-            </label>}
+            {adding && <div className="span-2 min-w-0 text-[12.5px]">
+              <label htmlFor="editor-stage" className="font-semibold">选择阶段</label>
+              <div className="mt-1 flex items-center gap-2">
+                <select id="editor-stage" ref={stageSelect} aria-label="选择阶段" value={selection} onChange={event => chooseMilestone(event.target.value)}>
+                  {(showAllStages ? choices : commonChoices).map(({ value, label, slot }) => <option key={value} value={value}>{label}{slot !== null ? ' · ' + halfLabel(slot, true) : ''}</option>)}
+                  {showAllStages && <option value="__custom__">自定义阶段</option>}
+                </select>
+                {!showAllStages && <Button type="button" variant="ghost" size="sm" onClick={() => {
+                  flushSync(() => setShowAllStages(true))
+                  stageSelect.current.focus()
+                  try { stageSelect.current.showPicker?.() } catch { /* 部分内嵌浏览器只允许手动点开下拉框 */ }
+                }}>其他阶段…</Button>}
+              </div>
+            </div>}
             {selected ? <>
               {dateField('end', isRelease ? '计划发布日期' : '计划完成日期', { required: true, min: (isRelease ? effectiveStart : form.start) || undefined })}
               <div className="milestone-summary">

@@ -956,7 +956,7 @@ function App() {
       page === 'topics' && topicPanel?.partition ? (topicPanel.partition === '选题' ? '选题库' : '参考库') : '',
       activeContextProject?.name ? `项目「${activeContextProject.name}」` : '',
       page === 'review' && activeReviewCtx?.videoName ? `视频「${activeReviewCtx.videoName}」` : '',
-      month && ['overview', 'timeline'].includes(page) ? `月份 ${month}` : '',
+      month && page === 'overview' ? `月份 ${month}` : '',
     ].filter(Boolean).join(' · '),
   }
 
@@ -1194,7 +1194,7 @@ function App() {
           )}
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
-              <Timeline data={data} projects={filtered} month={month} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
+              <Timeline data={data} filters={filters} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}
         </> : <Card className="panel empty">{problem ? <><p>{problem}</p><Button variant="outline" onClick={() => refresh().catch(error => setProblem(error.message))}>重新读取</Button></> : '正在读取项目…'}</Card>}

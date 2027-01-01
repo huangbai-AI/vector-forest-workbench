@@ -130,6 +130,15 @@ export function filterCollabProjects(projects = [], { month = '', includeCarryov
   }).sort((first, second) => (first.end || '9999').localeCompare(second.end || '9999'))
 }
 
+// 甘特图按连续日期浏览，不使用总览的月份范围。已结束项目放在后面，最近结束的在前。
+export function timelineProjects(projects, filters) {
+  const closed = project => ['已完成', '已取消'].includes(project.status)
+  return filterCollabProjects(projects, { filters }).sort((a, b) => {
+    if (closed(a) !== closed(b)) return closed(a) ? 1 : -1
+    return closed(a) ? (b.end || '').localeCompare(a.end || '') : 0
+  })
+}
+
 export function stageEffectiveOwnerIds(stage, project) {
   if (stage?.ownerId) return [stage.ownerId]
   return projectOwnerIds(project)

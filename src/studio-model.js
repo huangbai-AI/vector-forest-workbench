@@ -60,6 +60,10 @@ const stageTypes = {
 }
 export const milestoneKinds = Object.values(stageTypes).flat()
 
+const timelineLabels = { 大纲审核: '大纲', 脚本审核: '脚本', 视频初稿: '初稿', '发布／发稿': '发布' }
+export const timelineKinds = Object.keys(timelineLabels)
+export const timelineLabel = kind => Object.hasOwn(timelineLabels, kind) ? timelineLabels[kind] : milestoneName(kind)
+
 export function stageTypesFor(key) {
   return Object.hasOwn(stageTypes, key) ? stageTypes[key] : key === 'collect' ? stageTypes.topic : []
 }

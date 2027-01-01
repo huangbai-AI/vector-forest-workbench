@@ -1,35 +1,27 @@
+import { Tooltip } from './components/ui/controls.jsx'
 import { Card } from './components/ui/card.jsx'
 import { Button } from './components/ui/button.jsx'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, CircleHelp, Diamond, FolderKanban, Layers3, Plus } from 'lucide-react'
-import { addDays, halfDate, halfLabel, halfNumber, halfPeriod, isProjectOverdue, isStageOverdue, milestoneStatus, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stageEnd, stageLabel, stagePoint, stageSlotRange, todayDate } from './model.js'
+import { addDays, timelineProjects, halfDate, halfLabel, halfNumber, halfPeriod, isProjectOverdue, isStageOverdue, milestoneStatus, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stageEnd, stageLabel, stagePoint, stageSlotRange, todayDate } from './model.js'
 import { CollabBadge } from './CollabViews.jsx'
-import { milestoneName } from './studio-model.js'
+import { timelineKinds, timelineLabel } from './studio-model.js'
 import './studio.css'
 import './timeline-nodes.css'
 
-const compactLabels = { 大纲审核: '大纲', 脚本审核: '脚本', '发布／发稿': '发布', '跑 Demo': '演示', 口播粗剪: '粗剪', 视频初稿: '初稿', 视频修改: '修改', '素材与录制': '素材', '封面与文案': '封面', '互动维护': '互动', '数据复盘': '复盘' }
-const nodeLabel = stage => stage.name && stage.name !== stage.kind ? stageLabel(stage) : milestoneName(stage.kind)
+const compactLabels = { '跑 Demo': '演示', 口播粗剪: '粗剪', 视频修改: '修改', '素材与录制': '素材', '封面与文案': '封面', '互动维护': '互动', '数据复盘': '复盘' }
+const nodeLabel = stage => stage.name && stage.name !== stage.kind ? stageLabel(stage) : timelineLabel(stage.kind)
 const columns = { '半天': 34, '天': 20, '周': 12 }
 const weekday = ['日', '一', '二', '三', '四', '五', '六']
 const slotStyle = (slot, base, width, edge = false) => ({ left: (slot - base) * width + (edge ? 0 : width / 2) })
 const rangeFields = (start, end) => ({ start: halfDate(start), startPeriod: halfPeriod(start), end: halfDate(end), endPeriod: halfPeriod(end) })
 
-function makeAxis(month, projects, stages, includeToday = false) {
-  const first = month + '-01'
-  const monthEnd = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10)
-  const byProject = new Map(projects.map(project => [project.id, project]))
-  const dates = [
-    first,
-    monthEnd,
-    ...(includeToday ? [todayDate()] : []),
-    ...projects.flatMap(project => [project.start, project.end]),
-    ...stages.flatMap(stage => [stage.start, stageEnd(stage, byProject.get(stage.projectId))]),
-  ].filter(Boolean).sort()
-  return [addDays(dates[0], -2), addDays(dates.at(-1), 2)]
-}
+// 只绘制日期轴的一段，临近两端时平移窗口，保留屏幕上原来的日期和像素偏移。
+const windowDays = 252
+const sideDays = windowDays / 2
 
-export default function Timeline({ data, projects, month, owner, editProject, editStage, save, notify }) {
+export default function Timeline({ data, filters, owner, editProject, editStage, save, notify }) {
+  const projects = useMemo(() => timelineProjects(data.projects, filters), [data.projects, filters])
   const [zoom, setZoom] = useState('半天')
   const [show, setShow] = useState('')
   const [choosing, setChoosing] = useState(false)
@@ -37,16 +29,16 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
   const [preview, setPreview] = useState(null)
   const dragging = Boolean(preview)
   const [shiftChildren, setShiftChildren] = useState(true)
-  const [includeTodayAxis, setIncludeTodayAxis] = useState(false)
   const [focusedProjectId, setFocusedProjectId] = useState('')
   const scroll = useRef(null)
   const active = useRef(null)
   const openingRow = useRef(null)
-  const pendingCenterSlot = useRef(null)
+  const pendingSlot = useRef(null)
+  const positioned = useRef(false)
   const width = columns[zoom]
   const today = todayDate()
 
-  // Allow DealsBoard '查看排期' to focus a cross-month project even if App's month filter was on another month.
+  // 从其他页面跳转时，即使有筛选也能定位到目标项目。
   useEffect(() => {
     const checkFocus = () => {
       try {
@@ -65,28 +57,23 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
     return () => window.removeEventListener('hashchange', checkFocus)
   }, [projects.length])
 
-  useEffect(() => {
-    setIncludeTodayAxis(false)
-  }, [month])
-
   const visibleProjects = useMemo(() => {
     if (!focusedProjectId || projects.some(p => p.id === focusedProjectId)) return projects
     const extra = (data?.projects || []).find(p => p.id === focusedProjectId)
     return extra ? [extra, ...projects] : projects
   }, [projects, data?.projects, focusedProjectId])
 
-  const preferredMonth = month || visibleProjects.map(project => project.month).sort().at(-1) || today.slice(0, 7)
   const stageByProject = useMemo(() => {
     const groups = new Map(visibleProjects.map(project => [project.id, []]))
     for (const stage of data.stages) groups.get(stage.projectId)?.push(stage)
     return groups
   }, [data.stages, visibleProjects])
 
-  const [start, end] = makeAxis(preferredMonth, visibleProjects, [...stageByProject.values()].flat(), includeTodayAxis)
-  const base = halfNumber(start, 'am')
-  const length = (halfNumber(end, 'am') - base) / 2 + 1
-  const visibleLength = Math.min(length, 3700)
-  const days = useMemo(() => Array.from({ length: visibleLength }, (_, index) => addDays(start, index)), [start, visibleLength])
+  const [base, setBase] = useState(() => halfNumber(today, 'am') - sideDays * 2)
+  const start = halfDate(base)
+  const days = useMemo(() => Array.from({ length: windowDays }, (_, index) => addDays(start, index)), [start])
+  const todaySlot = halfNumber(today, 'am')
+  const firstSaturday = (6 - new Date(start + 'T00:00:00Z').getUTCDay()) * 2
 
   const months = useMemo(() => days.reduce((runs, day) => {
     const key = day.slice(0, 7)
@@ -112,59 +99,62 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
     return runs
   }, [days, zoom, today])
 
-  const fit = visibleLength * width * 2
-
+  const fit = windowDays * width * 2
   const trackWidth = () => scroll.current.clientWidth - (scroll.current.querySelector('.timeline-fixed')?.offsetWidth || 0)
-  const previousMonthRef = useRef(null)
+  function jumpTo(slot) {
+    if (!scroll.current || slot === null) return
+    const left = Math.floor(slot / 2) * 2 - Math.round(trackWidth() / (width * 6)) * 2
+    if (left < base || (left - base) * width + trackWidth() > fit) {
+      pendingSlot.current = left
+      setBase(Math.floor(slot / 2) * 2 - sideDays * 2)
+    } else {
+      scroll.current.scrollLeft = (left - base) * width
+    }
+  }
+
+  function extendAxis(event) {
+    const el = event.currentTarget
+    if (active.current || pendingSlot.current !== null || !el.clientWidth) return
+    const margin = width * 42
+    if (el.scrollLeft >= margin && el.scrollWidth - el.clientWidth - el.scrollLeft >= margin) return
+    const left = base + el.scrollLeft / width
+    const nextBase = Math.floor((left + trackWidth() / width / 2) / 2) * 2 - sideDays * 2
+    if (nextBase !== base) {
+      pendingSlot.current = left
+      setBase(nextBase)
+    }
+  }
+
+  const hasRows = visibleProjects.length > 0
   useLayoutEffect(() => {
-    if (!scroll.current) return
-    if (pendingCenterSlot.current !== null) {
-      const targetSlot = pendingCenterSlot.current
-      pendingCenterSlot.current = null
-      scroll.current.scrollLeft = Math.max(0, (targetSlot - base) * width - trackWidth() / 2)
+    if (!scroll.current) {
+      positioned.current = false
       return
     }
-    if (previousMonthRef.current !== month) {
-      previousMonthRef.current = month
-      const todayInAxis = today >= start && today <= end
-      if (todayInAxis) {
-        scroll.current.scrollLeft = Math.max(0, (halfNumber(today, 'am') - base) * width - trackWidth() / 3)
-      } else {
-        scroll.current.scrollLeft = 0
-      }
+    if (pendingSlot.current !== null) {
+      scroll.current.scrollLeft = (pendingSlot.current - base) * width
+      pendingSlot.current = null
+    } else if (!positioned.current) {
+      jumpTo(todaySlot)
     }
-  }, [month, zoom, base, width, start, end, today])
+    positioned.current = true
+  }, [hasRows, base, width])
 
   useEffect(() => {
     if (!focusedProjectId || !scroll.current) return
     const proj = visibleProjects.find(p => p.id === focusedProjectId)
     if (!proj) return
-    const targetSlot = projectLast(proj) ?? projectFirst(proj)
-    if (targetSlot !== null) {
-      scroll.current.scrollLeft = Math.max(0, (targetSlot - base) * width - trackWidth() / 3)
-    }
+    jumpTo(projectLast(proj))
     document.getElementById('timeline-row-' + focusedProjectId)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [focusedProjectId, base, width])
+  }, [focusedProjectId, hasRows])
 
   function changeZoom(nextZoom) {
     if (nextZoom === zoom) return
     if (scroll.current) {
-      const centerPx = scroll.current.scrollLeft + trackWidth() / 2
-      pendingCenterSlot.current = base + Math.round(centerPx / width)
+      const half = trackWidth() / 2
+      pendingSlot.current = base + (scroll.current.scrollLeft + half) / width - half / columns[nextZoom]
     }
     setZoom(nextZoom)
-  }
-
-  function jumpToToday() {
-    const todayInAxis = today >= start && today <= end
-    if (!todayInAxis) {
-      pendingCenterSlot.current = halfNumber(today, 'am')
-      setIncludeTodayAxis(true)
-      return
-    }
-    if (scroll.current) {
-      scroll.current.scrollLeft = Math.max(0, (halfNumber(today, 'am') - base) * width - trackWidth() / 3)
-    }
   }
 
   function begin(event, details) {
@@ -302,7 +292,7 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
   }
 
   const gesture = details => ({ onPointerDown: event => begin(event, details), onPointerMove: move, onPointerUp: finish, onPointerCancel: cancel })
-  const pointerSlot = event => base + Math.max(0, Math.min(visibleLength * 2 - 1, Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / width)))
+  const pointerSlot = event => base + Math.max(0, Math.min(windowDays * 2 - 1, Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / width)))
   function calendarGesture(event, project) {
     if (project.start || project.end) return
     begin(event, { project, origin: pointerSlot(event), mode: 'new' })
@@ -311,12 +301,6 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
   function openAddOrScheduleStage(project, date, period) {
     setChoosing(false)
     editStage(project, undefined, date, period)
-  }
-
-  function toggleProject(projectId) {
-    setChoosing(false)
-    openingRow.current = show === projectId ? null : projectId
-    setShow(openingRow.current || '')
   }
 
   useLayoutEffect(() => {
@@ -350,13 +334,13 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
         <div>
           <h2>项目时间线</h2>
           <p>
-            {month ? monthLabel(month) : '全部月度'} · {visibleProjects.length} 个项目
-            {focusedProjectId && !projects.some(p => p.id === focusedProjectId) && '（含跨月定位项目）'}
+            {visibleProjects.length} 个项目
+            {focusedProjectId && !projects.some(p => p.id === focusedProjectId) && '（含定位项目）'}
           </p>
         </div>
         <div className="panel-actions">
           <div className="tabs" aria-label="时间线缩放">{Object.keys(columns).map(item => <button key={item} aria-pressed={item === zoom} className={item === zoom ? 'active' : ''} onClick={() => changeZoom(item)}>{item}</button>)}</div>
-          <Button variant="outline" onClick={jumpToToday}><CalendarDays size={15}/> 今天</Button>
+          <Button variant="outline" onClick={() => jumpTo(todaySlot)}><CalendarDays size={15}/> 今天</Button>
           <Button variant={show && stageByProject.has(show) ? 'outline' : 'default'} onClick={addNode} disabled={!visibleProjects.length} aria-expanded={choosing}><Plus size={16}/> 添加节点</Button>
         </div>
       </div>
@@ -381,12 +365,12 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
         </label>
         <span className="timeline-help"><CircleHelp size={14}/> 双击排期条或空白处添加节点</span>
       </div>
-      {visibleProjects.length ? <div className={'timeline-scroll' + (dragging ? ' dragging' : '')} ref={scroll}>
-        <div className="timeline-grid" style={{ '--half-width': width + 'px', '--date-width': width * 2 + 'px', '--axis-width': fit + 'px' }}>
+      {visibleProjects.length ? <div className={'timeline-scroll' + (dragging ? ' dragging' : '')} ref={scroll} onScroll={extendAxis}>
+        <div className="timeline-grid" style={{ '--half-width': width + 'px', '--date-width': width * 2 + 'px', '--axis-width': fit + 'px', '--weekend-start': firstSaturday * width + 'px' }}>
           <div className="timeline-row axis">
             <div className="timeline-fixed">项目 / 状态</div>
             <div className="timeline-track">
-              <div className="months">{months.map(item => <span key={item.month} style={{ width: item.days * width * 2 }}>{monthLabel(item.month)}</span>)}</div>
+              <div className="months">{months.map(item => <span key={item.month} style={{ width: item.days * width * 2 }}><b>{monthLabel(item.month).replaceAll(' ', '')}</b></span>)}</div>
               {zoom === '周' ? (
                 <div className="days timeline-weeks">{weeks.map(w => (
                   <span key={w.first} style={{ flex: `0 0 ${w.days * width * 2}px` }} className={w.hasToday ? 'today' : ''}>
@@ -440,10 +424,22 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
               : halfLabel(first, true) + ' – ' + halfLabel(last, true))
             const projOverdue = isProjectOverdue(project, today)
             const isFocused = focusedProjectId === project.id
+            const nodes = show === project.id ? stages.filter(stage =>
+              timelineKinds.includes(stage.kind) || stagePoint(stage, project) !== null || !kinds.includes(stage.kind) || stage.videos?.length || stage.status !== '未开始'
+            ) : []
             return <React.Fragment key={project.id}>
               <div id={'timeline-row-' + project.id} className={'timeline-row' + (isFocused ? ' studio-focused-row' : '')} style={{ minHeight: 74 + offset, '--offset': offset + 'px', '--lane': zoom === '周' ? '22px' : '40px' }}>
                 <div className="timeline-fixed">
-                  <button className={'timeline-project' + (show === project.id ? ' selected' : '')} onClick={() => toggleProject(project.id)} aria-expanded={show === project.id}
+                  <button className={'timeline-project' + (show === project.id ? ' selected' : '')} onClick={() => {
+                    const open = show !== project.id
+                    setChoosing(false)
+                    openingRow.current = open ? project.id : null
+                    setShow(open ? project.id : '')
+                    if (open && first !== null && scroll.current) {
+                      const left = base + scroll.current.scrollLeft / width
+                      if (last < left || first >= left + trackWidth() / width) jumpTo(last)
+                    }
+                  }} aria-expanded={show === project.id}
                     aria-controls={show === project.id ? 'timeline-nodes-' + project.id : undefined}>
                     <span title={project.name}>
                       <ChevronRight size={14} aria-hidden/>{project.name}
@@ -463,10 +459,9 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
                   const slot = pointerSlot(event)
                   openAddOrScheduleStage(project, halfDate(slot), halfPeriod(slot))
                 }}>
-                  <div className="day-stripes" aria-hidden>{days.map(date => {
-                    const week = new Date(date + 'T00:00:00Z').getUTCDay()
-                    return week % 6 === 0 || date === today ? <i key={date} style={slotStyle(halfNumber(date, 'am'), base, width, true)} className={date === today ? 'current-day' : 'weekend'}/> : null
-                  })}</div>
+                  {todaySlot >= base && todaySlot < base + windowDays * 2 && <div className="day-stripes" aria-hidden>
+                    <i style={slotStyle(todaySlot, base, width, true)} className="current-day"/>
+                  </div>}
                   {first !== null && last !== null ? <div role="group" aria-label={project.name + ' 总排期'} className={'schedule-bar' + (projOverdue ? ' is-overdue' : complete ? ' is-done' : closed ? ' is-cancelled' : '')} title={project.status + ' · ' + halfLabel(first) + ' 至 ' + halfLabel(last)} style={{ ...slotStyle(first, base, width, true), width: bandWidth }} {...gesture({ project, mode: 'shift' })}>
                     <button className="resize-handle start" aria-label="拖动项目开始日期" {...gesture({ project, mode: 'start' })}/>
                     <button className="resize-handle end" aria-label="拖动项目结束日期" {...gesture({ project, mode: 'end' })}/>
@@ -486,15 +481,16 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
                             '--stack': stack,
                           }}/>
                       )}
-                      <button className={'milestone' + (isRelease ? ' release' : '') + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
-                        style={{ ...slotStyle(date, base, width), '--dot': stageColors[kinds.indexOf(stage.kind)] || 'var(--primary)', '--stack': stack }}
-                        title={`${label}（${status}${stOverdue ? ' · 已逾期' : ''}） · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' + halfLabel(spanEnd, true) : halfLabel(date)}`}
-                        aria-label={project.name + ' ' + label + ' ' + halfLabel(date) + ' ' + status}
-                        onClick={event => { if (event.detail === 0) editStage(project, stage) }}
-                        {...gesture({ project, stage, mode: 'point' })}>
-                        <i>{stDone && <Check size={11} strokeWidth={3}/>}</i>
-                        {zoom !== '周' && <span>{short}</span>}
-                      </button>
+                      <Tooltip label={`${label} · ${spanSlots >= 1 ? halfLabel(spanStart, true) + ' – ' : ''}${halfLabel(date, true)} · ${status}${stOverdue ? ' · 已逾期' : ''}`}>
+                        <button className={'milestone' + (isRelease ? ' release' : '') + (stDone ? ' is-done' : '') + (stOverdue ? ' is-overdue' : '')}
+                          style={{ ...slotStyle(date, base, width), '--dot': stageColors[kinds.indexOf(stage.kind)] || 'var(--primary)', '--stack': stack }}
+                          aria-label={project.name + ' ' + label + ' ' + halfLabel(date) + ' ' + status}
+                          onClick={event => { if (event.detail === 0) editStage(project, stage) }}
+                          {...gesture({ project, stage, mode: 'point' })}>
+                          <i>{stDone && <Check size={11} strokeWidth={3}/>}</i>
+                          {zoom !== '周' && <span>{short}</span>}
+                        </button>
+                      </Tooltip>
                     </React.Fragment>
                   })}
                 </div>
@@ -502,7 +498,7 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
               {show === project.id && <section className="timeline-nodes" aria-label={project.name + ' 项目节点'} id={'timeline-nodes-' + project.id}>
                 <div className="panel-head">
                   <div>
-                    <h2>项目节点<span className="count-tag">{stages.length}</span></h2>
+                    <h2>项目节点<span className="count-tag">{nodes.length}</span></h2>
                     <p>{project.name}</p>
                   </div>
                   <div className="panel-actions">
@@ -511,7 +507,7 @@ export default function Timeline({ data, projects, month, owner, editProject, ed
                     <Button size="sm" onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/>添加节点</Button>
                   </div>
                 </div>
-                {stages.length ? <div className="stage-chips">{stages.map(stage => {
+                {nodes.length ? <div className="stage-chips">{nodes.map(stage => {
                   const status = milestoneStatus(project, stages, stage)
                   const done = status === '已完成' || status === '项目已完成'
                   const overdue = !done && isStageOverdue(stage, project, today)

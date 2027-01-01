@@ -55,26 +55,28 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
   const filteredBy = Boolean(filterCount || filters.query)
   const ownerLabel = page === 'tasks' ? '全部执行人' : '全部负责人'
   return <div className={overview ? 'toolbar overview-toolbar' : 'toolbar'}>
-    <div className="select-box month-select">
-      <CalendarDays size={15}/>
-      <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
-        <option value="">全部月度</option>
-        {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
-      </select>
-      <ChevronDown size={14}/>
-    </div>
-    {month && carryoverCount > 0 && (
-      <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
-        aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
-        title="显示前序月份尚未完结的跨月项目">
-        含跨月未完结 ({carryoverCount})
-      </button>
-    )}
+    {page !== 'timeline' && <>
+      <div className="select-box month-select">
+        <CalendarDays size={15}/>
+        <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
+          <option value="">全部月度</option>
+          {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
+        </select>
+        <ChevronDown size={14}/>
+      </div>
+      {month && carryoverCount > 0 && (
+        <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
+          aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
+          title="显示前序月份尚未完结的跨月项目">
+          含跨月未完结 ({carryoverCount})
+        </button>
+      )}
+    </>}
     {overview && <Button type="button" variant="outline" className="overview-filter-toggle" aria-expanded={filtersOpen}
       aria-controls="overview-filters" onClick={() => setFiltersOpen(open => !open)}>
-      <ListFilter size={15}/>筛选 {filterCount}<ChevronDown size={14}/>
+      <ListFilter size={15}/>筛选{filterCount > 0 && ' ' + filterCount}<ChevronDown size={14}/>
     </Button>}
-    <div className="filter-divider"/>
+    {page !== 'timeline' && <div className="filter-divider"/>}
     <div id={overview ? 'overview-filters' : undefined} className="collab-selects" data-expanded={filtersOpen}>
       <label className="select-box">
         <Users size={15}/>
@@ -173,7 +175,7 @@ export function OverviewProjectTable({ projects, month, owner, edit, onReset }) 
     <div className="panel-head">
       <div>
         <h2>项目信息 <span className="count-tag">{projects.length}</span></h2>
-        <p className="desktop-only-hint">点击任意字段可直接修改，也可点名称旁的编辑图标修改整条项目信息。</p>
+        <p className="desktop-only-hint">点击字段即可单独修改。</p>
       </div>
     </div>
     {projects.length ? <>
