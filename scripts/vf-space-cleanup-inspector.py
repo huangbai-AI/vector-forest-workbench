@@ -410,6 +410,11 @@ def collect_disk_and_categories(home_dir: Path, large_file_mb: int, is_sandbox: 
 
     large_files.sort(key=lambda x: x["sizeBytes"], reverse=True)
     large_files_total_bytes = sum(item["sizeBytes"] for item in large_files)
+    non_downloads_large_bytes = sum(
+        item["sizeBytes"]
+        for item in large_files
+        if not str(item.get("path") or "").startswith("~/Downloads/")
+    )
 
     # 计算当前可立即安全清理的字节数（剪映运行中时，剪映相关缓存暂不计入可立即清理）
     reclaimable_jy_bytes = 0 if jy_running else jy_cache_bytes
@@ -495,7 +500,7 @@ def collect_disk_and_categories(home_dir: Path, large_file_mb: int, is_sandbox: 
             "usedBytes": used_bytes,
             "usedPercent": used_pct,
             "reclaimableSafeBytes": reclaimable_safe_bytes,
-            "protectedAndReviewBytes": jy_protected_bytes + downloads_bytes + app_review_bytes,
+            "protectedAndReviewBytes": jy_protected_bytes + downloads_bytes + app_review_bytes + non_downloads_large_bytes,
         },
         "categories": categories,
     }

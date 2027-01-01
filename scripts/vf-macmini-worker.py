@@ -4781,7 +4781,8 @@ def handle_remote_space_inspection_request(base_url: str, api_key: str, host: st
     cmd = [sys.executable, str(inspector_py), "--mode", mode, "--large-file-mb", str(large_mb)]
     if mode == "clean":
         if not targets:
-            targets = ["jianying_cache", "app_cache"]
+            log(f"拒绝执行未指定白名单目标的远程清理指令 {req_id}")
+            return
         cmd.extend(["--targets", ",".join(targets)])
     elif auto_clean:
         cmd.append("--auto-clean-safe")

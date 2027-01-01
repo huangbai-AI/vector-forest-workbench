@@ -153,6 +153,22 @@ test('WebKit 全栈验证：空间与飞书清理巡检（36px 工具栏对齐�
 
     const card = await until(() => document.querySelector('.ops-space-card'), '空间与飞书清理巡检卡片渲染')
     if (card) {
+      // BLK-SPACE-02 回归：校验卡片四周内边距与状态圆点不贴边
+      const cs = getComputedStyle(card)
+      const padLeft = parseFloat(cs.paddingLeft) || 0
+      const padRight = parseFloat(cs.paddingRight) || 0
+      const padTop = parseFloat(cs.paddingTop) || 0
+      if (padLeft < 14 || padRight < 14 || padTop < 12) {
+        issues.push('卡片内边距不足: ' + cs.padding)
+      }
+      const dot = card.querySelector('.ops-lamp-dot')
+      if (dot) {
+        const cardRect = card.getBoundingClientRect()
+        const dotRect = dot.getBoundingClientRect()
+        if (dotRect.left - cardRect.left < 12 || dotRect.top - cardRect.top < 10) {
+          issues.push('状态灯点贴近卡片边线: leftOffset=' + (dotRect.left - cardRect.left))
+        }
+      }
       if (!card.textContent.includes('每周日 22:00')) {
         issues.push('默认计划文案未显示每周日 22:00: ' + card.textContent)
       }

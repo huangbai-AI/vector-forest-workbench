@@ -2747,6 +2747,7 @@
 
 /* 1.6 每周空间与飞书清理巡检卡片 */
 .ops-space-card {
+  padding: 14px 16px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;

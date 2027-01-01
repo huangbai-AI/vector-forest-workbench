@@ -2679,7 +2679,7 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
       {/* 1.6 每周空间与飞书清理巡检（本机磁盘/剪映缓存/大文件只读盘点 + 飞书空间配额与瘦身清单） */}
       <WeeklySpaceInspectionSection
         spaceInspection={data.spaceInspection}
-        canAdminOps={Boolean(data.canControlOps || isUserSuperAdmin(currentUser))}
+        canAdminOps={Boolean(data.canControlOps)}
         formatMonitorTime={formatMonitorTime}
         onApplyMonitor={applySnapshot}
         onNotice={msg => setCmdNotice(msg)}

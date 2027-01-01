@@ -238,7 +238,7 @@ test('每周空间与飞书清理巡检：周日 22:00 调度、容器软链去�
   assert.equal(sp.latestRun.feishu.candidates.length, 1)
   assert.equal(sp.latestRun.feishu.candidates[0].title, '历史成片粗剪备份.mp4')
 
-  // 6. 安全白名单清理红线校验：未传 confirmed 拒绝、传入非白名单目标（downloads / jianying_projects）严格拒绝
+  // 6. 安全白名单清理红线校验：未传 confirmed 拒绝、空数组 targets: [] 拒绝、传入非白名单目标严格拒绝
   const noConfirmClean = await fetch(base + '/api/workbench', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
@@ -248,6 +248,18 @@ test('每周空间与飞书清理巡检：周日 22:00 调度、容器软链去�
     }),
   })
   assert.equal(noConfirmClean.status, 400)
+
+  const emptyTargetsClean = await fetch(base + '/api/workbench', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      action: 'ops.executeSafeCacheCleanup',
+      input: { confirmed: true, targets: [] },
+    }),
+  })
+  assert.equal(emptyTargetsClean.status, 400, 'BLK-SPACE-01 回归：显式空数组 targets: [] 必须返回 400 拦截，不得静默全清')
+  assert.equal(existsSync(jyCacheFile), true, 'targets: [] 拦截后剪映缓存必须未被误删')
+  assert.equal(existsSync(brewSafeCache), true, 'targets: [] 拦截后应用缓存必须未被误删')
 
   for (const forbiddenTarget of ['downloads', 'jianying_projects', 'large_files', '/Users/a1/Movies']) {
     const badTargetRes = await fetch(base + '/api/workbench', {

@@ -310,9 +310,13 @@ function normalizeRunRecord(rawPayload, meta = {}, prevLatestRun = null) {
 
   const categories = normalizeCategories(rawPayload?.categories)
   const reclaimableSafeBytes = categories.reduce((sum, c) => sum + (c.reclaimableBytes || 0), 0)
+  const nonDownloadLargeBytes = (categories.find(c => c.key === 'large_files')?.items || [])
+    .filter(it => !String(it?.path || '').startsWith('~/Downloads/'))
+    .reduce((sum, it) => sum + (it.sizeBytes || 0), 0)
   const protectedAndReviewBytes = categories
-    .filter(c => !ALLOWED_SAFE_CACHE_TARGETS.has(c.key))
+    .filter(c => !ALLOWED_SAFE_CACHE_TARGETS.has(c.key) && c.key !== 'large_files')
     .reduce((sum, c) => sum + (c.sizeBytes || 0), 0) +
+    nonDownloadLargeBytes +
     categories
       .filter(c => ALLOWED_SAFE_CACHE_TARGETS.has(c.key))
       .reduce((sum, c) => sum + Math.max(0, (c.sizeBytes || 0) - (c.reclaimableBytes || 0)), 0)
@@ -684,11 +688,11 @@ export async function executeSafeCacheCleanup(
   if (input?.confirmed !== true) {
     fail('请先确认安全白名单缓存清理范围后再执行', 400)
   }
-  const rawTargets = Array.isArray(input?.targets) && input.targets.length > 0
-    ? input.targets
-    : ['jianying_cache', 'app_cache']
+  if (!Array.isArray(input?.targets) || input.targets.length === 0) {
+    fail('请至少勾选一项安全白名单缓存', 400)
+  }
   const cleanTargets = []
-  for (const item of rawTargets) {
+  for (const item of input.targets) {
     const key = String(item || '').trim()
     if (!ALLOWED_SAFE_CACHE_TARGETS.has(key)) {
       fail('仅允许清理安全白名单缓存（剪映缓存与应用白名单缓存），拒绝清理原片、活跃工程、下载目录或未确认文件', 400)

@@ -36,12 +36,17 @@ function formatSpaceBytes(bytes, zeroText = '0 MB') {
   return `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
-function formatSignedDelta(deltaBytes) {
+function formatTrendClause(deltaBytes) {
   const n = Number(deltaBytes)
   if (!Number.isFinite(n) || Math.abs(n) < 512 * 1024) return '与上次持平'
   const prefix = n > 0 ? '+' : '-'
-  return `${prefix}${formatSpaceBytes(Math.abs(n))}`
+  return `较上次 ${prefix}${formatSpaceBytes(Math.abs(n))}`
 }
+
+const REDUNDANT_SAFE_ITEM_NOTES = new Set([
+  '可安全重建的剪映缓存',
+  '安全白名单应用缓存',
+])
 
 function policyBadgeMeta(policy, canCleanNow = false) {
   if (policy === 'safe_whitelist') {
@@ -345,6 +350,9 @@ export default function WeeklySpaceInspectionSection({
                       <div className="ops-space-item-list">
                         {items.map((it, idx) => {
                           const itBadge = policyBadgeMeta(it.cleanPolicy, it.cleanPolicy === 'safe_whitelist' && cat.canCleanNow)
+                          const showItemNote = Boolean(
+                            it.note && !(itBadge.cls === 'is-safe' && REDUNDANT_SAFE_ITEM_NOTES.has(it.note)),
+                          )
                           return (
                             <div key={`${cat.key}-${it.path || idx}`} className="ops-space-item-row">
                               <div className="ops-space-item-main">
@@ -353,7 +361,7 @@ export default function WeeklySpaceInspectionSection({
                                   <span className={'ops-space-policy-tag ' + itBadge.cls}>{itBadge.label}</span>
                                 </div>
                                 {it.path && <code className="ops-space-path">{it.path}</code>}
-                                {it.note && <small className="ops-space-item-note">{it.note}</small>}
+                                {showItemNote && <small className="ops-space-item-note">{it.note}</small>}
                               </div>
                               <div className="ops-space-item-size ops-space-num">
                                 <strong>{formatSpaceBytes(it.sizeBytes, '0 KB')}</strong>
@@ -410,7 +418,7 @@ export default function WeeklySpaceInspectionSection({
                 </div>
               </div>
               <p className="ops-space-footnote">
-                只读盘点口径：已排除快捷方式重复计数；聊天文件与视频会议仅统计不自动清理；下方清单绝不自动执行云端批量删除，须先完成原始附件备份校验与引用核验。
+                只读盘点：已排除快捷方式重复计数；聊天与会议文件不自动清理，待瘦身项须备份校验后再人工处理。
               </p>
             </>
           )}
@@ -578,13 +586,8 @@ export default function WeeklySpaceInspectionSection({
         {!latest ? (
           <EmptyState
             icon={<HardDrive size={20} aria-hidden="true"/>}
-            title="暂未生成空间与飞书巡检报告"
-            action={canManage ? (
-              <Button type="button" variant="outline" size="default" disabled={isRunningAny} onClick={handleTriggerInspect}>
-                <RefreshCw size={15} className={isRunningAny ? 'spin' : ''}/>立即执行首次体检
-              </Button>
-            ) : null}>
-            <span>系统将按计划（{schedule.label}）自动只读体检本机磁盘、剪映缓存与飞书云空间，绝不自动删除原片、活跃工程或云端文档。</span>
+            title="暂未生成空间与飞书巡检报告">
+            <span>点击右上角「立即体检」可随时生成报告；原片、活跃剪映工程与飞书云端文档全程只读保护。</span>
           </EmptyState>
         ) : (
           <>
@@ -603,7 +606,7 @@ export default function WeeklySpaceInspectionSection({
                 </div>
                 <small>
                   已用 {diskPct ?? 0}% / 总计 {formatSpaceBytes(latest.disk?.totalBytes)}
-                  {trend ? ` · 较上次 ${formatSignedDelta(trend.diskFreeDeltaBytes)}` : ''}
+                  {trend ? ` · ${formatTrendClause(trend.diskFreeDeltaBytes)}` : ''}
                 </small>
               </div>
 
@@ -635,7 +638,10 @@ export default function WeeklySpaceInspectionSection({
                 <div className="ops-mini-stat-top">
                   <span>受保护与待核对</span>
                   <strong className="ops-space-num">
-                    {formatSpaceBytes((jyProjCat?.sizeBytes || 0) + (downloadsCat?.sizeBytes || 0))}
+                    {formatSpaceBytes(
+                      latest.disk?.protectedAndReviewBytes ?? ((jyProjCat?.sizeBytes || 0) + (downloadsCat?.sizeBytes || 0)),
+                      '0 MB',
+                    )}
                   </strong>
                 </div>
                 <div className="ops-metric-bar-track">
@@ -670,7 +676,7 @@ export default function WeeklySpaceInspectionSection({
                 </div>
                 <small>
                   {feishu?.authStatus === 'ok'
-                    ? `${feishu.tenantQuota?.isExceeded ? '组织配额已满' : '组织配额正常'} · 云文档 ${formatSpaceBytes(feishuCcm?.usedBytes || 0)}${trend && typeof trend.feishuUsedDeltaBytes === 'number' ? ` · 较上次 ${formatSignedDelta(trend.feishuUsedDeltaBytes)}` : ''}`
+                    ? `${feishu.tenantQuota?.isExceeded ? '组织配额已满' : '组织配额正常'} · 云文档 ${formatSpaceBytes(feishuCcm?.usedBytes || 0)}${trend && typeof trend.feishuUsedDeltaBytes === 'number' ? ` · ${formatTrendClause(trend.feishuUsedDeltaBytes)}` : ''}`
                     : (feishu?.statusMessage || '仅只读输出待归档瘦身清单')}
                 </small>
               </div>
