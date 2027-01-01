@@ -68,6 +68,10 @@ import {
   cancelOrRejectAgentDispatch, claimAgentDispatch, clientDeviceHeartbeat,
   createAgentDispatch, readProductionDispatches, reportAgentDispatchResult, updateDeviceConfig,
 } from './device-nodes.mjs'
+import {
+  executeSafeCacheCleanup, reportRemoteSpaceInspection, saveSpaceInspectionConfig,
+  startWeeklySpaceInspectionScheduler, triggerSpaceInspection,
+} from './weekly-space-inspection.mjs'
 import { proxyTopicMedia, sendCachedTopicThumbById, sendCachedTopicVideo, sendTopicThumb } from './topic-parser.mjs'
 import {
   assertAnyModuleAccess, assertModuleAccess, assertSuperAdmin, assignMemberRole,
@@ -1228,6 +1232,14 @@ export async function api(request, response) {
       const result = await standbyWorkerHeartbeat(payload)
       return json(response, 200, result)
     }
+    if (body?.action === 'ops.reportSpaceInspection') {
+      actor = verifyAutomationKey(request)
+      const payload = body.input && typeof body.input === 'object' ? body.input : body
+      const result = await reportRemoteSpaceInspection(payload)
+      activityAction = 'ops.reportSpaceInspection'
+      activityTarget = result.run?.host ? `${result.run.host} · 空间与飞书巡检` : '空间与飞书巡检'
+      return await success(result)
+    }
     if (body?.action === 'ops.reportAgentDispatch') {
       const dispatchToken = String(request.headers['x-vf-dispatch-token'] || '').trim()
       const payload = body.input && typeof body.input === 'object' ? body.input : body
@@ -2098,6 +2110,44 @@ export async function api(request, response) {
         monitor: await readOpsMonitor({ actorId: actor.id, actor }),
       })
     }
+    if (body.action === 'ops.saveSpaceInspectionConfig') {
+      assertModuleAccess(actor, 'monitor')
+      assertOpsControlAccess(actor)
+      const spaceInspection = await saveSpaceInspectionConfig(body.input, actor)
+      activityTarget = spaceInspection.schedule?.enabled
+        ? `开启每周定时巡检（${spaceInspection.schedule.label}）`
+        : '暂停每周定时巡检'
+      return await success({
+        ok: true,
+        spaceInspection,
+        monitor: await readOpsMonitor({ actorId: actor.id, actor }),
+      })
+    }
+    if (body.action === 'ops.triggerSpaceInspection') {
+      assertModuleAccess(actor, 'monitor')
+      assertOpsControlAccess(actor)
+      const result = await triggerSpaceInspection(body.input, actor, {
+        onWakeWorker: notifyWorkerTogglesUpdated,
+      })
+      activityTarget = result.executedLocally ? '本机磁盘与飞书空间体检' : '派发值班机空间体检'
+      return await success({
+        ...result,
+        monitor: await readOpsMonitor({ actorId: actor.id, actor }),
+      })
+    }
+    if (body.action === 'ops.executeSafeCacheCleanup') {
+      assertModuleAccess(actor, 'monitor')
+      assertOpsControlAccess(actor)
+      const result = await executeSafeCacheCleanup(body.input, actor, {
+        onWakeWorker: notifyWorkerTogglesUpdated,
+      })
+      const freedMb = Math.round(((result.cleanupResult?.freedBytes || 0) / (1024 * 1024)) * 10) / 10
+      activityTarget = result.executedLocally ? `释放安全白名单缓存 ${freedMb} MB` : '派发值班机安全缓存清理'
+      return await success({
+        ...result,
+        monitor: await readOpsMonitor({ actorId: actor.id, actor }),
+      })
+    }
     if (body.action === 'skills.save') {
       assertModuleAccess(actor, 'skills')
       try {
@@ -2763,6 +2813,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     hotBoard.schedule()
     void loadData().then(({ data }) => recoverPendingPlaybacks(data, persistPlaybackResult)).catch(() => {})
     setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
+    startWeeklySpaceInspectionScheduler({ onWakeWorker: notifyWorkerTogglesUpdated })
 
   })
 }

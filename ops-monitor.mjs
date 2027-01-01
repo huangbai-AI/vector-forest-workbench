@@ -9,6 +9,7 @@ import { canonicalPostKey, favoriteKey } from './src/favorite-rules.js'
 import { cloud, fail, getDataDirectory, readJson, storagePrefix, writeJson } from './storage.mjs'
 import { isTosEnabled, listAllObjects } from './volc-tos.mjs'
 import { readDeviceNodesSnapshot, readDutyDesiredToggles } from './device-nodes.mjs'
+import { readPendingRemoteSpaceRequest, readSpaceInspectionSnapshot } from './weekly-space-inspection.mjs'
 
 const monitorPath = storagePrefix + 'ops-monitor.json'
 const configPath = storagePrefix + 'weekly-hot-config.json'
@@ -7291,7 +7292,8 @@ export async function pollWorkerCommands(input = {}, { signal = null, nowMs = Da
   const pollWorkerId = cleanIdentifier(input?.workerId, 60, '')
   const onlyReadOnly = Boolean(input?.onlyReadOnly)
   const firstClaim = await claimPendingControlCommands(nowMs, signal, pollWorkerId, onlyReadOnly)
-  if (firstClaim.demoted || firstClaim.commands.length > 0 || firstClaim.hasQueuedTask || firstClaim.hasUnnotifiedReset) {
+  const firstSpaceReq = onlyReadOnly ? null : await readPendingRemoteSpaceRequest(nowMs).catch(() => null)
+  if (firstClaim.demoted || firstClaim.commands.length > 0 || firstClaim.hasQueuedTask || firstClaim.hasUnnotifiedReset || firstSpaceReq) {
     return {
       ok: true,
       commands: firstClaim.commands,
@@ -7299,6 +7301,7 @@ export async function pollWorkerCommands(input = {}, { signal = null, nowMs = Da
       ...(firstClaim.accountResets.length > 0 ? { accountResets: firstClaim.accountResets } : {}),
       ...(firstClaim.desiredToggles ? { desiredToggles: firstClaim.desiredToggles } : {}),
       ...(firstClaim.demoted ? { demoted: true } : {}),
+      ...(firstSpaceReq ? { spaceInspectionRequest: firstSpaceReq } : {}),
     }
   }
   const waitMs = Math.max(0, Math.min(25000, safeNonNegInt(input?.waitMs, 0)))
@@ -7330,7 +7333,9 @@ export async function pollWorkerCommands(input = {}, { signal = null, nowMs = Da
   if (signal?.aborted) {
     return { ok: true, commands: [], hasQueuedTask: false, accountResets: [] }
   }
-  const secondClaim = await claimPendingControlCommands(Date.now(), signal, pollWorkerId, onlyReadOnly)
+  const secondNowMs = Date.now()
+  const secondClaim = await claimPendingControlCommands(secondNowMs, signal, pollWorkerId, onlyReadOnly)
+  const secondSpaceReq = onlyReadOnly ? null : await readPendingRemoteSpaceRequest(secondNowMs).catch(() => null)
   return {
     ok: true,
     commands: secondClaim.commands,
@@ -7338,6 +7343,7 @@ export async function pollWorkerCommands(input = {}, { signal = null, nowMs = Da
     ...(secondClaim.accountResets.length > 0 ? { accountResets: secondClaim.accountResets } : {}),
     ...(secondClaim.desiredToggles ? { desiredToggles: secondClaim.desiredToggles } : {}),
     ...(secondClaim.demoted ? { demoted: true } : {}),
+    ...(secondSpaceReq ? { spaceInspectionRequest: secondSpaceReq } : {}),
   }
 }
 
@@ -8102,7 +8108,11 @@ function evaluateMacminiHostView(data, workerView, nowMs = Date.now(), config = 
 }
 
 async function formatMonitorView(data, { limit = DEFAULT_Returned_RUNS, nowMs = Date.now(), config = null, actorId = '', actor = null, activeDealsSummary = null } = {}) {
-  const deviceNodes = await readDeviceNodesSnapshot(nowMs)
+  const canControl = canControlOps(actor)
+  const [deviceNodes, spaceInspection] = await Promise.all([
+    readDeviceNodesSnapshot(nowMs),
+    readSpaceInspectionSnapshot({ canManage: canControl, nowMs }),
+  ])
   const runs = Array.isArray(data?.runs) ? data.runs : []
   const overdueAlert = evaluateOverdueAlert(data, nowMs, config)
   const workerState = evaluateWorkerStatus(data, nowMs, config)
@@ -8147,8 +8157,8 @@ async function formatMonitorView(data, { limit = DEFAULT_Returned_RUNS, nowMs = 
   }
 
   return {
-    revision: (Number(data?.revision) || 0) + (Number(deviceNodes?.revision) || 0),
-    canControlOps: canControlOps(actor),
+    revision: (Number(data?.revision) || 0) + (Number(deviceNodes?.revision) || 0) + (Number(spaceInspection?.revision) || 0),
+    canControlOps: canControl,
     unresolvedErrorCount,
     hasUnresolvedError: unresolvedErrorCount > 0,
     warningCount,
@@ -8174,6 +8184,7 @@ async function formatMonitorView(data, { limit = DEFAULT_Returned_RUNS, nowMs = 
     agentDispatches: deviceNodes.agentDispatches,
     serverStatus,
     storageStatus,
+    spaceInspection,
     queue: workerState.queue,
     controlCommands: (Array.isArray(data?.controlCommands) ? data.controlCommands : [])
       .slice(0, MAX_STORED_CONTROL_COMMANDS)
