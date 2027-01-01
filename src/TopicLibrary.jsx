@@ -403,6 +403,101 @@ function TopicThumbBox({ item, index = 999, isTopic, isImageNote, isRepoNote = f
   )
 }
 
+function LinkedReferenceMiniCard({
+  refCard,
+  note = null,
+  index = 0,
+  showBorrowPoint = false,
+  onPlayThumb,
+  onOpenDetail,
+}) {
+  const sources = useMemo(
+    () => resolveTopicCoverSources(refCard),
+    [refCard?.id, refCard?.hasThumb, refCard?.thumbKey, refCard?.thumbUrl, refCard?.thumbnail, refCard?.thumbPreview, refCard?.thumbUpdatedAt],
+  )
+  const [attempt, setAttempt] = useState(0)
+  const [hdFailed, setHdFailed] = useState(false)
+  useEffect(() => {
+    setAttempt(0)
+    setHdFailed(false)
+  }, [refCard?.id, sources.directSrc, sources.fallbackSrc])
+
+  const activeSrc = resolveCoverAttemptUrl(sources, attempt)
+  const canShowImg = Boolean(sources.hasHighResCandidate && activeSrc && !hdFailed)
+  const isImage = refCard?.mediaType === 'image'
+  const isRepo = refCard?.mediaType === 'repo' || isOpenSourceTopic(refCard)
+  const playableVideo = isPlayableTopicMedia(refCard)
+  const plat = sourceLabel(refCard?.url, refCard)
+  const refTitle = resolveDisplayTopicTitle(refCard) || refCard?.title || '参考素材'
+  const roleLabel = note?.role || `参考 ${index + 1}`
+  const likesText = refCard?.likesLabel || formatLikes(refCard?.likes)
+
+  return (
+    <div className="topic-linked-ref-card">
+      <button
+        type="button"
+        className="topic-linked-ref-thumb"
+        aria-label={`播放${roleLabel}：${plat} ${refTitle}`}
+        title={playableVideo ? '点击直接站内播放预览' : '点击打开预览'}
+        onClick={e => {
+          e.stopPropagation()
+          onPlayThumb?.(refCard)
+        }}
+      >
+        {sources.previewSrc && !canShowImg && (
+          <span
+            className="topic-linked-ref-lqip"
+            style={{ backgroundImage: `url("${sources.previewSrc}")` }}
+          />
+        )}
+        {canShowImg ? (
+          <img
+            src={activeSrc}
+            alt={refTitle}
+            loading="lazy"
+            decoding="async"
+            onError={() => {
+              if (attempt < COVER_RETRY_DELAYS_MS.length) {
+                setAttempt(a => a + 1)
+              } else {
+                setHdFailed(true)
+              }
+            }}
+          />
+        ) : !sources.previewSrc ? (
+          <span className="topic-linked-ref-fallback">
+            {isImage ? <ImageIcon size={14}/> : isRepo ? <Layers size={14}/> : <Film size={14}/>}
+          </span>
+        ) : null}
+        <span className="topic-linked-ref-play-badge" aria-hidden="true">
+          {isImage ? <ImageIcon size={10}/> : (isRepo && !playableVideo) ? <Layers size={10}/> : <Play size={10} fill="currentColor"/>}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        className="topic-linked-ref-body"
+        aria-label={`查看参考拆解详情：${plat} ${refTitle}`}
+        title="点击查看该条参考完整拆解详情"
+        onClick={e => {
+          e.stopPropagation()
+          onOpenDetail?.(refCard)
+        }}
+      >
+        <span className="topic-linked-ref-meta">
+          <em className="topic-linked-ref-role">{roleLabel}</em>
+          <span className="topic-linked-ref-plat">{plat}</span>
+          {likesText && <span className="topic-linked-ref-likes">{isRepo ? '★' : '♥'} {likesText}</span>}
+        </span>
+        <strong className="topic-linked-ref-title">{refTitle}</strong>
+        {showBorrowPoint && note?.borrowPoint && (
+          <span className="topic-linked-ref-borrow">{sanitizeTopicWording(note.borrowPoint)}</span>
+        )}
+      </button>
+    </div>
+  )
+}
+
 function TopicRecommendationsPanel({ item, user, postAction, dark = false }) {
   const ownManual = ownManualRecommendation(item, user)
   const [editing, setEditing] = useState(false)
@@ -595,7 +690,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const [visibleLimit, setVisibleLimit] = useState(PAGE_BATCH_SIZE)
   const [expandedSummaryIds, setExpandedSummaryIds] = useState(() => new Set())
   const [selectedId, setSelectedId] = useState(null)
+  const [detailReturnTopicId, setDetailReturnTopicId] = useState(null)
   const [playingId, setPlayingId] = useState(null)
+  const [playingParentTopicId, setPlayingParentTopicId] = useState(null)
   const mediaCache = useRef(new Map())
   const [enrichingId, setEnrichingId] = useState('')
   const pendingOwnWatchRef = useRef(new Set())
@@ -631,11 +728,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const [editError, setEditError] = useState('')
   const favInflightChainsRef = useRef(new Map())
 
-  // 本周选题分析总结简报状态（默认展开有待审阅候选的当前周简报，支持折叠、一键采纳与微调后采纳）
-  const [briefCollapsed, setBriefCollapsed] = useState(false)
+  // 本周选题分析总结简报状态（有未处理候选时默认展开，全部处理完自动收起成单行窄条，同时保留手动展开/收起覆盖）
+  const [briefCollapseOverrides, setBriefCollapseOverrides] = useState({})
   const [showDismissedProposals, setShowDismissedProposals] = useState(false)
   const [summaryGenerating, setSummaryGenerating] = useState(false)
-  const [proposalBusyId, setProposalBusyId] = useState('')
+  const [proposalBusyIds, setProposalBusyIds] = useState(() => new Set())
+  const proposalBusyRef = useRef(new Set())
   const [adoptEditDraft, setAdoptEditDraft] = useState(null)
   const [adoptEditError, setAdoptEditError] = useState('')
   const [supplementBusyId, setSupplementBusyId] = useState('')
@@ -1145,6 +1243,25 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     [activeItems, targetBriefWeek],
   )
 
+  function clearBriefCollapseOverride(summaryId) {
+    if (!summaryId) return
+    setBriefCollapseOverrides(cur => {
+      const pKey = `${summaryId}:pending`
+      const dKey = `${summaryId}:done`
+      if (!(pKey in cur) && !(dKey in cur)) return cur
+      const next = { ...cur }
+      delete next[pKey]
+      delete next[dKey]
+      return next
+    })
+  }
+
+  function openLinkedRefPlayer(refCard, parentTopic = null) {
+    if (!refCard?.id) return
+    setPlayingParentTopicId(parentTopic?.id || null)
+    setPlayingId(refCard.id)
+  }
+
   async function triggerGenerateWeeklyBrief(opts = {}) {
     if (summaryGenerating) return
     setSummaryGenerating(true)
@@ -1156,7 +1273,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         weekStart: targetWk,
         ...(useRecentFallback ? { fallbackRecentWhenEmpty: true } : {}),
       })
-      setBriefCollapsed(false)
+      clearBriefCollapseOverride(res.summary?.id || activeWeeklyBrief?.id)
       setShowDismissedProposals(false)
       setNotice(`已生成 ${res.summary?.weekLabel || topicWeekLabel(targetWk)} 选题简报（共 ${res.summary?.proposals?.length || 0} 个候选提案）`)
     } catch (err) {
@@ -1166,9 +1283,16 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     }
   }
 
+  function markProposalBusy(propId, active) {
+    if (!propId) return
+    if (active) proposalBusyRef.current.add(propId)
+    else proposalBusyRef.current.delete(propId)
+    setProposalBusyIds(new Set(proposalBusyRef.current))
+  }
+
   async function handleQuickAdoptProposal(summaryObj, prop, overrides = null) {
-    if (!summaryObj?.id || !prop?.id || proposalBusyId) return false
-    setProposalBusyId(prop.id)
+    if (!summaryObj?.id || !prop?.id || proposalBusyRef.current.has(prop.id)) return false
+    markProposalBusy(prop.id, true)
     setLoadProblem('')
     setAdoptEditError('')
     try {
@@ -1177,6 +1301,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         proposalId: prop.id,
         ...(overrides || {}),
       })
+      clearBriefCollapseOverride(summaryObj.id)
       setNotice(
         res.alreadyAdopted
           ? `该提案已在「选题库」中：「${res.topic?.title || prop.title}」`
@@ -1188,13 +1313,13 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       else setLoadProblem(err.message)
       return false
     } finally {
-      setProposalBusyId('')
+      markProposalBusy(prop.id, false)
     }
   }
 
   async function handleToggleDismissProposal(summaryObj, prop, restore = false) {
-    if (!summaryObj?.id || !prop?.id || proposalBusyId) return
-    setProposalBusyId(prop.id)
+    if (!summaryObj?.id || !prop?.id || proposalBusyRef.current.has(prop.id)) return
+    markProposalBusy(prop.id, true)
     setLoadProblem('')
     try {
       await postAction('topics.dismissSummaryProposal', {
@@ -1202,10 +1327,11 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
         proposalId: prop.id,
         restore,
       })
+      clearBriefCollapseOverride(summaryObj.id)
     } catch (err) {
       setLoadProblem(err.message)
     } finally {
-      setProposalBusyId('')
+      markProposalBusy(prop.id, false)
     }
   }
 
@@ -1302,12 +1428,13 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     }
   }
 
-  function openDetailModal(itemOrId, startInEdit = false) {
+  function openDetailModal(itemOrId, startInEdit = false, returnToTopicId = null) {
     const target = typeof itemOrId === 'object'
       ? itemOrId
       : allItems.find(row => row.id === itemOrId)
     if (!target) return
     setSelectedId(target.id)
+    setDetailReturnTopicId(returnToTopicId || null)
     setSupplementErr('')
     setEditError('')
     setDetailSaveNotice('')
@@ -1323,6 +1450,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   function closeDetailModal() {
     if (editBusy) return
     setSelectedId(null)
+    setDetailReturnTopicId(null)
     setDetailEditMode(false)
     setEditItem(null)
     setEditError('')
@@ -1885,6 +2013,10 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           const activeProps = allProps.filter(p => !p.dismissedAt)
           const dismissedProps = allProps.filter(p => Boolean(p.dismissedAt))
           const adoptedCount = allProps.filter(p => p.adoptedTopicId && activeItemById.has(p.adoptedTopicId)).length
+          const pendingCount = activeProps.filter(p => !(p.adoptedTopicId && activeItemById.has(p.adoptedTopicId))).length
+          const hasPendingProposals = pendingCount > 0
+          const briefAutoKey = `${activeWeeklyBrief.id}:${hasPendingProposals ? 'pending' : 'done'}`
+          const briefCollapsed = briefCollapseOverrides[briefAutoKey] ?? !hasPendingProposals
 
           return (
             <Card className={'weekly-brief-card panel' + (briefCollapsed ? ' is-collapsed' : '')}>
@@ -1893,13 +2025,19 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   type="button"
                   className="weekly-brief-toggle-head"
                   aria-expanded={!briefCollapsed}
-                  onClick={() => setBriefCollapsed(v => !v)}
+                  onClick={() => setBriefCollapseOverrides(cur => ({
+                    ...cur,
+                    [briefAutoKey]: !briefCollapsed,
+                  }))}
                 >
                   <span className="weekly-brief-icon"><Sparkles size={15}/></span>
                   <strong>{activeWeeklyBrief.weekStart === currentWeek ? '本周选题总结简报' : '选题总结简报'} · {activeWeeklyBrief.weekLabel || topicWeekLabel(activeWeeklyBrief.weekStart)}</strong>
-                  <span className="weekly-brief-pill">
-                    分析 {activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 候选 {activeProps.length} 题
-                    {adoptedCount > 0 ? ` · 已采纳 ${adoptedCount} 题` : ''}
+                  <span className={'weekly-brief-pill' + (!hasPendingProposals && allProps.length > 0 ? ' is-all-done' : '')}>
+                    {hasPendingProposals
+                      ? `分析 ${activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 待处理 ${pendingCount} 题${adoptedCount > 0 ? ` · 已采纳 ${adoptedCount} 题` : ''}`
+                      : allProps.length > 0
+                        ? `全部已处理 · 已采纳 ${adoptedCount} 题${dismissedProps.length > 0 ? ` · 已忽略 ${dismissedProps.length} 题` : ''}`
+                        : `分析 ${activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 暂无待办提案`}
                   </span>
                   <ChevronDown size={15} className={'weekly-brief-chevron' + (briefCollapsed ? ' is-folded' : '')}/>
                 </button>
@@ -1972,12 +2110,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                                 ) : (
                                   <>
                                     <Button type="button" size="xs" variant="ghost"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => void handleToggleDismissProposal(activeWeeklyBrief, prop, false)}>
                                       暂不考虑
                                     </Button>
                                     <Button type="button" size="xs" variant="outline"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => {
                                         setAdoptEditError('')
                                         setAdoptEditDraft({
@@ -1992,9 +2130,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                                       <Pencil size={11}/>微调入库
                                     </Button>
                                     <Button type="button" size="xs"
-                                      disabled={proposalBusyId === prop.id}
+                                      disabled={proposalBusyIds.has(prop.id)}
                                       onClick={() => void handleQuickAdoptProposal(activeWeeklyBrief, prop)}>
-                                      <Check size={12}/>{proposalBusyId === prop.id ? '采纳中…' : '采纳进选题库'}
+                                      <Check size={12}/>{proposalBusyIds.has(prop.id) ? '采纳中…' : '采纳进选题库'}
                                     </Button>
                                   </>
                                 )}
@@ -2054,7 +2192,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                             <div key={dp.id} className="weekly-brief-dismissed-row">
                               <span>{sanitizeTopicWording(dp.title)}</span>
                               <Button type="button" size="xs" variant="ghost"
-                                disabled={proposalBusyId === dp.id}
+                                disabled={proposalBusyIds.has(dp.id)}
                                 onClick={() => void handleToggleDismissProposal(activeWeeklyBrief, dp, true)}>
                                 <RotateCcw size={11}/>恢复候选
                               </Button>
@@ -2239,16 +2377,24 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 )}
 
                 {isTopic && linkedRefCards.length > 0 && (
-                  <div className="topic-linked-refs-row" onClick={e => e.stopPropagation()}>
-                    <span>组合参考：</span>
-                    {linkedRefCards.slice(0, 3).map(rc => (
-                      <button key={rc.id} type="button" className="topic-linked-ref-chip"
-                        title={`${sourceLabel(rc.url, rc)} · ${resolveDisplayTopicTitle(rc) || rc.title || '参考'}`}
-                        onClick={() => openDetailModal(rc, false)}>
-                        <Film size={11}/>
-                        <span>{sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title || '参考'}</span>
-                      </button>
-                    ))}
+                  <div className="topic-linked-refs-block" onClick={e => e.stopPropagation()}>
+                    <div className="topic-linked-refs-grid">
+                      {linkedRefCards.map((rc, rIdx) => {
+                        const note = Array.isArray(item.referenceNotes)
+                          ? item.referenceNotes.find(n => n && n.topicId === rc.id)
+                          : null
+                        return (
+                          <LinkedReferenceMiniCard
+                            key={rc.id}
+                            refCard={rc}
+                            note={note}
+                            index={rIdx}
+                            onPlayThumb={targetRef => openLinkedRefPlayer(targetRef, item)}
+                            onOpenDetail={targetRef => openDetailModal(targetRef, false)}
+                          />
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -2385,11 +2531,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     </div>
 
     {/* D4：同屏视频播放 + 右侧并排展示选题描述、推荐理由与团队评论（边看边写不断播） */}
-    <Dialog.Root open={Boolean(playingItem)} onOpenChange={open => { if (!open) setPlayingId(null) }}>
+    <Dialog.Root open={Boolean(playingItem)} onOpenChange={open => { if (!open) { setPlayingId(null); setPlayingParentTopicId(null) } }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay topic-player-overlay"/>
         <Dialog.Content className="topic-player-dialog" aria-describedby={undefined}>
-          {playingItem && <>
+          {playingItem && (() => {
+            const parentTopic = playingParentTopicId ? activeItemById.get(playingParentTopicId) : null
+            const siblingRefCards = parentTopic && Array.isArray(parentTopic.referenceTopicIds)
+              ? parentTopic.referenceTopicIds.map(rid => activeItemById.get(rid)).filter(Boolean)
+              : []
+            const showSiblingSwitcher = siblingRefCards.length > 1 && siblingRefCards.some(rc => rc.id === playingItem.id)
+            return <>
             <div className="topic-player-layout">
               <div className="topic-player-stage">
                 <TopicPlayer
@@ -2421,7 +2573,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 <div className="topic-player-side-toolbar">
                   <OriginalTopicLink item={playingItem} className="topic-player-tool-btn">原帖<ArrowUpRight size={13}/></OriginalTopicLink>
                   {!playingItem.deletedAt && (
-                    <button type="button" className="topic-player-tool-btn" onClick={() => { const target = playingItem; setPlayingId(null); openDetailModal(target, true) }}>
+                    <button type="button" className="topic-player-tool-btn" onClick={() => { const target = playingItem; setPlayingId(null); setPlayingParentTopicId(null); openDetailModal(target, true) }}>
                       <Pencil size={13}/>编辑
                     </button>
                   )}
@@ -2433,6 +2585,33 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
 
                 <div className="topic-player-side-scroll">
+                  {showSiblingSwitcher && (
+                    <div className="topic-player-compare-strip">
+                      <strong>同选题关联参考对照（{siblingRefCards.findIndex(rc => rc.id === playingItem.id) + 1}/{siblingRefCards.length}）</strong>
+                      <div className="topic-player-compare-list">
+                        {siblingRefCards.map((rc, sIdx) => {
+                          const isCurrent = rc.id === playingItem.id
+                          const note = Array.isArray(parentTopic.referenceNotes)
+                            ? parentTopic.referenceNotes.find(n => n && n.topicId === rc.id)
+                            : null
+                          return (
+                            <button
+                              key={rc.id}
+                              type="button"
+                              aria-pressed={isCurrent}
+                              className={'topic-player-compare-btn' + (isCurrent ? ' is-current' : '')}
+                              onClick={() => setPlayingId(rc.id)}
+                            >
+                              <span className="topic-player-compare-role">{note?.role || `参考 ${sIdx + 1}`}</span>
+                              <span className="topic-player-compare-title">
+                                {sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title || '参考'}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                   {playingItem.description && (
                     <div className="topic-player-desc-card">
                       <strong>选题描述</strong>
@@ -2449,7 +2628,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   <TopicBreakdownBlock
                     item={playingItem}
                     dark
-                    onSelectTag={(val, mode) => { setPlayingId(null); handleTagClick(val, mode) }}
+                    onSelectTag={(val, mode) => { setPlayingId(null); setPlayingParentTopicId(null); handleTagClick(val, mode) }}
                   />
                   {renderPromotedProjectsBox(playingItem, true)}
                   <TopicRecommendationsPanel item={playingItem} user={user} postAction={postAction} dark/>
@@ -2457,7 +2636,8 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
               </aside>
             </div>
-          </>}
+          </>
+          })()}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -2532,6 +2712,15 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   </div>
 
                   <div className="topic-detail-mode-quick">
+                    {detailReturnTopicId && activeItemById.has(detailReturnTopicId) && detailReturnTopicId !== selected.id && (
+                      <button
+                        type="button"
+                        className="topic-side-btn is-compact"
+                        onClick={() => openDetailModal(activeItemById.get(detailReturnTopicId), false, null)}
+                      >
+                        ← 返回正式选题
+                      </button>
+                    )}
                     {detailSaveNotice && (
                       <span className="topic-detail-saved-pill" role="status"><Check size={12}/>{detailSaveNotice}</span>
                     )}
@@ -2657,7 +2846,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                         </Button>
                       )}
                       {(selected.mediaStatus === 'ready' || Boolean(selected.mediaKey) || Boolean(selected.embedUrl && !selectedIsRepo)) && (
-                        <Button type="button" size="sm" variant="outline" onClick={() => { const id = selected.id; closeDetailModal(); setPlayingId(id) }}>
+                        <Button type="button" size="sm" variant="outline" onClick={() => openLinkedRefPlayer(selected, null)}>
                           <Play size={13}/>{selected.mediaStatus === 'ready' || selected.mediaKey ? '播放已存视频' : '站内预览播放'}
                         </Button>
                       )}
@@ -2711,23 +2900,24 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   </div>
                 )}
 
-                {Array.isArray(selected.referenceTopicIds) && selected.referenceTopicIds.length > 0 && (
+                {selectedLinkedRefCards.length > 0 && (
                   <div className="topic-detail-box">
-                    <strong>组合参考素材（{selected.referenceTopicIds.length}）</strong>
-                    <div className="weekly-brief-refs" style={{ marginTop: 8 }}>
-                      {selected.referenceTopicIds.map(rid => {
-                        const rc = activeItemById.get(rid)
+                    <strong>组合参考素材（{selectedLinkedRefCards.length}）</strong>
+                    <div className="topic-linked-refs-grid is-in-detail" style={{ marginTop: 8 }}>
+                      {selectedLinkedRefCards.map((rc, rIdx) => {
                         const note = Array.isArray(selected.referenceNotes)
-                          ? selected.referenceNotes.find(n => n && n.topicId === rid)
+                          ? selected.referenceNotes.find(n => n && n.topicId === rc.id)
                           : null
-                        if (!rc) return null
                         return (
-                          <button key={rid} type="button" className="weekly-brief-ref-pill"
-                            onClick={() => openDetailModal(rc, false)}>
-                            <span className="weekly-brief-ref-role">{note?.role || '参考'}</span>
-                            <strong>{sourceLabel(rc.url, rc)} · {resolveDisplayTopicTitle(rc) || rc.title}</strong>
-                            {note?.borrowPoint && <span className="weekly-brief-ref-borrow">— {sanitizeTopicWording(note.borrowPoint)}</span>}
-                          </button>
+                          <LinkedReferenceMiniCard
+                            key={rc.id}
+                            refCard={rc}
+                            note={note}
+                            index={rIdx}
+                            showBorrowPoint
+                            onPlayThumb={targetRef => openLinkedRefPlayer(targetRef, selected)}
+                            onOpenDetail={targetRef => openDetailModal(targetRef, false, selected.id)}
+                          />
                         )
                       })}
                     </div>
@@ -2759,7 +2949,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     </Dialog.Root>
 
     {/* 从本周选题简报微调后采纳进正式选题库弹窗 */}
-    <Dialog.Root open={Boolean(adoptEditDraft)} onOpenChange={open => { if (!open && !proposalBusyId) setAdoptEditDraft(null) }}>
+    <Dialog.Root open={Boolean(adoptEditDraft)} onOpenChange={open => { if (!open && proposalBusyIds.size === 0) setAdoptEditDraft(null) }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay"/>
         <Dialog.Content className="dialog-content topic-modal">

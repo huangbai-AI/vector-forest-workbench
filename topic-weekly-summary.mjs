@@ -1137,6 +1137,7 @@ export async function adoptWeeklySummaryProposal(input = {}, actor) {
       propObj.adoptedBy = { id: actor.id, name: actor.name }
       propObj.dismissedAt = null
       sumObj.updatedAt = nowIso
+      data.summaries.sort((a, b) => String(b.weekStart || '').localeCompare(String(a.weekStart || '')))
       data.revision = (Number(data.revision) || 0) + 1
       await writeJson(summariesPath, data, etag)
     }
@@ -1171,6 +1172,7 @@ export async function dismissWeeklySummaryProposal(input = {}, actor) {
     if (!propObj) fail('找不到对应的候选选题提案', 404)
     propObj.dismissedAt = restore ? null : new Date().toISOString()
     sumObj.updatedAt = new Date().toISOString()
+    data.summaries.sort((a, b) => String(b.weekStart || '').localeCompare(String(a.weekStart || '')))
     data.revision = (Number(data.revision) || 0) + 1
     await writeJson(summariesPath, data, etag)
     return {
