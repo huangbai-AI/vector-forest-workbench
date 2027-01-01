@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f4f5f7" />
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" href="/brand-icon.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>下载向量森林客户端 · 安卓 / iOS / macOS</title>
   <style>
@@ -81,6 +81,7 @@
     }
     .card-head strong { font-size: 15.5px; font-weight: 660; }
     .badge {
+      flex: none;
       font-size: 11px;
       font-weight: 600;
       padding: 2px 8px;
@@ -105,7 +106,7 @@
       align-items: center;
       justify-content: center;
       gap: 7px;
-      height: 42px;
+      min-height: 44px;
       padding: 0 16px;
       border-radius: 11px;
       background: #f3f4f6;
@@ -117,11 +118,6 @@
       transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
     }
     .btn:active { transform: scale(0.97); }
-    .btn.disabled {
-      opacity: 0.55;
-      pointer-events: none;
-      cursor: not-allowed;
-    }
     .card.recommended .btn, .btn.primary {
       background: #171717;
       border-color: #171717;
@@ -134,14 +130,23 @@
       padding-top: 4px;
     }
     .foot a { color: #171717; font-weight: 560; text-decoration: none; }
+    @media (prefers-color-scheme: dark) {
+      :root { color-scheme: dark; background: #101214; color: #fafafa; }
+      .hero, .card { background: #1a1c1e; border-color: #34373b; }
+      .sub, .desc, .steps, .foot { color: #b9bfc6; }
+      .foot a { color: #fff; }
+      .btn, .badge { background: #292d30; color: #f6f7f8; border-color: #44484c; }
+      .card.recommended { border-color: #f6f7f8; box-shadow: none; }
+      .card.recommended .btn, .card.recommended .badge { background: #f6f7f8; color: #171717; }
+    }
   </style>
 </head>
 <body>
   <main class="wrap">
     <section class="hero">
-      <div class="app-icon"><img src="/apple-touch-icon.png" alt="向量森林" /></div>
+      <div class="app-icon"><img src="/brand-icon.png" alt="" /></div>
       <h1>向量森林 · 项目工作台</h1>
-      <p class="sub">团队独立客户端下载 · 手机端与电脑端实时同步数据，同一账号可多设备同时在线。</p>
+      <p class="sub">用同一账号登录，手机和电脑会自动同步数据。</p>
       <div id="wechat-tip" class="wechat-tip">检测到当前在微信内置浏览器中打开：请点击右上角 <strong>「··· → 在默认浏览器中打开」</strong> 以直接下载安装独立 App。</div>
     </section>
 
@@ -150,16 +155,16 @@
         <strong>安卓手机客户端</strong>
         <span class="badge" data-badge>Android APK</span>
       </div>
-      <p class="desc">原生独立安装包（支持华为鸿蒙 4、小米澎湃、OPPO、vivo、三星等安卓 7—15+ 机型），支持相册上传视频与报销凭证、持久保持登录。</p>
+      <p class="desc">支持安卓 7–15 和鸿蒙 4，可从相册上传视频和报销凭证。</p>
       <a class="btn" href="/downloads/workbench-android.apk">下载安卓独立安装包 (.apk)</a>
     </section>
 
     <section id="card-ios" class="card">
       <div class="card-head">
-        <strong>苹果 iPhone / iPad 客户端</strong>
+        <strong>iPhone 和 iPad</strong>
         <span class="badge" data-badge>iOS 描述文件</span>
       </div>
-      <p class="desc">独立全屏桌面应用安装包（无浏览器地址栏，完整适配灵动岛与全面屏手势）：</p>
+      <p class="desc">安装后可从主屏幕全屏打开工作台。</p>
       <ol class="steps">
         <li>使用 <strong>Safari 浏览器</strong>点击下方按钮，弹窗点「允许」</li>
         <li>打开系统<strong>「设置 → 已下载描述文件 → 安装」</strong>即可生成桌面 App</li>
@@ -172,7 +177,7 @@
         <strong>macOS 桌面客户端</strong>
         <span class="badge" data-badge>Apple / Intel 通用</span>
       </div>
-      <p class="desc">支持 macOS 12 及以上系统，内置本机 ChatGPT / 反重力 / LibTV CLI 零费用桥接。</p>
+      <p class="desc">支持 macOS 12 及以上版本，可连接本机的 ChatGPT、Antigravity 和 LibTV。</p>
       <a class="btn" href="/downloads/workbench-macos.dmg">下载 Mac 桌面安装包 (.dmg)</a>
     </section>
 
@@ -198,7 +203,7 @@
         if (el) {
           el.classList.add('recommended');
           var badge = el.querySelector('[data-badge]');
-          if (badge) badge.textContent = '推荐当前设备安装';
+          if (badge) badge.textContent = '推荐当前设备';
           el.parentNode.insertBefore(el, el.parentNode.children[1]);
         }
       }
@@ -213,9 +218,11 @@
       fetch(pair[1], { method: 'HEAD' }).then(function (res) {
         var ct = (res.headers.get('content-type') || '').toLowerCase();
         if (!res.ok || ct.indexOf('text/html') >= 0 || ct.indexOf('text/plain') >= 0) {
-          link.classList.add('disabled');
-          link.removeAttribute('href');
-          link.textContent = '当前服务器暂未发布该安装包';
+          card.classList.remove('recommended');
+          card.querySelector('[data-badge]').textContent = '暂未上架';
+          var steps = card.querySelector('.steps');
+          if (steps) steps.remove();
+          link.remove();
         }
       }).catch(function () {});
     });

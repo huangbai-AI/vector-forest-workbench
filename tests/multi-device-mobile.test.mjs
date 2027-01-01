@@ -67,7 +67,7 @@ test('手机端 PWA 安装清单、图标比例与移动端全屏元数据齐全
 })
 
 test('网页标签、安装描述文件与安卓桌面图标引用工作台品牌资源', async () => {
-  for (const file of ['index.html', 'src/design/index.html']) {
+  for (const file of ['index.html', 'src/design/index.html', 'public/download.html']) {
     const html = await readFile(join(root, file), 'utf8')
     const icons = html.match(/<link rel="icon"[^>]*>/g)
     assert.equal(icons?.length, 1)
