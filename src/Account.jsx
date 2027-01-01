@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPageStore } from './page-data.js'
+import { isUserSuperAdmin } from './modules.js'
 import { bindPageStorePersistence, clearUserPageCache, hydratePageStore } from './page-cache.js'
 import { cancelPendingTopicCoverPreloads } from './topic-cover-preloader.js'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -113,7 +114,7 @@ async function accountAction(action, input = {}) {
 export function AccountProvider({ children }) {
   const [user, setUser] = useState(undefined)
   const [policy, setPolicy] = useState({ inviteOnly: false, inviteRequired: false })
-  const [canManageTeamState, setCanManageTeamState] = useState(false)
+  const canManageTeam = isUserSuperAdmin(user)
   const [theme, setThemeState] = useState(readInitialTheme)
   const [hostScheme, setHostScheme] = useState(readHostInjectedScheme)
   const [systemDark, setSystemDark] = useState(() => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches))
@@ -121,6 +122,7 @@ export function AccountProvider({ children }) {
   const pages = useMemo(createPageStore, [user?.id, user?.roleId, user?.roleName, user?.isSuperAdmin, moduleAccess])
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState('login')
+  const showTeam = mode === 'team' && canManageTeam
 
   const isDark = hostScheme ? hostScheme === 'dark' : (theme === 'system' ? systemDark : theme === 'dark')
 
@@ -255,8 +257,8 @@ export function AccountProvider({ children }) {
   }, [user])
 
   const dialogTitle = mode === 'activity'
-    ? '操作记录'
-    : mode === 'team'
+    ? (canManageTeam ? '操作记录' : '我的操作记录')
+    : showTeam
       ? '团队成员与邀请'
       : mode === 'editProfile'
         ? '修改个人资料'
@@ -267,9 +269,9 @@ export function AccountProvider({ children }) {
             : '登录工作台'
 
   const dialogDesc = mode === 'activity'
-    ? '查看团队成员的新建、修改、提审与登录动态。'
-    : mode === 'team'
-      ? '团队成员平级协作，可查看成员名单、生成或作废邀请码，以及管理访问状态。'
+    ? (canManageTeam ? '查看团队成员的新建、修改、提审与登录动态。' : '查看自己的新建、修改、提审与登录记录。')
+    : showTeam
+      ? '查看团队成员，生成或作废邀请码，管理成员的访问权限。'
       : mode === 'editProfile'
         ? '修改你在团队中显示的姓名或更新登录密码。'
         : user
@@ -283,14 +285,14 @@ export function AccountProvider({ children }) {
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay account-overlay"/>
-        <Dialog.Content className={'dialog-content account-dialog' + (['activity', 'team'].includes(mode) ? ' account-activity-dialog' : '')}>
+        <Dialog.Content className={'dialog-content account-dialog' + (mode === 'activity' || showTeam ? ' account-activity-dialog' : '')}>
           <div className="dialog-head">
             <Dialog.Title>{dialogTitle}</Dialog.Title>
             <Dialog.Description>{dialogDesc}</Dialog.Description>
           </div>
           <Dialog.Close className="icon-button dialog-close" aria-label="关闭账号窗口"><X size={16}/></Dialog.Close>
-          {mode === 'activity' && user ? <ActivityLog onBack={() => setMode('profile')}/>
-            : mode === 'team' && user ? <TeamAccessPanel currentUser={user} onCanManageChange={setCanManageTeamState} onBack={() => setMode('profile')}/>
+          {mode === 'activity' && user ? <ActivityLog key={user.id + ':' + canManageTeam} canViewTeam={canManageTeam} onBack={() => setMode('profile')}/>
+            : showTeam ? <TeamAccessPanel key={user.id} currentUser={user} onBack={() => setMode('profile')}/>
             : mode === 'editProfile' && user ? <EditProfileForm user={user} onBack={() => setMode('profile')} onUpdated={nextUser => { setUser(nextUser); setMode('profile') }}/>
             : user ? <Profile user={user} theme={theme} setTheme={setTheme} showEdit={() => setMode('editProfile')} showActivity={() => setMode('activity')} showTeam={() => setMode('team')} onSignedOut={() => { const prevId = user?.id; clearInitialWorkbenchPrefetch(); setSessionHint(false); if (prevId) void clearUserPageCache(prevId); setUser(null); setOpen(false) }}/>
             : <AccountForm key={mode} register={mode === 'register'} policy={policy} changeMode={() => setMode(mode === 'register' ? 'login' : 'register')} onSignedIn={account => { clearInitialWorkbenchPrefetch(); setSessionHint(true); setUser(account); setOpen(false) }}/>}
@@ -380,8 +382,8 @@ function Profile({ user, theme, setTheme, showEdit, showActivity, showTeam, onSi
       </div>
     </div>
     <Button variant="outline" onClick={showEdit}><Pencil size={15}/>修改姓名与密码</Button>
-    <Button variant="outline" onClick={showActivity}><History size={15}/>操作记录</Button>
-    <Button variant="outline" onClick={showTeam}><ShieldCheck size={15}/>团队成员与邀请</Button>
+    <Button variant="outline" onClick={showActivity}><History size={15}/>{isUserSuperAdmin(user) ? '操作记录' : '我的操作记录'}</Button>
+    {isUserSuperAdmin(user) && <Button variant="outline" onClick={showTeam}><ShieldCheck size={15}/>团队成员与邀请</Button>}
     <Button variant="ghost" disabled={busy} onClick={async () => {
       setBusy(true); setError('')
       try { await accountAction('account.signOut'); onSignedOut() }
@@ -394,6 +396,7 @@ function Profile({ user, theme, setTheme, showEdit, showActivity, showTeam, onSi
 
 function EditProfileForm({ user, onBack, onUpdated }) {
   const [name, setName] = useState(user.name || '')
+  const [editingPassword, setEditingPassword] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -407,7 +410,7 @@ function EditProfileForm({ user, onBack, onUpdated }) {
     try {
       const res = await accountAction('account.updateProfile', {
         name: name.trim(),
-        ...(newPassword ? { currentPassword, newPassword } : {}),
+        ...(editingPassword ? { currentPassword, newPassword } : {}),
       })
       setNotice('个人资料已更新')
       setCurrentPassword('')
@@ -427,19 +430,30 @@ function EditProfileForm({ user, onBack, onUpdated }) {
     <label>显示姓名
       <input value={name} onChange={e => setName(e.target.value)} maxLength={40} placeholder="团队里怎么称呼你" required/>
     </label>
-    <label>当前密码（仅修改密码时必填）
-      <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} autoComplete="current-password" placeholder="不改密码请留空"/>
-    </label>
-    <label>新密码（选填，至少 8 位）
-      <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="不改密码请留空"/>
-    </label>
+    <Button type="button" variant="ghost" className="account-password-toggle"
+      aria-expanded={editingPassword} disabled={busy} onClick={() => {
+        setEditingPassword(!editingPassword)
+        setError('')
+        setCurrentPassword('')
+        setNewPassword('')
+      }}>
+      <KeyRound size={15}/>修改密码<ChevronUp size={15}/>
+    </Button>
+    {editingPassword && <>
+      <label>当前密码
+        <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} autoComplete="current-password" required/>
+      </label>
+      <label>新密码
+        <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={128} placeholder="至少 8 位" required/>
+      </label>
+    </>}
     {notice && <p className="account-notice" role="status"><Check size={14}/>{notice}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
-    <Button type="submit" disabled={busy || (!newPassword && name.trim() === user.name)}>{busy ? '正在保存…' : '保存修改'}</Button>
+    <Button type="submit" disabled={busy || !name.trim() || (!editingPassword && name.trim() === user.name)}>{busy ? '正在保存…' : '保存修改'}</Button>
   </form>
 }
 
-function TeamAccessPanel({ currentUser, onCanManageChange, onBack }) {
+function TeamAccessPanel({ currentUser, onBack }) {
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -453,7 +467,6 @@ function TeamAccessPanel({ currentUser, onCanManageChange, onBack }) {
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || '无法读取团队成员列表')
       setState(data)
-      onCanManageChange?.(Boolean(data.canManage))
     } catch (e) { setError(e.message) }
     finally { setBusy(false) }
   }
@@ -506,16 +519,6 @@ function TeamAccessPanel({ currentUser, onCanManageChange, onBack }) {
     finally { setBusy(false) }
   }
 
-  async function changeRole(member, role) {
-    setBusy(true); setError(''); setNotice('')
-    try {
-      await accountAction('account.setAccess', { accountId: member.id, role })
-      setNotice(`已将 ${member.name} 设为${roleLabel(role)}`)
-      await load()
-    } catch (e) { setError(e.message) }
-    finally { setBusy(false) }
-  }
-
   return <div className="account-activity">
     <div className="account-activity-toolbar">
       <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft size={14}/>返回账号</Button>
@@ -559,8 +562,8 @@ function TeamAccessPanel({ currentUser, onCanManageChange, onBack }) {
   </div>
 }
 
-function ActivityLog({ onBack }) {
-  const [mine, setMine] = useState(false)
+function ActivityLog({ canViewTeam, onBack }) {
+  const [mine, setMine] = useState(!canViewTeam)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -593,10 +596,10 @@ function ActivityLog({ onBack }) {
   return <div className="account-activity">
     <div className="account-activity-toolbar">
       <Button size="sm" variant="ghost" onClick={onBack}><ArrowLeft size={14}/>返回账号</Button>
-      <div className="tabs">
+      {canViewTeam && <div className="tabs">
         <button type="button" aria-pressed={!mine} className={!mine ? 'active' : ''} onClick={() => setMine(false)}>全部成员</button>
         <button type="button" aria-pressed={mine} className={mine ? 'active' : ''} onClick={() => setMine(true)}>只看我的</button>
-      </div>
+      </div>}
       <span>{result?.total ?? '—'} 条</span>
     </div>
     {error && <div role="alert" className="form-error account-error-row"><span>{error}</span><Button size="xs" variant="outline" onClick={() => load(0, mine)}>重新读取</Button></div>}

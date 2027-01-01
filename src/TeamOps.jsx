@@ -133,7 +133,9 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
   const [purpose, setPurpose] = useState('')
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(() => todayDate())
-  const [file, setFile] = useState(null)
+  const [receipts, setReceipts] = useState({})
+  const file = receipts[mode]
+  const setFile = value => setReceipts(current => ({ ...current, [mode]: value }))
   const [preview, setPreview] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [copiedKey, setCopiedKey] = useState('')
@@ -206,7 +208,7 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
       setReason('')
       setPurpose('')
       setAmount('')
-      setFile(null)
+      setReceipts({})
     } catch (err) {
       setError(err.message)
     } finally {
@@ -260,8 +262,8 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
       </div>
       <form className="ops-form" onSubmit={submitExpense}>
         <div className="tabs ops-mode-tabs" role="tablist" aria-label="报销类型">
-          <button type="button" className={mode === 'invoice' ? 'active' : ''} aria-pressed={mode === 'invoice'} onClick={() => { if (mode === 'invoice') return; setMode('invoice'); setFile(null); setError('') }}>有发票</button>
-          <button type="button" className={mode === 'no-invoice' ? 'active' : ''} aria-pressed={mode === 'no-invoice'} onClick={() => { if (mode === 'no-invoice') return; setMode('no-invoice'); setFile(null); setError('') }}>无发票</button>
+          <button type="button" disabled={submitting} className={mode === 'invoice' ? 'active' : ''} aria-pressed={mode === 'invoice'} onClick={() => { if (mode === 'invoice') return; setMode('invoice'); setError('') }}>有发票</button>
+          <button type="button" disabled={submitting} className={mode === 'no-invoice' ? 'active' : ''} aria-pressed={mode === 'no-invoice'} onClick={() => { if (mode === 'no-invoice') return; setMode('no-invoice'); setError('') }}>无发票</button>
         </div>
 
         <div className="ops-upload-field">
@@ -278,7 +280,7 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
                 <strong>{file.name}</strong>
                 <small>{(file.size / 1024).toFixed(0)} KB</small>
               </div>
-              <Button type="button" size="icon-sm" variant="ghost" aria-label="移除附件" onClick={() => setFile(null)}><X size={15}/></Button>
+              <Button type="button" size="icon-sm" variant="ghost" aria-label="移除附件" disabled={submitting} onClick={() => setFile(null)}><X size={15}/></Button>
             </div> : <>
               {mode === 'invoice' ? <Upload size={20}/> : <ImagePlus size={20}/>}
               <span>{mode === 'invoice' ? '点击或拖拽上传发票（PDF / JPG / PNG）' : '点击或拖拽上传交易截图（JPG / PNG）'}</span>
@@ -290,11 +292,6 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
         <label className="ops-field">
           <span>物品名称 *</span>
           <input value={item} maxLength={120} placeholder="例如：镜头滤镜 / 麦克风防风毛套 / 会员订阅" onChange={e => setItem(e.target.value)} required/>
-        </label>
-
-        <label className="ops-field">
-          <span>购买原因（选填）</span>
-          <input value={reason} maxLength={500} placeholder="例如：现有设备无法满足夜间拍摄需求" onChange={e => setReason(e.target.value)}/>
         </label>
 
         <label className="ops-field">
@@ -312,6 +309,11 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
             <input type="date" value={date} onChange={e => setDate(e.target.value)}/>
           </label>
         </div>
+
+        <label className="ops-field">
+          <span>购买原因（选填）</span>
+          <input value={reason} maxLength={500} placeholder="例如：现有设备无法满足夜间拍摄需求" onChange={e => setReason(e.target.value)}/>
+        </label>
 
         {error && <p className="form-error" role="alert">{error}</p>}
         <Button type="submit" disabled={submitting}><Receipt size={15}/>{submitting ? '提交中…' : '提交报销'}</Button>
@@ -417,15 +419,15 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
   const effectiveEndDate = crossDay ? endDate : startDate
   const interval = attendanceInterval(startDate, startTime, effectiveEndDate, endTime)
   const hours = manualHours ?? interval.hours ?? ''
+  const timeError = interval.error || (Number(hours) > interval.hours ? '实际时长不能超过起止时间的间隔' : '')
 
   async function submitAttendance(e) {
     e.preventDefault()
     if (submitting) return
     setError('')
-    if (!reportType) { setError('请选择上报项目'); return }
-    if (interval.error) { setError(interval.error); return }
+    if (!reportType) { setError('请选择填报类型'); return }
+    if (timeError) return
     if (!hours || Number(hours) <= 0) { setError('请填写大于 0 的实际时长（小时）'); return }
-    if (Number(hours) > interval.hours) { setError('实际时长不能超过起止时间的间隔'); return }
     setSubmitting(true)
     try {
       const res = await fetch('/api/workbench', {
@@ -506,37 +508,46 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
         </label>
 
         <div className="ops-field">
-          <span>开始时间 *</span>
-          <div className="ops-row-2">
-            <input type="date" aria-label="开始日期" value={startDate} onChange={e => { setStartDate(e.target.value); setManualHours(null) }} required/>
-            <input type="time" aria-label="开始时分" value={startTime} onChange={e => { setStartTime(e.target.value); setManualHours(null) }} required/>
+          <div className="ops-field-head">
+            <label htmlFor="attendance-start">{crossDay ? '开始日期' : '日期'} *</label>
+            <label className="ops-inline-check">
+              <input type="checkbox" checked={crossDay} onChange={e => { setCrossDay(e.target.checked); setEndDate(startDate) }}/>
+              <span>跨天</span>
+            </label>
           </div>
+          <input id="attendance-start" type="date" aria-label="开始日期" value={startDate} onChange={e => setStartDate(e.target.value)} required/>
+        </div>
+        {crossDay && <label className="ops-field">
+          <span>结束日期 *</span>
+          <input type="date" aria-label="结束日期" value={endDate} min={startDate} onChange={e => setEndDate(e.target.value)} required/>
+        </label>}
+        <div className="ops-row-2 ops-time-row">
+          <label className="ops-field">
+            <span>开始时间 *</span>
+            <input type="time" aria-label="开始时分" value={startTime} onChange={e => setStartTime(e.target.value)} required/>
+          </label>
+          <label className="ops-field">
+            <span>结束时间 *</span>
+            <input type="time" aria-label="结束时分" value={endTime} onChange={e => setEndTime(e.target.value)} required/>
+          </label>
         </div>
 
         <div className="ops-field">
           <div className="ops-field-head">
-            <span>结束时间 *</span>
-            <label className="ops-inline-check">
-              <input type="checkbox" checked={crossDay} onChange={e => { setCrossDay(e.target.checked); setEndDate(startDate); setManualHours(null) }}/>
-              <span>跨天</span>
-            </label>
+            <label htmlFor="actual-hours">实际时长（小时）*</label>
+            {!interval.error && <small className="ops-hint">时间跨度 {interval.hours} 小时</small>}
           </div>
-          <div className="ops-row-2">
-            {crossDay ? (
-              <input type="date" aria-label="结束日期" value={endDate} min={startDate} onChange={e => { setEndDate(e.target.value); setManualHours(null) }} required/>
-            ) : (
-              <input type="text" aria-label="结束日期（默认同开始日期）" value={startDate} readOnly className="ops-readonly-date" title="默认与开始时间同一天，勾选「跨天」可修改"/>
-            )}
-            <input type="time" aria-label="结束时分" value={endTime} onChange={e => { setEndTime(e.target.value); setManualHours(null) }} required/>
+          <div className="ops-hour-input">
+            <input id="actual-hours" type="number" step="0.01" min="0.01" max="744" value={hours}
+              aria-describedby="hours-hint" aria-invalid={!!timeError} placeholder="0.00"
+              onChange={e => setManualHours(e.target.value)} required={!interval.error}/>
+            {manualHours !== null && <Button type="button" variant="outline" disabled={submitting}
+              onClick={() => setManualHours(null)}>恢复自动计算</Button>}
           </div>
+          <small id="hours-hint" aria-live="polite" className={timeError ? 'form-error' : 'ops-hint'}>
+            {timeError || (manualHours !== null ? '手动填写，调整时间后保留此值。' : '已按起止时间计算，可手动扣除休息时间。')}
+          </small>
         </div>
-
-        <label className="ops-field">
-          <span>实际时长（小时）*</span>
-          <small className="ops-hint">填写扣除休息后的实际小时数，例如 1 小时 30 分钟填 1.5。</small>
-          <input type="number" step="0.01" min="0.01" max="744" value={hours} placeholder="0.00"
-            onChange={e => setManualHours(e.target.value)} required={!interval.error}/>
-        </label>
 
         <label className="ops-field">
           <span>备注</span>
@@ -544,7 +555,7 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
         </label>
 
         {error && <p className="form-error" role="alert">{error}</p>}
-        <Button type="submit" disabled={submitting}><Check size={15}/>{submitting ? '提交中…' : '提交'}</Button>
+        <Button type="submit" disabled={submitting || !!timeError}><Check size={15}/>{submitting ? '提交中…' : '提交'}</Button>
       </form>
     </Card>
 

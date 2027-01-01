@@ -15,13 +15,17 @@ export function stageDisplayLabel(stage) {
 }
 
 export const reviewStatusLabels = {
-  submitted: '待审核',
+  submitted: '全员审',
   approved: '已通过',
   changes_requested: '已退回',
   superseded: '已被新版替代',
 }
 
 export function reviewStatusLabel(video) {
+  if (video?.review?.status === 'submitted' && video.review.phase === 'final') return '待黄白终审'
+  if (!video?.review && video?.selfReviews?.length) {
+    return video.selfReviews.length >= 2 ? '待提交全员审' : '自审 1/2'
+  }
   return reviewStatusLabels[video?.review?.status] || '未提审'
 }
 
@@ -37,6 +41,27 @@ export function teamReviewVideos(projects, stages) {
       version: videoVersion(stage, video, index),
     }))
   }).sort((a, b) => (b.video.createdAt || '').localeCompare(a.video.createdAt || '') || b.version - a.version)
+}
+
+// 筛选只决定候选版本，不改变播放器的选中项。
+export function reviewCandidates(videos, { query, scope, projectId, videoId }) {
+  const keyword = query.trim().toLowerCase()
+  const matches = keyword ? videos.filter(({ project, stage, video }) =>
+    [project.name, stage.kind, stage.name, video.name, video.uploadedBy?.name]
+      .filter(Boolean).join(' ').toLowerCase().includes(keyword)
+  ) : videos
+  const submitted = matches.filter(row => row.video.review?.status === 'submitted')
+  const rows = scope === 'submitted' ? submitted
+    : scope === 'returned' ? matches.filter(row => row.video.review?.status === 'changes_requested')
+    : scope === 'project' && projectId ? matches.filter(row => row.project.id === projectId)
+    : matches
+  const pending = rows.filter(row => row.video.review?.status === 'submitted')
+    .sort((a, b) => (b.video.review.finalSubmittedAt || b.video.review.submittedAt || '')
+      .localeCompare(a.video.review.finalSubmittedAt || a.video.review.submittedAt || ''))
+  return {
+    rows, pending, allCount: matches.length, submittedCount: submitted.length,
+    selectedId: rows.some(row => row.video.id === videoId) ? videoId : '',
+  }
 }
 
 export function reviewSelection(projects, stages, videos, target) {

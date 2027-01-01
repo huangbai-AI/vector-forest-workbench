@@ -651,8 +651,10 @@ export async function readProductionDispatches(projectId, actor) {
   const { data } = await readJson(deviceNodesPath, emptyDeviceStore)
   return (data.agentDispatches || [])
     .filter(d => d?.stepKey && d.projectId === projectId && d.createdById === actor.id)
-    .map(({ id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt }) =>
-      ({ id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt }))
+    .map(({ id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt, resultSummary }) => ({
+      id, projectId, stepKey, title, status, createdAt, updatedAt, finishedAt,
+      ...(status === 'failed' && resultSummary ? { failureReason: productionText(resultSummary, 240) } : {}),
+    }))
 }
 
 async function bindProductionDispatch(input, actor, rawPrompt) {

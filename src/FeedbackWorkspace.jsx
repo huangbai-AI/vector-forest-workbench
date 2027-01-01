@@ -330,18 +330,9 @@ export default function FeedbackWorkspace({ refreshAuth }) {
     }
   }
 
-  const stats = useMemo(() => {
-    const counts = { all: items.length, 待处理: 0, 处理中: 0, 已解决: 0, 暂不处理: 0 }
-    for (const it of items) {
-      if (it.status in counts) counts[it.status]++
-    }
-    return counts
-  }, [items])
-
-  const filteredItems = useMemo(() => {
+  const matchingItems = useMemo(() => {
     const q = query.trim().toLowerCase()
     return items.filter(it => {
-      if (statusFilter !== 'all' && it.status !== statusFilter) return false
       if (onlyMine && it.submitter?.id !== user?.id) return false
       if (q) {
         const hay = `${it.detail || ''} ${it.title || ''} ${it.moduleLabel || ''} ${it.type || ''} ${it.submitter?.name || ''}`.toLowerCase()
@@ -349,30 +340,20 @@ export default function FeedbackWorkspace({ refreshAuth }) {
       }
       return true
     })
-  }, [items, statusFilter, onlyMine, query, user?.id])
+  }, [items, onlyMine, query, user?.id])
+
+  const stats = useMemo(() => {
+    const counts = { all: matchingItems.length, 待处理: 0, 处理中: 0, 已解决: 0, 暂不处理: 0 }
+    for (const it of matchingItems) {
+      if (it.status in counts) counts[it.status]++
+    }
+    return counts
+  }, [matchingItems])
+
+  const filteredItems = statusFilter === 'all' ? matchingItems : matchingItems.filter(it => it.status === statusFilter)
 
   return (
     <section className="feedback-workspace">
-      <div className="feedback-stats-bar">
-        {[
-          ['all', '全部反馈', stats.all],
-          ['待处理', '待处理', stats['待处理']],
-          ['处理中', '处理中', stats['处理中']],
-          ['已解决', '已解决', stats['已解决']],
-          ['暂不处理', '暂不处理', stats['暂不处理']],
-        ].map(([key, label, count]) => (
-          <button
-            key={key}
-            type="button"
-            className={'feedback-stat-card' + (statusFilter === key ? ' is-active' : '')}
-            onClick={() => setStatusFilter(key)}
-          >
-            <span>{label}</span>
-            <strong className="numeric">{count}</strong>
-          </button>
-        ))}
-      </div>
-
       {error && <p className="feedback-alert is-error" role="alert">{error}</p>}
       {notice && (
         <div className="feedback-alert is-notice" role="status">
@@ -464,11 +445,21 @@ export default function FeedbackWorkspace({ refreshAuth }) {
 
         {/* 右侧：反馈列表与跟进 */}
         <Card className="panel feedback-list-card">
+          <div className="feedback-card-title"><MessageSquare size={16}/><h2>反馈记录</h2></div>
+          <div className="feedback-stats-bar" role="group" aria-label="按处理状态筛选">
+            {['all', ...FEEDBACK_STATUSES].map(key => (
+              <button key={key} type="button" aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}>
+                {key === 'all' ? '全部' : key}
+                <span className="numeric">{stats[key]}</span>
+              </button>
+            ))}
+          </div>
           <div className="feedback-list-toolbar">
             <div className="feedback-search-box">
               <Search size={14}/>
               <input
-                value={query}
+                aria-label="搜索反馈" value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder="搜索问题描述或提交人…"
               />
@@ -478,23 +469,9 @@ export default function FeedbackWorkspace({ refreshAuth }) {
             </div>
             <div className="feedback-filter-actions">
               <div className="tabs feedback-scope-tabs">
-                <button type="button" className={!onlyMine ? 'active' : ''} onClick={() => setOnlyMine(false)}>全部成员</button>
-                <button type="button" className={onlyMine ? 'active' : ''} onClick={() => setOnlyMine(true)}>只看我提的</button>
+                <button type="button" className={!onlyMine ? 'active' : ''} aria-pressed={!onlyMine} onClick={() => setOnlyMine(false)}>全部成员</button>
+                <button type="button" className={onlyMine ? 'active' : ''} aria-pressed={onlyMine} onClick={() => setOnlyMine(true)}>只看我提的</button>
               </div>
-              <span className="feedback-select-wrap is-toolbar">
-                <select
-                  aria-label="按处理状态筛选"
-                  className="feedback-status-filter"
-                  value={statusFilter}
-                  onChange={e => setStatusFilter(e.target.value)}
-                >
-                  <option value="all">全部状态 ({stats.all})</option>
-                  {FEEDBACK_STATUSES.map(st => (
-                    <option key={st} value={st}>{st} ({stats[st] || 0})</option>
-                  ))}
-                </select>
-                <ChevronDown size={14} className="feedback-select-chevron" aria-hidden="true"/>
-              </span>
             </div>
           </div>
 
@@ -504,7 +481,11 @@ export default function FeedbackWorkspace({ refreshAuth }) {
             <div className="feedback-empty">
               <ImagePlus size={22}/>
               <strong>{items.length === 0 ? '还没有问题反馈' : '没有符合筛选条件的反馈'}</strong>
-              <p>{items.length === 0 ? '团队成员提交的问题和建议都会汇总在这里。' : '可以清空搜索词或切换状态筛选查看全部记录。'}</p>
+              {items.length > 0 && <Button type="button" variant="outline" onClick={() => {
+                setStatusFilter('all')
+                setOnlyMine(false)
+                setQuery('')
+              }}>清空筛选</Button>}
             </div>
           ) : (
             <div className="feedback-list">

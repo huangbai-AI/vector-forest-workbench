@@ -1,0 +1,107 @@
+.toolbar .collab-selects { display: contents; }
+.overview-toolbar .overview-filter-toggle,
+.overview-stats .overview-stat-short,
+button.overview-charts-toggle { display: none; }
+.overview-project-status { display: flex; align-items: center; flex-wrap: wrap; justify-content: end; gap: 4px; }
+.overview-toolbar .studio-carryover-chip { height: var(--vf-control); }
+.overview-toolbar .clear-button { width: var(--vf-control); height: var(--vf-control); }
+.overview-toolbar .search { flex: 1 1 190px; }
+@media (max-width: 640px) {
+  .toolbar.overview-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .overview-toolbar .overview-filter-toggle {
+    display: inline-flex;
+    min-width: 108px;
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .overview-toolbar .month-select { grid-column: 1; grid-row: 1; }
+  .overview-toolbar .filter-divider, .overview-toolbar .search kbd,
+  .overview-toolbar .collab-selects[data-expanded="false"],
+  .charts.overview-charts[data-expanded="false"] { display: none; }
+  .overview-toolbar .collab-selects[data-expanded="true"] {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-column: 1 / -1;
+  }
+  .overview-toolbar .collab-selects > label:first-child { grid-column: 1 / -1; }
+  .overview-toolbar .select-box,
+  .overview-toolbar .search,
+  .overview-toolbar .overview-filter-toggle,
+  .overview-toolbar .studio-carryover-chip { height: 44px; min-width: 0; }
+  .overview-toolbar .select-box select { max-width: none; width: 100%; text-overflow: ellipsis; }
+  .overview-toolbar .studio-carryover-chip { grid-column: 1 / -1; justify-self: start; }
+  .overview-toolbar .search { grid-column: 1 / -1; grid-row: 2; width: 100%; margin: 0; }
+  .overview-toolbar .clear-button {
+    width: 44px;
+    height: 44px;
+    border-color: transparent;
+    background: transparent;
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    position: relative;
+    z-index: 1;
+  }
+  .overview-toolbar .clear-button + .search { padding-right: 44px; }
+  .stats.overview-stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--vf-radius-lg);
+    padding-block: 12px;
+    gap: 0;
+  }
+  .overview-stats .stat {
+    border: 0;
+    border-radius: 0;
+    padding: 0 4px;
+    min-height: 0;
+    gap: 6px;
+    justify-items: center;
+  }
+  .overview-stats .stat + .stat { border-left: 1px solid var(--border); }
+  .overview-stats .stat-icon, .overview-stats .stat > small, .overview-stats .overview-stat-full { display: none; }
+  .overview-stats .overview-stat-short { display: inline; color: var(--muted-foreground); font-size: 12px; }
+  .overview-stats .stat > strong { font-size: 21px; }
+  button.overview-charts-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 14px;
+    font-weight: 550;
+    border: 1px solid var(--border);
+    border-radius: var(--vf-radius-lg);
+    background: var(--card);
+  }
+  .overview-charts-toggle > span { font-size: 12px; margin-left: auto; color: var(--muted-foreground); font-weight: 400; }
+  .overview-charts-toggle[aria-expanded=true] > svg,
+  .overview-filter-toggle[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+  .overview-project-list .mobile-card-list { grid-template-columns: minmax(0, 1fr); gap: 0; padding-bottom: 0; }
+  .overview-project-list .mobile-data-card {
+    padding: 8px 0;
+    gap: 4px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    border-top: 1px solid var(--border);
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .overview-project-list .mobile-data-card > * { grid-column: 1 / -1; min-width: 0; }
+  .overview-project-list .mobile-data-card-top { align-items: center; }
+  .overview-project-list .mobile-data-card-title { min-height: 44px; flex: 1; }
+  .overview-project-list .mobile-data-card-title > svg { flex: none; }
+  .overview-project-list .overview-project-status { max-width: 42%; }
+  .overview-project-list .mobile-data-card-foot { padding: 0; border: 0; }
+  .overview-project-list .mobile-data-card-foot:not(:has(a)) { grid-column: 2; grid-row: 2; }
+  .overview-project-list .mobile-data-card:not(:has(.mobile-data-card-foot a)) .mobile-data-card-meta { grid-column: 1; grid-row: 2; }
+  .overview-project-list .mobile-data-card-foot .project-edit-icon { width: 44px; height: 44px; }
+  .overview-project-list .mobile-data-card-foot a { min-height: 44px; }
+}

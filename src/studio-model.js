@@ -30,7 +30,7 @@ export const workflowGroups = [
   { key: 'production', label: '制作', items: [
     { key: 'materials', label: '素材与录制', deps: ['outline'], sources: ['script'], ai: true, skippable: true, help: '按段准备素材，记录录屏、拍摄和备用镜头的位置。' },
     { key: 'aroll', sync: '审片中台', label: roughKind, deps: ['script'], video: true, skippable: true, help: '选出最佳口播并保留剪辑余量。无口播项目可标为「本期跳过」。' },
-    { key: 'fine', sync: '审片中台', label: '精剪与审片', deps: ['aroll'], sources: ['materials'], video: true, help: '分段剪辑。初稿与返修均在此阶段多版本流转，每轮先自检再审核。' },
+    { key: 'fine', sync: '审片中台', label: '精剪与审片', deps: ['aroll'], sources: ['materials'], video: true, help: '作者完成两轮自审后提交全员审，处理好批注后再交给黄白终审。' },
     { key: 'cover', sync: '封面与文案', label: '封面与文案', deps: ['script'], sources: ['fine'], ai: true, skippable: true, help: '从脚本提炼封面看点，核对成图、标题和发布文案；外部做图也可在此补充链接并手动确认。', hint: '可补充外部封面图链接、定稿标题与发布正文' },
   ] },
   { key: 'operations', label: '运营', items: [
@@ -52,25 +52,39 @@ export function canSkipStep(key) {
   return Boolean(workflowSteps[key] && key !== 'publish' && !extras[key])
 }
 
+// 排期沿用旧项目的阶段名，新增节点按协作页的顺序和名称选择。
+const stageTypes = {
+  topic: ['选题'], demo: ['跑 Demo'], outline: ['大纲审核'], script: ['脚本审核'],
+  materials: ['素材与录制'], aroll: [roughKind], fine: fineKinds, cover: ['封面与文案'],
+  publish: ['发布／发稿'], comments: ['互动维护'], retrospective: ['数据复盘'],
+}
+export const milestoneKinds = Object.values(stageTypes).flat()
+
+const timelineLabels = { 大纲审核: '大纲', 脚本审核: '脚本', 视频初稿: '初稿', '发布／发稿': '发布' }
+export const timelineKinds = Object.keys(timelineLabels)
+export const timelineLabel = kind => Object.hasOwn(timelineLabels, kind) ? timelineLabels[kind] : milestoneName(kind)
+
 export function stageTypesFor(key) {
-  if (key === 'aroll') return [roughKind]
-  if (key === 'fine') return fineKinds
-  return { collect: ['选题'], topic: ['选题'], outline: ['大纲审核'], script: ['脚本审核'], publish: ['发布／发稿'] }[key] || []
+  return Object.hasOwn(stageTypes, key) ? stageTypes[key] : key === 'collect' ? stageTypes.topic : []
 }
 
 export function linkedStage(stages, key) {
-  const kind = ['topic', 'outline', 'script', 'publish'].includes(key) ? stageTypesFor(key)[0] : undefined
-  if (!kind) return undefined
+  const kind = !workflowSteps[key]?.video && stageTypesFor(key)[0]
+  if (!kind || key === 'collect') return undefined
   const matches = stages.filter(stage => stage.kind === kind)
-  // Prefer a stage with scheduled dates if legacy duplicate stages exist.
   return matches.find(stage => stage.end || stage.start) || matches[0]
 }
 
 export function linkedStepKey(kind) {
-  if (kind === roughKind) return 'aroll'
-  if (fineKinds.includes(kind)) return 'fine'
-  return ['topic', 'outline', 'script', 'publish'].find(key => stageTypesFor(key)[0] === kind)
+  return Object.keys(stageTypes).find(key => stageTypes[key].includes(kind))
 }
+
+export function milestoneName(kind) {
+  const key = linkedStepKey(kind)
+  return key && key !== 'fine' ? workflowSteps[key].label : kind
+}
+
+export const workflowStageStatus = { done: '已完成', draft: '进行中', todo: '未开始', paused: '已停滞', skipped: '已跳过' }
 
 const isArchivedApproval = video => video.reason === 'auto_cleanup_3d' && video.review?.status === 'approved'
 
@@ -152,7 +166,7 @@ export function syncedOwner(project, stages, members, key, progress) {
   const active = workflowSteps[key].video && latestStageVideo(stages, key)
   const stage = active?.stage || (workflowSteps[key].video
     ? stages.find(item => stageTypesFor(key).includes(item.kind) && item.ownerId)
-    : linkedStage(stages, key === 'retrospective' ? 'publish' : key))
+    : linkedStage(stages, key) || (key === 'retrospective' && linkedStage(stages, 'publish')))
   const assigned = member(active?.video.review?.rework?.ownerId) || member(stage?.ownerId) || member(project.workflow?.steps?.[key]?.ownerId)
   if (assigned) return assigned
   const names = list => [...new Set(list?.map(item => item.owner).filter(Boolean))].join('、')
@@ -237,12 +251,12 @@ export function nextHandoverActions(project, stages, members, progress) {
 
     // Video review / rework actions always surface even if an upstream optional step (like aroll) wasn't marked done.
     if (item.video && activeVideo?.video?.review?.status === 'submitted') {
-      const reviewer = memberName(matchedStage?.reviewerId || project.reviewerId || project.ownerId) || '审核负责人'
+      const final = activeVideo.video.review.phase === 'final'
       actions.push({
         stepKey: item.key,
         kind: 'review',
-        who: reviewer,
-        what: `审核「${item.label}」最新视频`,
+        who: final ? '黄白' : '全员',
+        what: final ? `终审「${item.label}」最新视频` : `查看「${item.label}」最新视频并提出意见`,
         when: dueDate ? `${dueDate} ${duePeriod === 'am' ? '上午' : '下午'}` : '待排期',
       })
       continue

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { syncedOwner, workflowStatus, workflowBlockers } from '../src/studio-model.js'
+import { projectWorks } from '../src/studio-links.js'
 
 const dir = await mkdtemp(join(tmpdir(),'studio-progress-'))
 Object.assign(process.env, { WORKBENCH_DATA: dir, VERCEL: '0', OSS_BUCKET: '' })
@@ -162,14 +163,28 @@ test('支持抖音、小红书、B站异构链接与短链匹配，手动换绑�
   linkWork(data, project, snapshot, { accountId: 'bili-1', contentId: 'v1', detach: true })
   assert.equal(studioMetrics(data, project, snapshot).rows.length, 1)
 
-  // Historical backup persists when a newer partial snapshot no longer includes `n1`, and can still be detached
+  // Historical backup persists when a newer partial snapshot no longer includes `n1`, is visible via `projectWorks` for Analytics UI unbind/rebind, and can be rebound or detached
   const newerPartialSnapshot = { ...snapshot, date: '2026-12-20', contents: [] }
   const historicalRows = studioMetrics(data, other, newerPartialSnapshot).rows
   assert.equal(historicalRows.length, 1)
   assert.equal(historicalRows[0].id, 'n1')
   assert.equal(historicalRows[0].historical, true)
-  linkWork(data, other, newerPartialSnapshot, { accountId: 'xhs-1', contentId: 'n1', detach: true })
+
+  const archivedMatches = projectWorks(data, newerPartialSnapshot)
+  assert.equal(archivedMatches.length, 1)
+  assert.equal(archivedMatches[0].owner, other.id)
+  assert.equal(archivedMatches[0].source, 'archived')
+  assert.equal(archivedMatches[0].item.archivedFromSnapshot, true)
+
+  // Rebind archived work from `other` back to `project` even when absent from live snapshot
+  linkWork(data, project, newerPartialSnapshot, { accountId: 'xhs-1', contentId: 'n1', rebind: true })
   assert.equal(studioMetrics(data, other, newerPartialSnapshot).rows.length, 0)
+  assert.equal(studioMetrics(data, project, newerPartialSnapshot).rows.length, 1)
+
+  // Detach archived work cleanly
+  linkWork(data, project, newerPartialSnapshot, { accountId: 'xhs-1', contentId: 'n1', detach: true })
+  assert.equal(studioMetrics(data, project, newerPartialSnapshot).rows.length, 0)
+  assert.equal(projectWorks(data, newerPartialSnapshot).length, 0)
 })
 
 test('联动节点显示源负责人，返修、明确分工优先，缺失时沿用项目负责人', () => {

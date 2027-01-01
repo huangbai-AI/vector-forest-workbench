@@ -11,13 +11,14 @@ import { coldResource, preloadPage, preparePage, resourceKeyForPage, scheduleIdl
 import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, UserRound, Users, WandSparkles, X } from 'lucide-react'
+import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
 import { CoverWorkspace } from './Creation.jsx'
+import HotBoardWorkspace from './HotBoardWorkspace.jsx'
 import TopicLibrary from './TopicLibrary.jsx'
 import TrafficTagsDialog from './TrafficTagsDialog.jsx'
 import ReviewWorkspace from './ReviewWorkspace.jsx'
@@ -66,6 +67,7 @@ const pages = [
   ['timeline', '排期甘特图', GitBranch, '一条时间条看总排期，菱形标出已安排的阶段。'],
   ['review', '审片中台', Clapperboard, '在线逐帧批注视频版本、核对修改清单与审核状态。'],
   ['topics', '选题中台', BookOpen, '查看团队收集的选题灵感与对标参考视频。'],
+  ['hotboard', '热点榜单', TrendingUp, '按周查看 AI 相关创作、作者涨粉与热门话题。'],
   ['cover', '封面与文案', WandSparkles, '用脚本生成封面和文案，或上传底图快速排版。'],
   ['skills', 'Skill 库', Blocks, '查找、上传和更新团队共享 Skill。'],
   ['analytics', '数据看板', BarChart3, '查看各平台的整体表现、账号增长和作品数据。'],
@@ -90,6 +92,7 @@ const mobilePrimaryTabs = [
 ]
 const mobileSecondaryLabels = {
   timeline: '甘特图',
+  hotboard: '热榜',
   cover: '封面',
   skills: 'Skill',
   analytics: '看板',
@@ -169,6 +172,10 @@ function App() {
   const [filters, setFilters] = useState(emptyFilters)
   const [editor, setEditor] = useState(null)
   const [toast, setToast] = useState(null)
+  const [narrowScreen] = useState(() => matchMedia('(max-width: 860px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px)'))
+  const [narrow, setNarrow] = useState(() => narrowScreen.matches)
+  const phone = Boolean(window.WorkbenchMobileApp || /Android|iPhone|iPod|Mobile/i.test(navigator.userAgent))
+  const showAssistant = !phone && !narrow
   const [agentOpen, setAgentOpen] = useState(false)
   const [topicPanel, setTopicPanel] = useState(null)
   const [compactNav, setCompactNav] = useState(() => localStorage.getItem('workbench-compact-nav') === '1')
@@ -179,6 +186,17 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const sheetHistoryPushed = useRef(false)
   const sheetDragY = useRef(null)
+  const sheetClose = useRef(null)
+  const sheetToggle = useRef(null)
+  useEffect(() => {
+    const resize = () => {
+      setNarrow(narrowScreen.matches)
+      if (narrowScreen.matches) setAgentOpen(false)
+      else if (sheetHistoryPushed.current) closeMobileSheet()
+    }
+    narrowScreen.addEventListener('change', resize)
+    return () => narrowScreen.removeEventListener('change', resize)
+  }, [narrowScreen])
   const [installOpen, setInstallOpen] = useState(false)
   const [installPrompt, setInstallPrompt] = useState(null)
   const [installerReady, setInstallerReady] = useState({ android: null, ios: true, mac: null })
@@ -340,8 +358,11 @@ function App() {
   )
   const visibleModuleSet = useMemo(() => new Set(visibleModuleList), [visibleModuleList])
   const visiblePages = useMemo(
-    () => pages.filter(([key]) => visibleModuleSet.has(key)),
-    [visibleModuleSet],
+    () => pages.filter(([key]) => visibleModuleSet.has(key)).map(item =>
+      item[0] === 'monitor' && !isUserSuperAdmin(user)
+        ? [...item.slice(0, 3), '设备与云服务、平台账号、任务配置与队列运行记录。']
+        : item),
+    [visibleModuleSet, user],
   )
   const visibleSections = useMemo(
     () => WORKBENCH_SECTIONS
@@ -421,9 +442,9 @@ function App() {
       notify('当前身份暂无该模块访问权限', true)
       return
     }
-    if (link.matches('.mobile-app-tile')) {
-      sheetHistoryPushed.current = false
-      setMobileNavOpen(false)
+    if (link.matches('.mobile-app-tile') && next === route) {
+      closeMobileSheet()
+      return
     }
     if (link.matches('.navitem, .mobile-app-tile, .mobile-tab')) selectNav(key)
     navigate(next)
@@ -432,7 +453,8 @@ function App() {
   useLayoutEffect(() => {
     const before = previousRoute.current
     previousRoute.current = route
-    if (currentRoute() !== route) history.pushState(null, '', '#' + route)
+    if (currentRoute() !== route && history.state?.vfMobileSheet) history.replaceState(null, '', '#' + route)
+    else if (currentRoute() !== route) history.pushState(null, '', '#' + route)
     else if (location.hash && location.hash !== '#' + route) history.replaceState(null, '', '#' + route)
     if (before !== route && !isStudioStepChange(before, route)) {
       window.scrollTo(0, positions.get(route) || 0)
@@ -477,21 +499,31 @@ function App() {
     if (!mobileNavOpen || typeof document === 'undefined') return
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = prev }
+    sheetClose.current?.focus({ preventScroll: true })
+    const toggle = sheetToggle.current
+    return () => {
+      document.body.style.overflow = prev
+      if (document.activeElement === document.body) toggle?.focus({ preventScroll: true })
+    }
   }, [mobileNavOpen])
 
   useEffect(() => {
     const onKeyDown = event => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape' && mobileNavOpen) {
         closeMobileSheet()
         return
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (mobileNavOpen || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"]')) return
+      const closingAssistant = event.shiftKey && event.target.closest?.('.agent-composer')
+      if (!closingAssistant && event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      if (showAssistant && event.shiftKey) {
         event.preventDefault()
         if (user) setAgentOpen(value => !value)
         return
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (!event.shiftKey) {
         event.preventDefault()
         if (['overview', 'timeline'].includes(page) && search.current) {
           search.current.focus()
@@ -519,7 +551,7 @@ function App() {
       removeEventListener('beforeinstallprompt', onBeforeInstall)
       removeEventListener('appinstalled', onInstalled)
     }
-  }, [mobileNavOpen, page, user])
+  }, [mobileNavOpen, page, user, showAssistant])
 
   // 打开下载弹窗时自动探测各平台安装包是否已部署上架，未发布的自动置灰防止进入 404
   useEffect(() => {
@@ -771,8 +803,8 @@ function App() {
     ? null
     : (data?.projects.find(project => project.id === (reviewStageId || studioProjectId)) || projectsForMonth[0] || data?.projects[0])
   const selectedCoverId = reviewStageId === '~' ? '' : reviewStageId || studioProjectId
-  const pendingReviewCount = useMemo(() => (data?.stages || []).reduce((sum, st) =>
-    sum + (st.videos || []).filter(v => v.review?.status === 'submitted').length, 0), [data?.stages])
+  const pendingReviewCount = notifications.filter(item =>
+    item.isPending && (item.type === 'submitted' || item.type === 'final')).length
   const isSecondaryMobilePage = !visibleMobilePrimaryTabs.some(([key]) => key === page)
   const sections = visibleSections
 
@@ -934,7 +966,7 @@ function App() {
       page === 'topics' && topicPanel?.partition ? (topicPanel.partition === '选题' ? '选题库' : '参考库') : '',
       activeContextProject?.name ? `项目「${activeContextProject.name}」` : '',
       page === 'review' && activeReviewCtx?.videoName ? `视频「${activeReviewCtx.videoName}」` : '',
-      month && ['overview', 'timeline'].includes(page) ? `月份 ${month}` : '',
+      month && page === 'overview' ? `月份 ${month}` : '',
     ].filter(Boolean).join(' · '),
   }
 
@@ -953,11 +985,9 @@ function App() {
     return [...INSTALLERS].sort((a, b) => (a.key === deviceInfo.target ? -1 : b.key === deviceInfo.target ? 1 : 0))
   }, [deviceInfo.target])
 
-  const breadcrumbExtra = page === 'studio' && selectedStudio?.name
-    ? selectedStudio.name
-    : page === 'review' && activeReviewCtx?.projectName
-      ? `${activeReviewCtx.projectName}${activeReviewCtx.stageKind ? ' · ' + activeReviewCtx.stageKind : ''}`
-      : ''
+  const breadcrumbExtra = page === 'review' && activeReviewCtx?.projectName
+    ? `${activeReviewCtx.projectName}${activeReviewCtx.stageKind ? ' · ' + activeReviewCtx.stageKind : ''}`
+    : ''
 
   const quickPages = useMemo(() => {
     const q = quickQuery.trim().toLowerCase()
@@ -972,8 +1002,8 @@ function App() {
       .slice(0, 8)
   }, [data?.projects, quickQuery, visibleModuleSet])
 
-  const workspace = <div onClick={followLink} className={'workspace' + (compactNav ? ' is-compact' : '') + (agentOpen && user ? ' has-agent-dock' : '') + (mobileNavOpen ? ' is-mobile-nav-open' : '')}
-    style={standaloneReview ? { display: 'none' } : agentOpen && user ? { '--agent-dock-width': agentWidth + 'px' } : undefined} key={user?.id || 'guest'}>
+  const workspace = <div onClick={followLink} className={'workspace' + (compactNav ? ' is-compact' : '') + (showAssistant && agentOpen && user ? ' has-agent-dock' : '') + (mobileNavOpen ? ' is-mobile-nav-open' : '')}
+    style={standaloneReview ? { display: 'none' } : showAssistant && agentOpen && user ? { '--agent-dock-width': agentWidth + 'px' } : undefined} key={user?.id || 'guest'}>
     <aside className="sidebar" id="workspace-navigation">
       <div className="sidebar-head">
         <a className="brand" href={'#' + fallbackPage} aria-label="向量森林 · 返回首页" title={compactNav ? '向量森林 · 返回首页' : undefined}>
@@ -1021,7 +1051,7 @@ function App() {
       </button>}
       <AccountControl compact={compactNav}/>
     </aside>
-    <div className="main">
+    <div className="main" inert={mobileNavOpen}>
       <div className="topbar">
         <div className="topbar-lead">
           <a href={'#' + fallbackPage} className="mobile-app-brand" aria-label="返回首页"><BrandMark size={26}/></a>
@@ -1029,7 +1059,7 @@ function App() {
             <h1 title={activePage[3] || undefined}>{activePage[1]}</h1>
             {breadcrumbExtra
               ? <span className="breadcrumb-trail"><ChevronRight size={14}/><span>{breadcrumbExtra}</span></span>
-              : activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
+              : page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
           </div>
         </div>
         <div className="topbar-actions">
@@ -1047,7 +1077,7 @@ function App() {
               onClick={() => setNotifyOpen(value => !value)}
             />
           )}
-          {user && (
+          {user && showAssistant && (
             <Button aria-pressed={agentOpen} variant={agentOpen ? 'secondary' : 'ghost'} size="sm" className="topbar-agent-btn"
               onClick={() => setAgentOpen(value => !value)} aria-label="AI 助手" title="打开 AI 助手 (⌘⇧K)">
               <Bot size={16}/><span>AI 助手</span>
@@ -1091,6 +1121,11 @@ function App() {
           {visibleModuleSet.has('topics') && (
             <WorkspacePage active={page === 'topics'}>
               <TopicLibrary onPanel={setTopicPanel} projects={data.projects} members={data.members} refreshAuth={refresh} onWorkspaceUpdated={updateData}/>
+            </WorkspacePage>
+          )}
+          {user && visibleModuleSet.has('hotboard') && (
+            <WorkspacePage active={page === 'hotboard'}>
+              <HotBoardWorkspace key={user.id} request={request} refreshAuth={refresh}/>
             </WorkspacePage>
           )}
           {visibleModuleSet.has('cover') && (
@@ -1161,6 +1196,7 @@ function App() {
                 members={data.members}
                 filters={filters}
                 onFilter={filter}
+                onReset={() => { setFilters(emptyFilters); setMonth('') }}
                 owner={owner}
                 editProject={editProject}
               />
@@ -1168,7 +1204,7 @@ function App() {
           )}
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
-              <Timeline data={data} projects={filtered} month={month} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
+              <Timeline data={data} filters={filters} owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}
         </> : <Card className="panel empty">{problem ? <><p>{problem}</p><Button variant="outline" onClick={() => refresh().catch(error => setProblem(error.message))}>重新读取</Button></> : '正在读取项目…'}</Card>}
@@ -1180,7 +1216,8 @@ function App() {
       className={'mobile-app-sheet' + (mobileNavOpen ? ' is-open' : '')}
       aria-label="全部功能面板"
       aria-hidden={!mobileNavOpen}
-      inert={!mobileNavOpen ? '' : undefined}
+      role={mobileNavOpen ? 'dialog' : undefined} aria-modal={mobileNavOpen || undefined} id="mobile-functions"
+      inert={!mobileNavOpen}
     >
       <div
         className="mobile-sheet-drag-zone"
@@ -1195,7 +1232,7 @@ function App() {
         <div className="mobile-sheet-grabber" aria-hidden="true"/>
         <div className="mobile-sheet-head">
           <strong>工作台全部功能</strong>
-          <button type="button" className="icon-button" aria-label="收起面板" onClick={() => closeMobileSheet()}><X size={18}/></button>
+          <button type="button" ref={sheetClose} className="icon-button" aria-label="收起面板" onClick={() => closeMobileSheet()}><X size={18}/></button>
         </div>
       </div>
       <div className="mobile-sheet-sections">
@@ -1223,17 +1260,12 @@ function App() {
       <div className="mobile-sheet-foot">
         <button type="button" className="mobile-sheet-action" onClick={() => { closeMobileSheet(); openAccount() }}>
           <span className="mobile-account-avatar">{user ? user.name.slice(-2) : <UserRound size={15}/>}</span>
-          <span>{user ? `${user.name} · 账号与记录` : '登录账号'}</span>
+          <span>{user ? '账号与记录' : '登录账号'}</span>
         </button>
         {user && canUseNotifications && (
           <button type="button" className="mobile-sheet-action" onClick={() => { closeMobileSheet(); setNotifyOpen(true) }}>
             <Bell size={15}/>
             <span>通知中心{unreadNotifyCount > 0 ? ` (${unreadNotifyCount})` : ''}</span>
-          </button>
-        )}
-        {user && (
-          <button type="button" className="mobile-sheet-action" onClick={() => { closeMobileSheet(); setAgentOpen(true) }}>
-            <Bot size={15}/><span>AI 助手</span>
           </button>
         )}
         {!standalone && <button type="button" className="mobile-sheet-action is-outline" onClick={triggerInstall}>
@@ -1242,7 +1274,8 @@ function App() {
       </div>
     </section>
 
-    <nav className="mobile-bottom-nav" aria-label="手机快捷导航">
+    <nav className="mobile-bottom-nav" aria-label="手机快捷导航" inert={mobileNavOpen}
+      style={{ gridTemplateColumns: `repeat(${visibleMobilePrimaryTabs.length + 1}, minmax(0, 1fr))` }}>
       {visibleMobilePrimaryTabs.map(([key, label, Icon]) => (
         <a key={key} href={navHref(key)} aria-current={page === key ? 'page' : undefined}
           onPointerEnter={() => warmDestination(key)} onTouchStart={() => warmDestination(key)}
@@ -1256,7 +1289,7 @@ function App() {
         </a>
       ))}
       <button type="button" className={'mobile-tab' + (mobileNavOpen || (isSecondaryMobilePage && visibleModuleSet.has(page)) ? ' active' : '')}
-        aria-expanded={mobileNavOpen} onClick={() => mobileNavOpen ? closeMobileSheet() : openMobileSheet()}>
+        ref={sheetToggle} aria-controls="mobile-functions" aria-expanded={mobileNavOpen} onClick={() => mobileNavOpen ? closeMobileSheet() : openMobileSheet()}>
         <span className="mobile-tab-icon">
           <Layers3 size={20}/>
           {canViewMonitor && opsAlertCount > 0 && <i className="mobile-tab-dot" title={`${opsAlertCount} 条未处理运维报错`}/>}
@@ -1267,7 +1300,7 @@ function App() {
     </nav>
 
     {editor && data && user && <Editor editor={editor} data={data} close={() => setEditor(null)} save={save} onUploaded={setData}/>}
-    {user && <AgentDock topicPanel={page === 'topics' ? topicPanel : null} open={agentOpen} width={agentWidth} onResize={changeAgentWidth} onClose={() => setAgentOpen(false)} context={agentContext} request={request} onDataChanged={refresh}/>}
+    {user && !phone && <AgentDock key={user.id} topicPanel={page === 'topics' ? topicPanel : null} open={showAssistant && agentOpen} width={agentWidth} onResize={changeAgentWidth} onClose={() => setAgentOpen(false)} context={agentContext} request={request} onDataChanged={refresh}/>}
 
     <Dialog.Root open={quickJumpOpen} onOpenChange={setQuickJumpOpen}>
       <Dialog.Portal>

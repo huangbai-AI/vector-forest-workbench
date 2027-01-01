@@ -682,17 +682,26 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
     }, hbCookie, { id: pA.id, revision: rAttach.data.revision })
     assert.equal(rDetach.status, 200)
 
-    // 未满清理期限前：三个文件都在
-    const cleanEarly = await runMediaCleanup(Date.now() + 200)
+    // 以实际上传、移除时间为准，避免请求耗时超过测试中缩短的保留期。
+    const removed = await readJson('studio-files/' + removedId + '.json', () => null, true)
+    const detachedAt = Date.parse(removed.data.detachedAt)
+    assert.ok(Number.isFinite(detachedAt))
+    const cleanEarly = await runMediaCleanup(t0 + 999)
     assert.equal(cleanEarly.studioCleaned, 0)
+    for (const fid of [activeId, removedId, orphanId]) await stat(join(studioFilesDir, fid))
 
-    // 超过清理期限后：removedId（及预览图）和 orphanId 均被清理，在用 activeId 完整保留！
-    const cleanExpired = await runMediaCleanup(Date.now() + 5000)
-    assert.equal(cleanExpired.studioCleaned, 2)
+    // 上传中断的文件先到期，已移除的附件和预览图要等到各自的保留期结束。
+    const cleanOrphan = await runMediaCleanup(t0 + 1000)
+    assert.equal(cleanOrphan.studioCleaned, 1)
+    await assert.rejects(() => stat(join(studioFilesDir, orphanId)), { code: 'ENOENT' })
+    assert.equal((await runMediaCleanup(detachedAt + 1999)).studioCleaned, 0)
+    await stat(join(studioFilesDir, removedId))
+    await stat(join(studioPreviewsDir, removedId + '.jpg'))
+    const cleanExpired = await runMediaCleanup(detachedAt + 2000)
+    assert.equal(cleanExpired.studioCleaned, 1)
     await assert.doesNotReject(() => stat(join(studioFilesDir, activeId)))
     await assert.rejects(() => stat(join(studioFilesDir, removedId)), { code: 'ENOENT' })
     await assert.rejects(() => stat(join(studioPreviewsDir, removedId + '.jpg')), { code: 'ENOENT' })
-    await assert.rejects(() => stat(join(studioFilesDir, orphanId)), { code: 'ENOENT' })
 
     // 验证跨月未完结带出、逾期检测、已停用成员过滤及任务进展按阶段实际执行人筛选
     const wsFinal = (await get('', hbCookie)).data

@@ -10,9 +10,10 @@ import {
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
+import { Select, Tabs } from './components/ui/controls.jsx'
 import CoverLayout from './CoverLayout.jsx'
 import {
-  coverDocumentUrl, coverDraftKey, coverOutput,
+  coverDocumentUrl, coverDraftKey, coverOutput, coverSourceKey, initialCoverSource,
   loadPersistedUnsavedJob, loadSessionCustomFace,
   readAccountDraft, saveAccountDraft, savePersistedUnsavedJob, saveSessionCustomFace,
 } from './cover-draft.js'
@@ -26,7 +27,6 @@ const sourceLimit = 12000
 const docCacheTtlMs = 3 * 60 * 1000
 
 const sourceTabs = [
-  ['script', '脚本'],
   ['title', '标题'],
   ['copy', '文案'],
 ]
@@ -206,7 +206,8 @@ function AICoverWorkspace({
   const { cover: plan, loading: planLoading, error: planError } = useProjectPlans(project)
   const [shownLink, setDocumentLink] = useState(projectUrl)
   const docUrl = coverDocumentUrl(shownLink)
-  const draftKey = coverDraftKey(projectId, shownLink, accountId)
+  const [scriptMode, setScriptMode] = useState(() => initialCoverSource(projectId, projectUrl, accountId))
+  const draftKey = coverSourceKey(projectId, shownLink, accountId, scriptMode)
 
   const [draft, setDraft] = useState(() => {
     const loaded = sanitizeLoadedCoverDraft(readAccountDraft(accountId, draftKey, initialDraft))
@@ -275,7 +276,10 @@ function AICoverWorkspace({
   }, [])
 
   const [view, setView] = useState('image')
-  const [contentTab, setContentTab] = useState('script')
+  const [contentTab, setContentTab] = useState('')
+  const lastLink = useRef(projectUrl)
+  const sessionDrafts = useRef(new Map())
+  const [draftSaveFailed, setDraftSaveFailed] = useState(false)
   const [packaging, setPackaging] = useState(false)
   const [packageError, setPackageError] = useState('')
   const [documentData, setDocumentData] = useState(null)
@@ -327,7 +331,10 @@ function AICoverWorkspace({
   const remaining = Math.max(0, 20 - sourceText.trim().length)
   const needsFace = draft.faceMode === 'custom' && !customFaceDataUrl
   const hasCandidates = Boolean(titles.length || copies.length)
-  const visibleTabs = sourceTabs.filter(([key]) => key === 'script' || (key === 'title' ? titles.length : copies.length))
+  const visibleTabs = sourceTabs.filter(([key]) => key === 'title' ? titles.length : copies.length)
+  const faceLabel = draft.faceMode === 'custom' ? '自定义图片' : draft.faceMode === 'none' ? '不使用' :
+    presetFaces.find(face => face.id === draft.facePreset)?.label || presetFaces[0].label
+  const extraLabels = [draft.coverTitle?.trim() && '画面大字', draft.creativeIdea?.trim() && '补充要求'].filter(Boolean)
 
   const codexAvailable = hasCoverCodex()
   const isLocalHostHint = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname)
@@ -361,7 +368,7 @@ function AICoverWorkspace({
   // Keep account-scoped editable draft persisted with LRU cap
   useEffect(() => {
     if (draft !== initialDraft && accountId) {
-      saveAccountDraft(accountId, draftKey, draft)
+      setDraftSaveFailed(!saveAccountDraft(accountId, draftKey, draft))
     }
   }, [accountId, draftKey, draft])
 
@@ -385,7 +392,7 @@ function AICoverWorkspace({
   useEffect(() => {
     if (!plan && !planLoading && !planError && docUrl === projectUrl && draft.planId && !draft.planEdited) {
       setDraft({ ...initialDraft, faceMode: draft.faceMode, facePreset: draft.facePreset })
-      setContentTab('script')
+      setContentTab('')
       return
     }
     if (plan?.pending || !plan?.concepts?.length || docUrl !== projectUrl || pending) return
@@ -416,14 +423,16 @@ function AICoverWorkspace({
       setDocumentError('')
       patchDraft(planDraft(plan, concept, latestWorkflowScript))
     }
-    setContentTab(plan.titles?.length ? 'title' : 'script')
+    setContentTab(plan.titles?.length ? 'title' : '')
   }
 
-  function changeDocument(link) {
+  function changeDocument(link, mode = scriptMode) {
     setDocumentLink(link)
     setDocumentError('')
-    const nextKey = coverDraftKey(projectId, link, accountId)
+    const nextKey = coverSourceKey(projectId, link, accountId, mode)
     if (nextKey === draftKey) return
+    // 切换来源时即使本地存储已满或旧记录被容量限制淘汰，也能找回当前编辑内容。
+    sessionDrafts.current.set(draftKey, draft)
     lastRead.current?.abort()
     setDocumentData(null)
     setDocumentStatus('')
@@ -433,7 +442,7 @@ function AICoverWorkspace({
     // Clear previous document's custom face in memory to avoid cross-doc face mismatch!
     const nextFaceData = loadSessionCustomFace(accountId, nextKey)
     setCustomFaceDataUrl(nextFaceData)
-    const nextDraft = sanitizeLoadedCoverDraft(readAccountDraft(accountId, nextKey, initialDraft))
+    const nextDraft = sanitizeLoadedCoverDraft(sessionDrafts.current.get(nextKey) || readAccountDraft(accountId, nextKey, initialDraft))
     if (nextDraft.faceMode === 'custom' && !nextFaceData) {
       nextDraft.faceMode = 'default'
       nextDraft.facePreset = nextDraft.facePreset || 'portrait'
@@ -442,7 +451,7 @@ function AICoverWorkspace({
     setUnsavedState(loadPersistedUnsavedJob(accountId, nextKey))
     setHistoryFailed(false)
     setView('image')
-    setContentTab('script')
+    setContentTab('')
   }
 
   const syncProjectCopyDraftIfEligible = useCallback((nextTitles, nextCopies) => {
@@ -462,13 +471,13 @@ function AICoverWorkspace({
     }, 1200)
   }, [syncProjectCopyDraftIfEligible])
 
-  const analyzeScript = useCallback(async (rawScript, { skipConfirm = false } = {}) => {
+  const analyzeScript = useCallback(async rawScript => {
     const clean = (rawScript || '').trim().slice(0, sourceLimit)
     if (clean.length < 10) {
       setPackageError('脚本内容不足 10 字，请先同步飞书脚本或输入内容')
       return
     }
-    if (!skipConfirm && draft.copyManuallyEdited && (titles.length || copies.length)) {
+    if (draft.copyManuallyEdited && (titles.length || copies.length)) {
       if (!confirm('重新生成会覆盖你刚才手动修改过的标题或文案，确定重新生成吗？')) return
     }
     setPackaging(true)
@@ -516,7 +525,7 @@ function AICoverWorkspace({
         copyManuallyEdited: false,
         copyFromOlderScript: false,
       })
-      setContentTab(data.titles?.length ? 'title' : data.copies?.length ? 'copy' : 'script')
+      setContentTab(data.titles?.length ? 'title' : data.copies?.length ? 'copy' : '')
       syncProjectCopyDraftIfEligible(data.titles, data.copies)
     } catch (error) {
       setPackageError(error.message || 'AI 分析脚本失败，请重试')
@@ -590,12 +599,13 @@ function AICoverWorkspace({
     }
   }, [sourceText, draft.style, draft.coverTitle, draft.creativeIdea, patchDraft])
 
-  const syncDocument = useCallback(async (rawLink, useCache, autoAnalyze) => {
+  const syncDocument = useCallback(async (rawLink, useCache) => {
     const url = rawLink.trim()
     if (!coverDocumentUrl(url)) {
       setDocumentError('请填写有效的飞书云文档或知识库文档链接')
       return
     }
+    if (!useCache && draft.scriptEdited && draft.script?.trim() && !confirm('读取飞书脚本会替换当前编辑的正文，继续吗？')) return
     lastRead.current?.abort()
     const cacheKey = coverDraftKey(projectId, url, accountId)
     const cachedEntry = useCache ? documentCache.get(cacheKey) : null
@@ -609,7 +619,6 @@ function AICoverWorkspace({
         scriptEdited: false,
         ...(hasCandidates && existing.text !== draft.script ? { copyFromOlderScript: true } : {}),
       })
-      if (autoAnalyze && localTextAiAvailable) await analyzeScript(existing.text, { skipConfirm: !draft.copyManuallyEdited })
       return
     }
     const controller = new AbortController()
@@ -643,21 +652,20 @@ function AICoverWorkspace({
         scriptEdited: false,
         ...(hasCandidates && data.text !== draft.script ? { copyFromOlderScript: true } : {}),
       })
-      if (autoAnalyze && localTextAiAvailable) await analyzeScript(data.text, { skipConfirm: !draft.copyManuallyEdited })
     } catch (error) {
       if (controller.signal.aborted) return
       setDocumentStatus('failed')
       setDocumentError(error.message || '同步失败，请检查飞书文档权限或本机 lark-cli 登录状态')
     }
-  }, [documentCache, projectId, accountId, missingProject, analyzeScript, patchDraft, hasCandidates, draft.script, draft.copyManuallyEdited, localTextAiAvailable])
+  }, [documentCache, projectId, accountId, missingProject, patchDraft, hasCandidates, draft.script, draft.scriptEdited])
 
   // Do NOT block script sync merely because workflow.plans.brief exists! Only check workflow?.plans?.script.
   useEffect(() => {
-    if (docUrl && docUrl === projectUrl && !draft.scriptEdited && !projectScript && !workflow?.plans?.script) {
-      syncDocument(docUrl, true, false)
+    if (scriptMode === 'document' && docUrl && docUrl === projectUrl && !draft.scriptEdited && !projectScript && !workflow?.plans?.script) {
+      syncDocument(docUrl, true)
     }
     return () => lastRead.current?.abort()
-  }, [projectUrl, docUrl, draft.scriptEdited, projectScript, workflow?.plans?.script, syncDocument])
+  }, [scriptMode, projectUrl, docUrl, draft.scriptEdited, projectScript, workflow?.plans?.script, syncDocument])
 
   useEffect(() => {
     if (busy || finalizing) return
@@ -1160,16 +1168,20 @@ function AICoverWorkspace({
         </select>
       </div>
 
-      <form className="cover-form" onSubmit={generate}>
+      <form className="cover-form cover-generation" onSubmit={generate}>
         {missingProject && <div className="cover-banner is-error" role="alert">
           <strong>找不到当前项目</strong>
           <span>该项目可能已被删除或链接无效，请从右上角重新选择有效项目或切换为「不关联项目」。</span>
         </div>}
 
         {hasNewerProjectScript && <div className="cover-banner" role="status">
-          <span>协作页中的「项目脚本」已有新版本，是否更新到当前编辑区？</span>
+          <span>项目脚本已更新，是否载入最新内容？</span>
           <div className="cover-banner-actions">
-            <Button type="button" size="xs" variant="outline" onClick={() => {
+            <Button type="button" size="xs" variant="outline" disabled={pending} onClick={() => {
+              lastRead.current?.abort()
+              setDocumentData(null)
+              setDocumentStatus('')
+              setDocumentError('')
               patchDraft({
                 script: latestWorkflowScript,
                 scriptEdited: false,
@@ -1183,37 +1195,87 @@ function AICoverWorkspace({
         </div>}
 
         <div className="cover-source">
-          <div className="cover-source-head">
-            {hasCandidates ? (
-              <div className="tabs cover-source-tabs" role="group" aria-label="脚本和候选内容">
-                {visibleTabs.map(([key, label]) => (
-                  <button key={key} type="button" className={contentTab === key ? 'active' : ''}
-                    aria-pressed={contentTab === key} disabled={busy || packaging} onClick={() => setContentTab(key)}>
-                    {label}
-                    {key !== 'script' && <em>{key === 'title' ? titles.length : copies.length}</em>}
-                  </button>
-                ))}
+          <Tabs aria-label="脚本来源" value={scriptMode} onValueChange={mode => {
+            if (mode === 'paste') lastLink.current = shownLink
+            changeDocument(mode === 'paste' ? projectUrl : lastLink.current, mode)
+            setScriptMode(mode)
+          }} items={[
+            { value: 'paste', label: '粘贴脚本', disabled: pending },
+            { value: 'document', label: '从飞书读取', disabled: pending },
+          ]}/>
+            {scriptMode === 'document' && <div className="cover-document">
+              <div className="cover-document-row">
+                <input id="cover-document-link" aria-label="飞书文档链接" inputMode="url" value={shownLink} maxLength={3000} placeholder="粘贴飞书云文档或知识库链接（自动提取脚本章节）"
+                  onChange={event => changeDocument(event.target.value)} disabled={pending}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
+                    event.preventDefault()
+                    if (shownLink.trim() && documentStatus !== 'loading') syncDocument(shownLink, false)
+                  }}/>
+                <Button type="button" size="sm" variant="outline" disabled={pending || documentStatus === 'loading' || !shownLink.trim()}
+                  title="读取飞书脚本章节"
+                  onClick={() => syncDocument(shownLink, false)}>
+                  {documentStatus === 'loading' ? <LoaderCircle size={14} className="cover-spinning"/> : <RefreshCw size={14}/>}
+                  {documentStatus === 'loading' ? '读取中…' : documentData ? '重新读取' : '读取脚本'}
+                </Button>
               </div>
-            ) : <label htmlFor="cover-source-content">脚本或文案</label>}
+              {documentData && <div className="cover-document-source" role="status">
+                <FileText size={14}/>
+                <span>
+                  {documentData.title || '已读取飞书正文'}
+                  {documentData.extractedSection === 'script' ? ' · 已自动提取「脚本」章节' : ''}
+                </span>
+                {coverDocumentUrl(documentData.sourceUrl) && <a href={documentData.sourceUrl} target="_blank" rel="noreferrer">查看原文<ArrowUpRight size={13}/></a>}
+              </div>}
+              {documentData?.warning && <p className="cover-stale-hint" role="status">{documentData.warning}</p>}
+              {documentError && <p className="form-error" role="alert">{documentError}</p>}
+            </div>}
+            <textarea id="cover-source-content" aria-label="脚本或文案" value={scriptText} maxLength={sourceLimit} rows={4}
+              placeholder={scriptMode === 'paste' ? '粘贴脚本或口播文案，生成封面至少 20 字' : '读取后可在这里编辑脚本'}
+              onChange={event => {
+                const nextVal = event.target.value
+                lastRead.current?.abort()
+                setDocumentData(null)
+                setDocumentStatus('')
+                setDocumentError('')
+                patchDraft({
+                  script: nextVal,
+                  scriptEdited: true,
+                  baseProjectScript: latestWorkflowScript,
+                  ...(hasCandidates ? { copyFromOlderScript: true } : {}),
+                })
+              }} disabled={busy || packaging}/>
+            {draftSaveFailed && <p className="cover-stale-hint" role="alert">草稿暂时只能保留在当前页面。请先复制内容，再刷新或切换项目。</p>}
+            {(documentData?.truncated || scriptText.length >= sourceLimit) &&
+              <small>长文统一使用脚本前 {sourceLimit.toLocaleString('zh-CN')} 字。</small>}
+        </div>
 
-            <div className="cover-source-head-actions">
-              {!hasCandidates && <Button type="button" size="xs" variant="ghost" onClick={initManualCandidates} disabled={pending}>
-                <PenLine size={13}/>手写标题与文案
-              </Button>}
-              {localTextAiAvailable && <Button type="button" size="xs" variant="ghost" className="cover-analyze"
-                disabled={pending || documentStatus === 'loading' || scriptText.trim().length < 10}
-                aria-label={hasCandidates ? '重新生成标题和文案' : '生成标题和文案'}
-                title="使用本机 AI 根据至少 10 字的脚本生成 6 个角度标题和 2 版小红书文案"
-                onClick={() => analyzeScript(scriptText)}>
-                {packaging ? <LoaderCircle size={13} className="cover-spinning"/> : <WandSparkles size={13}/>}
-                {packaging ? '本机 AI 生成中…' : hasCandidates ? '重新生成文案' : 'AI 生成标题和文案'}
-              </Button>}
-            </div>
+        <section className="cover-source cover-copy-task" aria-labelledby="copy-task-title">
+          <div className="cover-source-head">
+            <h3 id="copy-task-title">标题与文案</h3>
+            {!hasCandidates && <Button type="button" variant="ghost" onClick={initManualCandidates} disabled={pending}>
+              <PenLine size={15}/>手写文案
+            </Button>}
           </div>
-
+          {localTextAiAvailable && <Button type="button" variant="outline" className="cover-analyze"
+            disabled={pending || documentStatus === 'loading' || scriptText.trim().length < 10}
+            title="使用本机 AI 生成 6 个标题和 2 版小红书文案"
+            onClick={() => analyzeScript(scriptText)}>
+            {packaging ? <LoaderCircle size={15} className="cover-spinning"/> : <WandSparkles size={15}/>}
+            {packaging ? '本机 AI 生成中…' : hasCandidates ? '重新生成标题与文案' : '生成标题与文案'}
+            {scriptText.trim().length < 10 && '（脚本至少 10 字）'}
+          </Button>}
+          {hasCandidates && <div className="tabs cover-source-tabs" role="group" aria-label="候选标题与文案">
+            {visibleTabs.map(([key, label]) => (
+              <button key={key} type="button" className={contentTab === key ? 'active' : ''}
+                aria-expanded={contentTab === key} disabled={busy || packaging} onClick={() => setContentTab(contentTab === key ? '' : key)}>
+                {label}<em>{key === 'title' ? titles.length : copies.length}</em>
+              </button>
+            ))}
+          </div>}
           {aiChannelNotice && hasCandidates && <small className="cover-channel-tag">{aiChannelNotice}</small>}
           {draft.copyFromOlderScript && hasCandidates && <p className="cover-stale-hint" role="status">
-            提示：脚本内容已改动，当前候选标题与文案基于上一版脚本生成，可按需点击「重新生成文案」。
+            提示：脚本内容已改动，当前标题与文案沿用上一版脚本。
           </p>}
           {packageError && <p className="form-error" role="alert">{packageError}</p>}
 
@@ -1224,7 +1286,7 @@ function AICoverWorkspace({
             <small>{confirmedTitle || confirmedCopy ? '将优先保存你打勾确认的标题与正文' : '可直接编辑文字，保存时自动采用你修改后的内容'}</small>
           </div>}
           {!result && feedback && <p role="status">{feedback}</p>}
-          {contentTab !== 'script' && hasCandidates && <small>可直接修改文字（修改后自动保留），点 ✓ 设为首选交付。</small>}
+          {contentTab && hasCandidates && <small>可直接修改文字（修改后自动保留），点 ✓ 设为首选交付。</small>}
 
           {contentTab === 'title' && titles.length > 0 && <div className="cover-title-grid">
             {titles.map((item, idx) => {
@@ -1298,82 +1360,24 @@ function AICoverWorkspace({
             })}
           </div>}
 
-          {contentTab === 'script' && <>
-            <div className="cover-document">
-              <div className="cover-document-row">
-                <input id="cover-document-link" aria-label="飞书文档链接" inputMode="url" value={shownLink} maxLength={3000} placeholder="粘贴飞书云文档或知识库链接（自动提取脚本章节）"
-                  onChange={event => changeDocument(event.target.value)} disabled={pending}
-                  onKeyDown={event => {
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-                    event.preventDefault()
-                    if (shownLink.trim() && documentStatus !== 'loading') syncDocument(shownLink, false, localTextAiAvailable)
-                  }}/>
-                <Button type="button" size="sm" variant="outline" disabled={pending || documentStatus === 'loading' || !shownLink.trim()}
-                  title={localTextAiAvailable ? '同步飞书脚本章节并生成标题文案' : '读取飞书脚本章节'}
-                  onClick={() => syncDocument(shownLink, false, localTextAiAvailable)}>
-                  {documentStatus === 'loading' ? <LoaderCircle size={14} className="cover-spinning"/> : <RefreshCw size={14}/>}
-                  {documentStatus === 'loading' ? '同步中…' : localTextAiAvailable ? '同步并生成文案' : documentData ? '重新同步' : '同步脚本'}
-                </Button>
-              </div>
-              {documentData && <div className="cover-document-source" role="status">
-                <FileText size={14}/>
-                <span>
-                  {documentData.title || '已读取飞书正文'}
-                  {documentData.extractedSection === 'script' ? ' · 已自动提取「脚本」章节' : ''}
-                </span>
-                {coverDocumentUrl(documentData.sourceUrl) && <a href={documentData.sourceUrl} target="_blank" rel="noreferrer">查看原文<ArrowUpRight size={13}/></a>}
-              </div>}
-              {documentData?.warning && <p className="cover-stale-hint" role="status">{documentData.warning}</p>}
-              {documentError && <p className="form-error" role="alert">{documentError}</p>}
-            </div>
-            <textarea id="cover-source-content" aria-label="脚本或文案" value={scriptText} maxLength={sourceLimit} rows={4}
-              placeholder="同步飞书文档或直接粘贴脚本、口播文案（生成封面至少 20 字）"
-              onChange={event => {
-                const nextVal = event.target.value
-                lastRead.current?.abort()
-                setDocumentData(null)
-                setDocumentStatus('')
-                patchDraft({
-                  script: nextVal,
-                  scriptEdited: true,
-                  baseProjectScript: latestWorkflowScript,
-                  ...(hasCandidates ? { copyFromOlderScript: true } : {}),
-                })
-              }} disabled={busy || packaging}/>
-            {(documentData?.truncated || scriptText.length >= sourceLimit) &&
-              <small>长文统一使用脚本前 {sourceLimit.toLocaleString('zh-CN')} 字。</small>}
-          </>}
-        </div>
+        </section>
 
         {canGenerateImage ? <>
           <section className="cover-options" aria-labelledby="creative-title">
-            <div className="cover-options-head">
-              <h3 id="creative-title">封面风格与画面字 <small>选填 · 留空全部由本机 AI 按脚本自动构思</small></h3>
-            </div>
-
+            <h3 id="creative-title">封面</h3>
             <div className="cover-creative">
               <label>封面风格
-                <select aria-label="封面风格" value={draft.style || 'auto'}
+                <Select aria-label="封面风格" value={draft.style || 'auto'}
                   onChange={event => updateDraft('style', event.target.value)} disabled={busy}>
                   {coverStyleOptions.map(opt => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
-                </select>
+                </Select>
               </label>
-              <small className="cover-style-summary">{selectedStyleMeta.summary}</small>
-              <label>画面大字
-                <input aria-label="画面主标题" value={draft.coverTitle || ''} maxLength={24}
-                  onChange={event => updateDraft('coverTitle', event.target.value)}
-                  placeholder="选填：封面上印的 2-6 字大字（留空自动提炼）" disabled={busy}/>
-              </label>
-              <label>补充要求
-                <input aria-label="画面创意" value={draft.creativeIdea || ''} maxLength={240}
-                  onChange={event => updateDraft('creativeIdea', event.target.value)}
-                  placeholder="选填：一句话写清想呈现的画面想法，留空自动匹配" disabled={busy}/>
-              </label>
+              {selectedStyleMeta.id !== 'auto' && <small className="cover-style-summary">{selectedStyleMeta.summary}</small>}
             </div>
-          </section>
-
-          <fieldset className="cover-face" {...fileDrop(pickFace, busy)}>
-            <legend>人物参考　<small>可拖入 JPG、PNG、WebP · 最大 4 MB（微调与横版自动沿用原人脸防变脏）</small></legend>
+          <details className="cover-fold" {...fileDrop(pickFace, busy)}>
+            <summary>人物参考<small>{faceLabel}</small></summary>
+            <fieldset className="cover-face">
+            <legend><small>可拖入 JPG、PNG、WebP 图片，最大 4 MB。微调与横版沿用原图。</small></legend>
             <div className="cover-face-presets" role="group" aria-label="人物参考方式">
               {presetFaces.map(preset => {
                 const active = draft.faceMode === 'default' && (draft.facePreset || 'portrait') === preset.id
@@ -1408,10 +1412,27 @@ function AICoverWorkspace({
               pickFace(Array.from(event.target.files))
               event.target.value = ''
             }}/>
-          </fieldset>
+            </fieldset>
+          </details>
 
+          <details className="cover-fold">
+            <summary>更多选项<small>{extraLabels.length ? '已填' + extraLabels.join('、') : '画面大字、补充要求'}</small></summary>
+            <div className="cover-creative">
+              <label>画面大字
+                <input aria-label="画面主标题" value={draft.coverTitle || ''} maxLength={24}
+                  onChange={event => updateDraft('coverTitle', event.target.value)}
+                  placeholder="选填：封面上印的 2-6 字大字（留空自动提炼）" disabled={busy}/>
+              </label>
+              <label>补充要求
+                <input aria-label="画面创意" value={draft.creativeIdea || ''} maxLength={240}
+                  onChange={event => updateDraft('creativeIdea', event.target.value)}
+                  placeholder="选填：一句话写清想呈现的画面想法，留空自动匹配" disabled={busy}/>
+              </label>
+            </div>
+          </details>
+          </section>
           <div className="cover-engine-bar" role="group" aria-label="本机生图通道">
-            <span>本机生图工具：</span>
+            <span>本机生图工具</span>
             <div className="tabs">
               {codexAvailable && <button type="button" className={activeEngine === 'codex' ? 'active' : ''}
                 aria-pressed={activeEngine === 'codex'} disabled={busy} onClick={() => setEnginePref('codex')}>

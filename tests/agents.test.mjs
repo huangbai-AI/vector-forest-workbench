@@ -1,3 +1,5 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
+process.env.VF_OPS_ADMIN_EMAILS = 'agent-tester@example.com'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -198,7 +200,9 @@ test('审片超出 3 版时必须确认当前最早版本，重复提交不删�
   // 未审核通过前，即使批注全部标为已修改也不启动自动清理
   assert.equal((await getLatest()).cleanupAt, undefined)
 
-  // 一键提审 + 撤回审核
+  const reviewAction = (action, input) => call('/api/workbench', { method: 'POST', body: { action, input } })
+  await selfReview(reviewAction, stage.id, latestVideo.id)
+  // 提审后撤回，保留两轮自审
   const submitted = await call('/api/workbench', {
     method: 'POST',
     body: { action: 'review.submit', input: { stageId: stage.id, videoId: latestVideo.id } },
@@ -215,6 +219,7 @@ test('审片超出 3 版时必须确认当前最早版本，重复提交不删�
 
   // 重新提审并通过审核后启动 3 天清理倒计时；若之后新增未解决批注则暂停清理
   await call('/api/workbench', { method: 'POST', body: { action: 'review.submit', input: target } })
+  await sendFinal(reviewAction, stage.id, latestVideo.id)
   const approved = await call('/api/workbench', {
     method: 'POST', body: { action: 'review.decide', input: { ...target, decision: 'approved' } },
   })

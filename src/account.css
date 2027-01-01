@@ -91,3 +91,10 @@
   .account-trigger { padding:8px; }
   .account-activity-list article { gap:8px; }
 }
+
+.account-form .account-password-toggle { justify-content:flex-start; padding-inline:0; }
+.account-password-toggle svg:last-child { margin-left:auto; }
+.account-password-toggle[aria-expanded=false] svg:last-child { transform:rotate(180deg); }
+@media(max-width:560px) {
+  .account-form .account-password-toggle { min-height:44px; }
+}

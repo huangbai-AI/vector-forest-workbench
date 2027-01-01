@@ -1128,7 +1128,7 @@ test('Mac mini 抓取脚本字段直通（taskId/thumbnail/永久ID）与小红�
   assert.equal(dyRecView.json.unresolvedErrorCount, 0)
 })
 
-test('海外三平台（X / TikTok / Instagram）刷流收藏入库、六平台心跳在线绿灯与掉线红点流转', async () => {
+test('海外三平台（X / TikTok / Instagram）刷流收藏入库、心跳在线绿灯与掉线红点流转', async () => {
   process.env.VF_AUTOMATION_API_KEY = 'vf-auto-secret-2026-test-key'
   const authHeaders = { 'X-VF-Automation-Key': 'vf-auto-secret-2026-test-key' }
 
@@ -1179,10 +1179,11 @@ test('海外三平台（X / TikTok / Instagram）刷流收藏入库、六平台�
     },
   })
   assert.equal(enqOv.status, 200)
+  assert.equal(enqOv.json.task.kind, 'overseas_feed')
   assert.deepEqual(enqOv.json.task.platforms, ['x', 'tiktok', 'instagram'])
-  assert.match(enqOv.json.task.title, /海外低频刷流与收藏/)
+  assert.equal(enqOv.json.task.title, '低频个性化刷流与收藏（X / TikTok / Instagram）')
 
-  // 3. 心跳上报 X / TikTok / Instagram 三平台全部在线 -> 六平台状态灯全部就绪绿灯
+  // 3. 七个平台中，检查本次上报的 X / TikTok / Instagram 是否全部亮绿灯
   await call('/api/workbench', {
     method: 'POST',
     useCookie: false,
@@ -1199,13 +1200,13 @@ test('海外三平台（X / TikTok / Instagram）刷流收藏入库、六平台�
       },
     },
   })
-  const sixGreen = await call('/api/workbench?opsMonitor=1')
-  assert.equal(sixGreen.json.platforms.length, 7)
+  const online = await call('/api/workbench?opsMonitor=1')
+  assert.equal(online.json.platforms.length, 7)
   for (const k of ['x', 'tiktok', 'instagram']) {
-    const p = sixGreen.json.platforms.find(row => row.platform === k)
+    const p = online.json.platforms.find(row => row.platform === k)
     assert.equal(p.lamp, 'green', `${k} should be green`)
   }
-  assert.equal(sixGreen.json.unresolvedErrorCount, 0)
+  assert.equal(online.json.unresolvedErrorCount, 0)
 
   // 4. 导入海外三平台高赞记录（验证 canonicalPostKey 去重、黄白本人 @huangbai_ 过滤、sourceBookmarked 标记与海外来源筛选）
   const ovImport = await call('/api/workbench', {
@@ -1227,6 +1228,7 @@ test('海外三平台（X / TikTok / Instagram）刷流收藏入库、六平台�
             author: 'RezAIT00',
             likes: 3225,
             publishedAt: '2026-12-22',
+            capturedAt: '2026-12-24T13:02:00Z',
             keyword: '周高赞:AI video',
             bookmarked: true,
             captureMode: 'weekly_search',
@@ -2566,6 +2568,7 @@ test('Mac mini worker actively probes dual Xiaohongshu sub-accounts, enforces fa
   // 3. Python 侧全量沙箱校验（双小号 Cookies+Network/Cookies + 空目录告警 + WAL 在线 backup 快照 + 跨进程单槽锁 + 三态浏览器释压保护 + 内嵌 JSON 脱敏 + 搜索结构化防复发）
   const pyOut = execFileSync('python3', ['-c', `
 import importlib.util, json, os, pathlib, sqlite3, tempfile
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("vf_worker", "scripts/vf-macmini-worker.py")
 mod = importlib.util.module_from_spec(spec)
@@ -2754,8 +2757,10 @@ with tempfile.TemporaryDirectory() as td:
         return {"ok": True, "accountResets": []}
     mod.post_workbench = _mock_post_hb
     # 清空本地 SQLite 的 x Cookie，仅靠实时 CDP 通过
-    mod.process_account_resets("http://127.0.0.1:9", "k", "mini", [{"platform": "x", "slot": "default", "requestId": "req-p2-20"}])
-    mod.process_account_resets("http://127.0.0.1:9", "k", "mini", [{"platform": "x", "slot": "default", "requestId": "req-p2-20"}])
+    # 重发心跳也会采集机器负载和服务状态，这里只使用临时账号库，避免探测本机挂载与服务。
+    with patch.object(mod, "collect_system_metrics", return_value={}), patch.object(mod, "collect_worker_services", return_value=[]):
+        mod.process_account_resets("http://127.0.0.1:9", "k", "mini", [{"platform": "x", "slot": "default", "requestId": "req-p2-20"}])
+        mod.process_account_resets("http://127.0.0.1:9", "k", "mini", [{"platform": "x", "slot": "default", "requestId": "req-p2-20"}])
     mod.verify_platform_login = orig_verify_fn
     mod.post_workbench = orig_post_fn
     assert len(sent_hbs) == 2 and sent_hbs[0]["xAccount"]["status"] == "ok" and sent_hbs[1]["xAccount"]["status"] == "ok", sent_hbs
@@ -2807,12 +2812,39 @@ with tempfile.TemporaryDirectory() as td:
     guarded_js = sc_mod._enforce_structural_search_risk_guards(legacy_js)
     assert "!/\\\\/search_result/i.test" in guarded_js and "!/\\\\/search\\\\//i.test" in guarded_js, guarded_js
 
-    # 专项 A：已卸载残留「黄白存储」目录（ismount=False）不得误报已挂载；真实挂载点（ismount=True）准确识别
+    # 专项 A：指定盘卸载后还会扫描 /Volumes。在探测子进程中模拟盘符，保留实际的查找与容量计算逻辑。
     unmounted_leftover = root / "SANDISK ELE"
     (unmounted_leftover / "黄白存储").mkdir(parents=True)
     os.environ["VF_NAS_MOUNT_PATH"] = str(unmounted_leftover)
-    nas_unmounted = mod._probe_nas_disk_with_timeout(2.5)
+
+    def probe_nas(mounted_path):
+        setup = f"""
+import os, shutil, types
+mounted = {mounted_path!r}
+exists = os.path.exists
+os.listdir = lambda path: [os.path.basename(mounted)] if mounted else []
+os.path.exists = lambda path: path == mounted if path.startswith('/Volumes/') else exists(path)
+os.path.ismount = lambda path: path == mounted
+shutil.disk_usage = lambda path: types.SimpleNamespace(total=100 * 1024**3, free=55 * 1024**3)
+"""
+        results = []
+        def run_probe(cmd, **kwargs):
+            exe, flag, code, target = cmd
+            proc = orig_sub_run([exe, flag, setup + code, target], **kwargs)
+            results.append(proc)
+            return proc
+        with patch.object(mod.subprocess, "run", run_probe):
+            info = mod._probe_nas_disk_with_timeout(2.5)
+        # 探测脚本出错时也可能返回 unmounted，确认结果来自正常执行的子进程。
+        assert len(results) == 1 and results[0].returncode == 0, results
+        assert info == json.loads(results[0].stdout), info
+        return info
+
+    nas_unmounted = probe_nas(None)
     assert nas_unmounted["nasMounted"] is False and nas_unmounted["nasStatus"] == "unmounted", nas_unmounted
+    nas_mounted = probe_nas("/Volumes/SANDISK_ELE")
+    assert nas_mounted["nasMounted"] is True and nas_mounted["nasStatus"] == "mounted", nas_mounted
+    assert nas_mounted["nasName"] == "SANDISK_ELE" and nas_mounted["nasTotalGb"] == 100 and nas_mounted["nasFreeGb"] == 55, nas_mounted
 
     # 专项 B（防复发）：worker 脚本中所有 page.evaluate 严禁传多参数或 (0, eval)，防止 Ego Lite 静默丢参导致已登录小红书误判失败
     worker_src = pathlib.Path("scripts/vf-macmini-worker.py").read_text(encoding="utf-8")

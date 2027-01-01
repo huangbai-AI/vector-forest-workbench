@@ -733,7 +733,7 @@ test('P2-5: 到期媒体清理子项异常不静默吞为 0，逐项返回失败
   assert.equal(cleanRes.remainingExpiredFiles, 0)
 })
 
-test('P1-7: 10 万条媒体记录（~20MB 库）冷读低延迟、后台线程流式压缩不阻塞事件循环且并发备份自动合并', async () => {
+test('P1-7: 10 万条媒体记录（~20MB 库）冷读低延迟、后台线程流式压缩不阻塞事件循环且并发备份自动合并', async t => {
   const perfDir = await mkdtemp(join(tmpdir(), 'vf-perf-100k-'))
   try {
     const db = dbMod.getDb(perfDir)
@@ -771,12 +771,13 @@ test('P1-7: 10 万条媒体记录（~20MB 库）冷读低延迟、后台线程�
     // 2) 并发发起 3 个数据库快照备份：必须合并为同一单飞任务，且主事件循环最大停顿 < 80ms（原同步全库复制压缩停顿 534ms）
     let maxLoopLagMs = 0
     let lastTick = performance.now()
-    const lagTimer = setInterval(() => {
+    const measureLag = () => {
       const now = performance.now()
       const lag = now - lastTick - 5
       if (lag > maxLoopLagMs) maxLoopLagMs = lag
       lastTick = now
-    }, 5)
+    }
+    const lagTimer = setInterval(measureLag, 5)
 
     let b1, b2, b3
     try {
@@ -787,8 +788,12 @@ test('P1-7: 10 万条媒体记录（~20MB 库）冷读低延迟、后台线程�
       ])
     } finally {
       clearInterval(lagTimer)
+      measureLag()
     }
+    t.diagnostic(`冷读 ${coldMs.toFixed(2)}ms，热读 ${warmMs.toFixed(2)}ms，备份最大停顿 ${maxLoopLagMs.toFixed(1)}ms`)
     assert.equal(b1.objectKey, 'backups/db/workbench-2026-12-27.sqlite.gz')
+    assert.strictEqual(b1, b2)
+    assert.strictEqual(b2, b3)
     assert.equal(b1.sizeBytes, b2.sizeBytes)
     assert.equal(b2.sizeBytes, b3.sizeBytes)
     assert.ok(b1.rawBytes > 10 * 1024 * 1024, `expected >10MB raw sqlite, got ${b1.rawBytes}`)
@@ -1108,29 +1113,28 @@ test('P1-1, P1-2, P1-5 & P2-3 WebKit 真机 UI 回归：二维码到期主动销
     document.querySelector(".ops-monitor-refresh-btn").click();
     await until(() => typeof releaseDelayedMonitor === "function", "monitor refresh trapped");
 
-    // 展开「任务配置」并打开第一条启用规则的「配置」弹窗，取消勾选开启开关并保存
+    // 从「编辑任务」关闭默认启用的任务，保存后检查任务列表上的状态。
     if (!document.querySelector(".ops-parallel-rules-list")) {
       document.querySelector(".ops-minimal-rule-toggle")?.click();
       await until(() => document.querySelector(".ops-parallel-rule-row"), "parallel rules expanded");
     }
-    const openCfgBtn = [...document.querySelectorAll(".ops-parallel-rule-row button")].find(b => b.innerText.trim() === "配置");
+    const openCfgBtn = [...document.querySelectorAll(".ops-parallel-rule-row button")].find(b => b.innerText.trim() === "编辑任务");
     openCfgBtn.click();
-    await until(() => document.querySelector(".weekly-hot-dialog"), "rule config dialog open");
-    const enableCheckbox = document.querySelector(".weekly-hot-dialog .weekly-hot-switch input[type='checkbox']");
-    if (enableCheckbox && enableCheckbox.checked) {
-      enableCheckbox.click();
-    }
-    await sleep(40);
-    const saveCfgBtn = [...document.querySelectorAll(".weekly-hot-dialog button")].find(b => b.innerText.includes("保存抓取规则"));
+    const ruleDialog = () => document.querySelector(".sc-dialog[data-kind='rule']");
+    await until(() => ruleDialog()?.querySelector("h2")?.innerText.trim() === "编辑任务", "rule config dialog open");
+    const taskSwitch = ruleDialog().querySelector(".sc-top [role='switch']");
+    if (taskSwitch?.getAttribute("aria-checked") !== "true") throw new Error("expected enabled task switch");
+    taskSwitch.click();
+    await until(() => taskSwitch.getAttribute("aria-checked") === "false", "task switch turned off");
+    const saveCfgBtn = [...ruleDialog().querySelectorAll(".sc-bottom button")].find(b => b.innerText.trim() === "保存");
     saveCfgBtn.click();
-    await until(() => document.querySelector(".weekly-hot-dialog")?.innerText.includes("抓取规则已保存") && document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停"), "rule paused saved");
-    document.querySelector(".weekly-hot-dialog [aria-label='关闭抓取规则弹窗']")?.click();
-    await until(() => !document.querySelector(".weekly-hot-dialog"), "rule dialog closed");
+    await until(() => !ruleDialog() && document.querySelector(".ops-minimal-rule-saved")?.innerText.includes("任务已保存") &&
+      document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停"), "rule paused saved");
 
     // 放回此前挂起的旧 opsMonitor=1 响应 -> 必须不得把「已暂停」翻回启用状态！
     releaseDelayedMonitor();
     await sleep(180);
-    if (!document.querySelector(".ops-clean-rule-card").innerText.includes("已暂停")) {
+    if (!document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停")) {
       issues.push("P1-5 stale monitor poll overwrote newly paused config!");
     }
 
@@ -1141,7 +1145,7 @@ test('P1-1, P1-2, P1-5 & P2-3 WebKit 真机 UI 回归：二维码到期主动销
       await sleep(120);
       document.querySelector("a.navitem[href='#monitor']")?.click();
       await until(() => document.querySelector(".ops-clean-rule-card"), "returned to monitor");
-      if (!document.querySelector(".ops-clean-rule-card").innerText.includes("已暂停")) {
+      if (!document.querySelector(".ops-minimal-rule-time")?.innerText.includes("已暂停")) {
         issues.push("P1-5 config reverted after tab switch!");
       }
     }

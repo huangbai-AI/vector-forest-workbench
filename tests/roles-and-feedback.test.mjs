@@ -13,7 +13,7 @@ const runExec = promisify(execFile)
 // 1x1 PNG Base64 测试截图
 const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-test('身份与模块权限隔离（黄白超管、运维监控仅超管可见、自定义身份动态生效）与问题反馈全流程', async t => {
+test('身份与模块权限隔离（运维按身份授权、团队管理仅超管可用、自定义身份动态生效）与问题反馈全流程', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'vf-roles-feedback-'))
   const prevData = process.env.WORKBENCH_DATA
   const prevTeam = process.env.WORKBENCH_TEAM_ACCOUNTS
@@ -155,6 +155,12 @@ test('身份与模块权限隔离（黄白超管、运维监控仅超管可见�
   })
   assert.equal((await req('/api/workbench?opsMonitor=1', { cookie: memberSign.cookie })).status, 200)
   assert.equal((await req('/api/workbench?roleConfig=1', { cookie: memberSign.cookie })).status, 403)
+  assert.equal((await req('/api/workbench?teamAccess=1', { cookie: memberSign.cookie })).status, 403)
+  assert.equal((await req('/api/workbench', {
+    method: 'POST', cookie: memberSign.cookie,
+    body: { action: 'account.createInvite', input: {} },
+  })).status, 403)
+  assert.ok((await req('/api/workbench?activity=1&mine=0', { cookie: memberSign.cookie })).data.items.every(row => row.accountId === memberSign.data.user.id))
   await req('/api/workbench', {
     method: 'POST',
     cookie: adminSign.cookie,
@@ -443,6 +449,13 @@ test('身份与模块权限隔离（黄白超管、运维监控仅超管可见�
 test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见模块 -> 普通成员侧边栏隐藏且 #monitor 自动重定向 -> 问题反馈提交与超管结单', { skip: process.platform !== 'darwin' }, async t => {
   const uiDir = await mkdtemp(join(tmpdir(), 'vf-roles-ui-'))
   const dataDir = join(uiDir, 'data')
+  // 登录会触发 Skill 自动检查，权限和反馈测试无需访问外部仓库。
+  const prevSkipCli = process.env.WORKBENCH_SKIP_AI_CLI
+  process.env.WORKBENCH_SKIP_AI_CLI = '1'
+  t.after(() => {
+    if (prevSkipCli === undefined) delete process.env.WORKBENCH_SKIP_AI_CLI
+    else process.env.WORKBENCH_SKIP_AI_CLI = prevSkipCli
+  })
   const prevData = process.env.WORKBENCH_DATA
   const prevTeam = process.env.WORKBENCH_TEAM_ACCOUNTS
   const prevInvite = process.env.WORKBENCH_INVITE_ONLY
@@ -457,7 +470,8 @@ test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见
   ])
 
   const { api, serveStaticAsset } = await import('../server.mjs')
-  const distDir = join(process.cwd(), 'dist')
+  // 使用本次源码生成的页面，避免依赖工作区已有的 dist 或测到旧版界面。
+  const distDir = join(uiDir, 'dist')
   const server = createServer((req, res) => {
     if (req.url?.startsWith('/api/')) return api(req, res)
     return serveStaticAsset(distDir, req, res)
@@ -475,6 +489,8 @@ test('WebKit 真机端到端 UI 验收：黄白在运维监控配置身份可见
     await rm(uiDir, { recursive: true, force: true }).catch(() => {})
   })
 
+  const { build } = await import('vite')
+  await build({ logLevel: 'error', publicDir: false, build: { outDir: distDir } })
   const runner = join(uiDir, 'runner')
   const runnerSrc = join(uiDir, 'WebKitRunner.m')
   const scriptFile = join(uiDir, 'verify-roles-feedback.js')
@@ -522,11 +538,35 @@ await (async () => {
     outBtn.click();
     await until(() => document.querySelector('.account-welcome'), 'signed out welcome');
   };
+  const checkAccountPermissions = async admin => {
+    document.querySelector('.account-trigger').click();
+    const profile = await until(() => document.querySelector('.account-profile'), 'profile');
+    const buttons = [...profile.querySelectorAll('button')];
+    const team = buttons.find(b => b.textContent.includes('团队成员与邀请'));
+    if (Boolean(team) !== admin) throw new Error('团队管理入口与身份不符');
+    if (admin) {
+      team.click();
+      await until(() => document.querySelector('.account-member-row'), 'team roster');
+      const toolbar = document.querySelector('.account-activity-toolbar');
+      if (!toolbar.textContent.includes('生成邀请码')) throw new Error('缺少生成邀请码入口');
+      toolbar.querySelector('button').click();
+      await until(() => document.querySelector('.account-profile'), 'profile after team');
+    }
+    const activity = [...document.querySelectorAll('.account-profile button')].find(b => b.textContent.includes('操作记录'));
+    activity.click();
+    await until(() => document.querySelector('.account-activity-list article'), 'activity entries');
+    const toolbar = document.querySelector('.account-activity-toolbar');
+    if (toolbar.textContent.includes('全部成员') !== admin) throw new Error('全队记录入口与身份不符');
+    if (!admin && document.querySelector('.account-activity-list').textContent.includes('huangbai@vf-ui.test')) throw new Error('成员可见他人操作记录');
+    document.querySelector('.account-dialog .dialog-close').click();
+    await until(() => !document.querySelector('.account-dialog'), 'close account');
+  };
 
   // 1. 黄白登录，校验侧边栏含运维监控和问题反馈
   await loginThroughDialog('huangbai@vf-ui.test', 'super-pass-2026');
   await until(() => document.querySelector('a.navitem[href="#monitor"]'), 'admin sees monitor nav');
   const adminNavs = [...document.querySelectorAll('.sidebar a.navitem')].map(a => a.getAttribute('aria-label'));
+  await checkAccountPermissions(true);
 
   // 2. 点击进入运维监控，校验单层紧凑「成员身份」卡片（不含冗余文案），打开「角色权限」弹窗将「团队成员」取消勾选「数据看板」并保存
   document.querySelector('a.navitem[href="#monitor"]').click();
@@ -627,6 +667,7 @@ await (async () => {
   await loginThroughDialog('yiling@vf-ui.test', 'member-pass-2026');
   await until(() => document.querySelector('.sidebar a.navitem[href="#feedback"]'), 'member sees feedback nav');
   const memberNavs = [...document.querySelectorAll('.sidebar a.navitem')].map(a => a.getAttribute('aria-label'));
+  await checkAccountPermissions(false);
 
   // 4. 奕伶强行访问 #monitor -> 必须自动重定向离开且绝不渲染运维监控组件
   location.hash = '#monitor';
@@ -659,20 +700,64 @@ await (async () => {
 
   const searchRect = document.querySelector('.feedback-search-box').getBoundingClientRect();
   const tabsRect = document.querySelector('.feedback-scope-tabs').getBoundingClientRect();
-  const filterSelectEl = document.querySelector('.feedback-status-filter');
-  const filterRect = filterSelectEl.getBoundingClientRect();
-  if (Math.abs(searchRect.height - tabsRect.height) > 0.5 || Math.abs(searchRect.height - filterRect.height) > 0.5) {
-    throw new Error('feedback toolbar controls height mismatch: ' + [searchRect.height, tabsRect.height, filterRect.height].join('/'));
-  }
-  const filterChevRect = filterSelectEl.parentElement.querySelector('.feedback-select-chevron').getBoundingClientRect();
+  const states = document.querySelectorAll('.feedback-list-card .feedback-stats-bar button');
+  if (states.length !== 5 || document.querySelector('.feedback-status-filter')) throw new Error('expected one status filter in list');
+  if (Math.abs(searchRect.height - tabsRect.height) > 0.5) throw new Error('feedback toolbar controls height mismatch');
   const itemChevRect = statusSelect.parentElement.querySelector('.feedback-select-chevron').getBoundingClientRect();
   const itemSelectRect = statusSelect.getBoundingClientRect();
-  if (filterRect.right - filterChevRect.right < 8 || itemSelectRect.right - itemChevRect.right < 8) {
-    throw new Error('dropdown chevron too close to right edge: ' + (filterRect.right - filterChevRect.right) + ' / ' + (itemSelectRect.right - itemChevRect.right));
-  }
+  if (itemSelectRect.right - itemChevRect.right < 8) throw new Error('dropdown chevron too close to right edge');
 
   setNativeValue(statusSelect, '已解决');
   await until(() => [...document.querySelectorAll('.feedback-status-pill')].some(el => el.textContent.trim() === '已解决'), 'status updated to 已解决');
+  states[3].click();
+  await until(() => states[3].getAttribute('aria-pressed') === 'true' && document.querySelector('.feedback-item-body'), 'filter resolved issues');
+  states[1].click();
+  await until(() => !document.querySelector('.feedback-item-body'), 'hide resolved issues under pending');
+  states[0].click();
+  await until(() => document.querySelector('.feedback-item-body'), 'restore all issues');
+
+  // 修改结束时间不能覆盖已手填的实际工时。
+  document.querySelector('.sidebar a[href="#attendance"]').click();
+  const actual = await until(() => document.querySelector('#actual-hours'), 'actual hours');
+  const endTime = document.querySelector('input[aria-label="结束时分"]');
+  setNativeValue(actual, '1.5');
+  setNativeValue(endTime, '22:00');
+  await until(() => document.querySelector('.ops-field-head .ops-hint')?.textContent.includes('3 小时'), 'interval changed');
+  if (actual.value !== '1.5') throw new Error('manual hours overwritten');
+  setNativeValue(endTime, '20:00');
+  await until(() => actual.getAttribute('aria-invalid') === 'true' && actual.form.querySelector('button[type=submit]').disabled, 'invalid hours blocked');
+  document.querySelector('.ops-hour-input button').click();
+  await until(() => actual.value === '1' && !actual.form.querySelector('button[type=submit]').disabled, 'restore calculated hours');
+
+  document.querySelector('.sidebar a[href="#expenses"]').click();
+  const receipt = await until(() => document.querySelector('.ops-upload-field input'), 'receipt file input');
+  const modes = document.querySelectorAll('.ops-mode-tabs button');
+  const checkReceipt = name => until(() => document.querySelector('.ops-file-meta strong')?.textContent === name, name);
+  const upload = name => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob('${TINY_PNG_DATA_URL.split(',')[1]}'), c => c.charCodeAt(0))], name, { type: 'image/png' }));
+    receipt.files = dt.files;
+    receipt.dispatchEvent(new Event('change', { bubbles:true }));
+    return checkReceipt(name);
+  };
+  await upload('invoice.png');
+  modes[1].click();
+  await until(() => !document.querySelector('.ops-file-meta'), 'empty screenshot slot');
+  await upload('screenshot.png');
+  modes[0].click();
+  await checkReceipt('invoice.png');
+  modes[1].click();
+  await checkReceipt('screenshot.png');
+
+  document.querySelector('.account-trigger').click();
+  const edit = await until(() => [...document.querySelectorAll('.account-profile button')].find(b => b.textContent.includes('修改姓名')), 'edit profile');
+  edit.click();
+  const toggle = await until(() => document.querySelector('.account-password-toggle'), 'password toggle');
+  if (document.querySelector('.account-form input[type=password]')) throw new Error('password fields visible on open');
+  toggle.click();
+  await until(() => document.querySelectorAll('.account-form input[type=password]').length === 2, 'password editing');
+  toggle.click();
+  await until(() => !document.querySelector('.account-form input[type=password]'), 'name only');
 
   window.navigationIssues = {
     ok: true,

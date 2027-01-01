@@ -23,8 +23,21 @@ test('逐版同步上传、审核、退回、重新提交、通过和归档，�
   const read = () => productionSnapshot(makeProject(), [stage], members, { reviews: { fine: { id: 'v0', open: 7 } } })
   const video = stage.videos[0]
   assert.equal(state(read(), 'fine'), 'uploaded')
-  video.review = { status:'submitted', submittedAt:'2026-12-02' }
-  assert.equal(read().actions[0].who, '主编')
+  const fine = () => read().steps.find(s => s.key === 'fine')
+  video.selfReviews = [{at:'2026-12-01T01:00:00Z', by:members[1]}]
+  assert.equal(fine().statusLabel, '自审 1/2')
+  assert.match(read().actions[0].what, /第 2 轮自审/)
+  video.selfReviews.push({at:'2026-12-01T02:00:00Z', by:members[1]})
+  assert.equal(read().actions[0].what, '提交全员审片')
+  video.review = { status:'submitted', phase:'team', submittedAt:'2026-12-02' }
+  assert.equal(read().actions[0].who, '全员')
+  video.openCommentCount = 2
+  assert.equal(read().actions[0].who, '小周')
+  video.openCommentCount = 0
+  Object.assign(video.review, { phase:'final', finalSubmittedAt:'2026-12-02T01:00:00Z', finalSubmittedBy:members[1] })
+  assert.equal(read().actions[0].who, '黄白')
+  assert.equal(fine().statusLabel, '待黄白终审')
+  assert.match(read().events[0].title, /提交黄白终审/)
   Object.assign(video.review, { status:'changes_requested', decidedAt:'2026-12-03', reason:'补录屏', rework: { ownerId: 'b' } })
   assert.equal(read().actions[0].who, '小周')
   assert.equal(read().steps.find(s => s.key === 'fine').reason, '补录屏')

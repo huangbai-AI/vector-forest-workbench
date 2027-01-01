@@ -4,7 +4,7 @@ import { categories, dateRange, projectOwnerIds, projectStates, release, stageEn
 import { findStudioProject } from './studio.mjs'
 import { studioProgress } from './studio-progress.mjs'
 import { linkedStepKey } from './src/studio-model.js'
-import { productionLabels, productionSnapshot } from './src/production-model.js'
+import { productionSnapshot } from './src/production-model.js'
 import { readTopics, addTopic } from './topics.mjs'
 import { listTrafficTags } from './traffic-tags.mjs'
 import { assertAnyModuleAccess, assertModuleAccess, hasModuleAccess } from './accounts.mjs'
@@ -643,7 +643,7 @@ async function projectProduction(data, project, origin) {
       link: project.link, note: project.note,
     },
     // 只在 returns 中提供一次回传内容，避免在每个步骤重复整篇稿件。
-    steps: steps.map(({ received, ...step }) => ({ ...step, statusLabel: productionLabels[step.status] })),
+    steps: steps.map(({ received, ...step }) => step),
     actions, materials, videos,
     stageLinks: stages.filter(stage => stage.link || stage.reviewUrl).map(({ id, kind, link, reviewUrl }) => ({ stageId: id, kind, link, reviewUrl })),
     topics: progress.topics.map(({ title, url }) => ({ title, url })),

@@ -20,10 +20,14 @@
  */
 
 import { execFile } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { todayDate } from '../src/model.js'
 import { mergeSnapshots, normalizeSnapshot, parseAnalyticsBuffer } from '../src/analytics-import.js'
+import { collectCreatorAnalyticsViaEgoLite } from './analytics-egolite-collector.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -35,6 +39,8 @@ export function parseSyncArgs(argv = process.argv.slice(2)) {
     noJitter: false,
     dryRun: false,
     douyinCli: false,
+    egolite: false,
+    egolitePlatforms: ['xhs', 'douyin', 'bilibili', 'channels'],
     douyinCount: 20,
     douyinAccountName: process.env.WORKBENCH_DOUYIN_NAME?.trim() || '',
     exportDir: '',
@@ -42,9 +48,12 @@ export function parseSyncArgs(argv = process.argv.slice(2)) {
   }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--dry-run') options.dryRun = true
+    if (arg === '--help' || arg === '-h') options.help = true
+    else if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--no-jitter') options.noJitter = true
     else if (arg === '--douyin-cli') options.douyinCli = true
+    else if (arg === '--egolite') options.egolite = true
+    else if (arg === '--platforms' && argv[i + 1]) options.egolitePlatforms = argv[++i].split(',').map(s => s.trim()).filter(Boolean)
     else if (arg === '--jitter-minutes' && argv[i + 1]) options.jitterMinutes = Math.max(0, Number(argv[++i]) || 0)
     else if (arg === '--douyin-count' && argv[i + 1]) options.douyinCount = Math.min(30, Math.max(1, Number(argv[++i]) || 20))
     else if (arg === '--export-dir' && argv[i + 1]) options.exportDir = resolve(argv[++i])
@@ -73,11 +82,13 @@ async function readDouyinOpenCli({ count = 20, accountName = '' } = {}) {
   }
 
   const { stdout } = await execFileAsync(bin, ['video', 'list', '--count', String(count), '--output', 'json'], { timeout: 25000 })
-  const snapshot = await parseAnalyticsBuffer(Buffer.from(stdout, 'utf8'), {
+  const parsed = await parseAnalyticsBuffer(Buffer.from(stdout, 'utf8'), {
     fileName: 'douyin-open-cli.json',
     defaultPlatform: 'douyin',
     defaultAccountName: accountName,
   })
+  const today = todayDate()
+  const snapshot = parsed.kind === 'backend' ? normalizeSnapshot({ ...parsed, date: today, end: today }) : parsed
   return { skipped: false, snapshot }
 }
 
@@ -125,6 +136,20 @@ export async function pushSnapshotToWorkbench(snapshot, { origin, key }) {
 
 async function main() {
   const opts = parseSyncArgs()
+  if (opts.help) {
+    console.log([
+      '用法: node scripts/analytics-daily-sync.mjs [选项]',
+      '  --dry-run              仅本地预览解析与合并结果，不推送服务端、不等待随机延迟',
+      '  --no-jitter            跳过 0~15 分钟随机防风控等待',
+      '  --export-dir <目录>    扫描并合并本地后台导出的 .xlsx / .csv / .json 文件',
+      '  --public-json <文件>   合并远程公开快照 JSON 文件',
+      '  --douyin-cli           读取本机已授权的抖音官方 CLI 作品数据',
+      '  --egolite              调用本机已登录 Ego Lite 低频只读同步创作者后台',
+      '  --platforms <列表>     指定 Ego Lite 同步平台（默认 xhs,douyin,bilibili,channels）',
+      '  --origin <地址>        工作台服务端地址（默认 http://127.0.0.1:4180）',
+    ].join('\n'))
+    return
+  }
   if (!opts.noJitter && !opts.dryRun && opts.jitterMinutes > 0) {
     const waitMs = Math.round(Math.random() * opts.jitterMinutes * 60 * 1000)
     console.log(`[防风控随机延迟] 等待 ${Math.round(waitMs / 1000)} 秒后开始执行…`)
@@ -140,6 +165,16 @@ async function main() {
     else {
       merged = mergeSnapshots(merged, dy.snapshot)
       notes.push(`抖音官方 CLI：读取 ${dy.snapshot.contents.length} 条作品`)
+    }
+  }
+
+  if (opts.egolite) {
+    const egoRes = await collectCreatorAnalyticsViaEgoLite({ platforms: opts.egolitePlatforms })
+    if (egoRes.snapshot.kind === 'backend') {
+      merged = mergeSnapshots(merged, egoRes.snapshot)
+    }
+    for (const item of egoRes.report) {
+      notes.push(`Ego Lite · ${item.message}`)
     }
   }
 
@@ -172,7 +207,17 @@ async function main() {
   console.log(`[推送完成] 服务端现存：${pushed.stats.accounts} 个账号、${pushed.stats.contents} 条作品、${pushed.stats.daily} 条逐日记录`)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isDirectCliRun = (() => {
+  if (!process.argv[1]) return false
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
+      || import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+  }
+})()
+
+if (isDirectCliRun) {
   main().catch(err => {
     console.error('[同步中止]', err.message)
     process.exitCode = 1

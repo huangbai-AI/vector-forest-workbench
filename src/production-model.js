@@ -2,7 +2,8 @@ import {
   latestStageVideo, linkedStage, nextHandoverActions, syncedOwner, upstreamUpdates,
   workflowBlockers, workflowStatus, workflowSteps, stageTypesFor,
 } from './studio-model.js'
-import { videoVersion } from './review-list.js'
+import { reviewAuthorId } from './review-roles.js'
+import { reviewStatusLabel, videoVersion } from './review-list.js'
 
 export const productionSkills = {
   topic: 'huangbai-topic-library / huangbai-script',
@@ -62,7 +63,7 @@ export function productionSnapshot(project, stages, members, progress) {
     const active = video && latestStageVideo(projectStages, key)
     const latest = active?.video
     const comments = progress?.reviews?.[key]
-    const open = latest && comments?.id === latest.id ? comments.open : 0
+    const open = latest && comments?.id === latest.id ? comments.open : latest?.openCommentCount || 0
     const received = returns.filter(item => item.stepKey === key)
     const owner = syncedOwner(project, projectStages, members, key, progress)
     let status = workflowStatus(project, projectStages, key, progress)
@@ -86,7 +87,11 @@ export function productionSnapshot(project, stages, members, progress) {
           const review = item.review
           const ref = item.archivedAt || retained.includes(item) ? {} : { stageId: stage.id, videoId: item.id }
           record(item.createdAt, prefix + '已上传', item.uploadedBy?.name, ref)
-          record(review?.submittedAt, prefix + '已提审', review?.submittedBy?.name || review?.submitter, ref)
+          for (const [i, round] of (item.selfReviews || []).entries()) {
+            record(round.at, prefix + '完成第 ' + (i + 1) + ' 轮自审', round.by?.name, ref)
+          }
+          record(review?.finalSubmittedAt, prefix + '已提交黄白终审', review?.finalSubmittedBy?.name, ref)
+          record(review?.submittedAt, prefix + '已提交全员审片', review?.submittedBy?.name || review?.submitter, ref)
           if (review?.status === 'approved' || review?.status === 'changes_requested') {
             record(review.decidedAt, prefix + (review.status === 'approved' ? '审核通过' : '已退回'), review.decidedBy?.name, ref)
           }
@@ -94,8 +99,16 @@ export function productionSnapshot(project, stages, members, progress) {
       }
     }
     const stage = active?.stage || linkedStage(projectStages, key)
+    const authorId = latest && reviewAuthorId(latest, stage, project)
+    const statusLabel = status === 'review' || (status === 'uploaded' && latest?.selfReviews?.length)
+      ? reviewStatusLabel(latest) : productionLabels[status]
     return {
-      key, label, owner, status, skill: productionSkills[key], open, newDelivery,
+      key, label, owner, status, statusLabel, skill: productionSkills[key], open, newDelivery,
+      ...(latest && {
+        selfReviewCount: latest.selfReviews?.length || 0,
+        reviewPhase: latest.review?.phase,
+        author: members.find(m => m.id === authorId)?.name || latest.uploadedBy?.name || owner,
+      }),
       reason: latest?.review?.status === 'changes_requested' ? latest.review.reason || '' : '',
       blockers: workflowBlockers(project, projectStages, key, progress),
       updates: upstreamUpdates(project, key), received,
@@ -113,10 +126,19 @@ export function productionSnapshot(project, stages, members, progress) {
     }
     for (const step of [index.fine, index.aroll]) {
       const scheduled = schedule.find(x => x.stepKey === step.key)
-      if (step.status === 'review' || step.status === 'changes') {
-        const what = step.status === 'review' ? '审核' + step.label : step.open ? '处理 ' + step.open + ' 条修改意见' : '按退回意见改片并重传'
-        add(step, what, scheduled?.who, step.status === 'review' ? 'review' : 'rework')
-      } else if (step.status === 'uploaded') add(step, '自检并提交' + step.label)
+      if (step.status === 'review') {
+        if (step.open && step.reviewPhase !== 'final') {
+          add(step, '处理 ' + step.open + ' 条修改意见后提交终审', step.author, 'rework')
+        } else {
+          const final = step.reviewPhase === 'final'
+          add(step, (final ? '终审' : '查看并反馈') + step.label, final ? '黄白' : '全员', 'review')
+        }
+      } else if (step.status === 'changes') {
+        const what = step.open ? '处理 ' + step.open + ' 条修改意见' : '按退回意见改片并重传'
+        add(step, what, step.reason ? scheduled?.who : step.author, 'rework')
+      } else if (step.status === 'uploaded') {
+        add(step, step.selfReviewCount >= 2 ? '提交全员审片' : step.label + ' · 完成第 ' + (step.selfReviewCount + 1) + ' 轮自审', step.author)
+      }
     }
     for (const step of steps) {
       if (step.status === 'delivered') add(step, workflowSteps[step.key].video ? '核对回传并上传审核版' : '核对' + step.label + '成果')

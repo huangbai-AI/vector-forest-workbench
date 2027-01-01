@@ -93,12 +93,50 @@
 .timeline-studio-jump { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; }
 .timeline-studio-jump:hover { background: var(--accent); color: var(--foreground); }
 .timeline-weeks > span { min-height: 35px; display: grid; align-content: center; text-align: center; border-right: 1px solid var(--border); font-size: 11px; }
-.timeline-stage-span { position: absolute; top: calc(18px + var(--stack)*13px); height: 3px; border-radius: 999px; background: color-mix(in oklab, var(--primary) 35%, transparent); pointer-events: none; z-index: 2; }
-.timeline-stage-span.is-overdue { background: color-mix(in oklab, var(--destructive) 55%, transparent); }
-.schedule-bar.is-overdue { outline: 1.5px solid var(--destructive); }
-.milestone.is-overdue i { background: var(--destructive) !important; box-shadow: 0 0 0 1.5px var(--destructive) !important; border-color: var(--background) !important; }
-.milestone.is-done i { background: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
-.stage-chip.is-overdue { border-color: color-mix(in oklab, var(--destructive) 55%, var(--border)); }
+.timeline-panel .timeline-project small { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.timeline-project small > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-project output { color: var(--vf-info); font-size: 12px; font-variant-numeric: tabular-nums; }
+.timeline-head .tabs { height: var(--vf-control); }
+.timeline-panel .timeline-scroll { overflow-anchor: none; }
+.timeline-panel .axis .timeline-track, .timeline-panel .months span, .timeline-panel .track-body { overflow: clip; }
+.timeline-panel .months b { position: sticky; left: calc(var(--fixed) + 7px); font-weight: 600; }
+.timeline-panel .track-body {
+  background-image: linear-gradient(to right, transparent calc(100% - 1px), var(--border-subtle, var(--border)) 0),
+    linear-gradient(to right, color-mix(in srgb, var(--foreground) 4%, transparent) calc(2 * var(--date-width)), transparent 0);
+  background-size: var(--date-width) 100%, calc(7 * var(--date-width)) 100%;
+  background-position: 0 0, var(--weekend-start) 0;
+}
+.timeline-panel .no-date { position: sticky; left: calc(var(--fixed) + 14px); display: inline-block; margin-top: 28px; }
+.timeline-panel .schedule-bar { top: 24px; height: calc(34px + var(--offset)); padding: 0; }
+.timeline-panel .schedule-bar.is-done { background: var(--vf-success-soft); border-color: var(--vf-success-border); }
+.timeline-panel .schedule-bar.is-cancelled { background: var(--muted); border-color: var(--border); }
+.timeline-panel .schedule-bar.is-overdue { border-color: var(--vf-danger); }
+.timeline-stage-span { position: absolute; top: calc(39.5px + var(--stack) * var(--lane)); height: 3px; border-radius: 999px; background: var(--vf-info-border); pointer-events: none; z-index: 2; }
+.timeline-stage-span.is-done { background: var(--vf-success-border); }
+.timeline-stage-span.is-overdue { background: var(--vf-danger); }
+.timeline-panel .milestone { top: calc(31px + var(--stack) * var(--lane)); width: 20px; height: 20px; z-index: 3; }
+.timeline-panel .milestone i { display: grid; place-items: center; background: var(--dot); border: 1px solid var(--card); }
+.timeline-panel .milestone span { position: absolute; bottom: calc(100% + 6px); width: 32px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 18px; font-weight: 550; color: var(--foreground); }
+.timeline-panel .milestone.is-done i { width: 15px; height: 15px; border-radius: 50%; transform: none; color: var(--vf-success-soft); background: var(--vf-success); box-shadow: none; }
+.timeline-panel .milestone.is-overdue i { background: var(--vf-danger); box-shadow: 0 0 0 1px var(--vf-danger); }
+.timeline-panel .milestone.is-overdue span { color: var(--vf-danger); }
+.timeline-panel .milestone:hover i, .timeline-panel .milestone:focus-visible i { outline: 2px solid var(--ring); outline-offset: 2px; }
+.stage-chip.is-overdue { border-color: var(--vf-danger); }
+.stage-chip.is-done { color: var(--vf-success); border-color: var(--vf-success-border); }
+.milestone-summary { display: grid; align-content: end; gap: 4px; padding-bottom: 6px; font-size: 13px; }
+.milestone-summary small, .studio-step-deadline { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.studio-step-deadline { display: block; margin-top: 3px; }
+@container workbench-main (max-width: 690px) {
+  .timeline-panel .timeline-grid { --fixed: 152px; }
+  .timeline-panel .months span { padding-inline: 3px; }
+  .timeline-panel .months b { left: calc(var(--fixed) + 3px); font-size: 10px; }
+  .timeline-panel .timeline-fixed { padding-inline: 5px; }
+  .timeline-panel .timeline-project small > span:last-child { display: none; }
+  .timeline-panel .timeline-studio-jump { display: none; }
+  .timeline-panel .timeline-project { min-height: 44px; }
+  .timeline-panel .timeline-head .panel-actions { gap: 6px; }
+  .timeline-panel .timeline-fixed .icon-button:not(.timeline-studio-jump) { width: 44px; height: 44px; }
+}
 .mobile-only-hint { display: none; }
 
 @container workbench-main (max-width: 900px) {

@@ -14,6 +14,7 @@ import { maxVideosPerStage, projectOwnerIds, videoLimit, videoReplacementPrompt,
 import { runVideoUpload } from './review-transfer.js'
 import { formatStorageBytes, reviewDate, stageDisplayLabel, videoVersion } from './review-list.js'
 import ReviewWorkflow, { ReviewBadge } from './ReviewWorkflow.jsx'
+import { reviewAuthorId } from './review-roles.js'
 import './video-review.css'
 import { ReviewAttachmentPicker, ReviewAttachments } from './ReviewAttachments.jsx'
 import { reviewAttachmentError, reviewAttachmentType, reviewCommentText } from './review-attachments.js'
@@ -227,7 +228,7 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
       setPending(null)
       writeSavedUploadEntry(user.id, targetStage.id, null)
       onUploaded(result, targetStage, { id: job.descriptor.videoId, file: job.file })
-      productionSynced(targetStage, '已上传并同步项目，等待提审')
+      productionSynced(targetStage, '已上传并同步项目，请先完成两轮自审')
     } catch (error) {
       const savedPct = jobFromOffsetPct(retry || pendingUpload, size)
       if (targetStage?.id && savedPct > 0) {
@@ -333,7 +334,7 @@ export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploa
     <div className="video-upload-head">
       <div>{!dropzone && <strong>审片视频</strong>}
         <small>点击或拖入 MP4、MOV、M4V、WebM、MKV、AVI · 最大 1 GB</small>
-        <small>换网自动重连；本地/主机部署下中断后 24 小时内可用原账号重选原片断点续传</small>
+        <small>换网会自动重连。中断后 24 小时内，用原账号重选原片可继续上传。</small>
       </div>
       <input ref={picker} type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv,.avi" aria-label={stage.kind + '视频文件'} className="sr-only" tabIndex={-1} onChange={event => {
         const file = event.target.files[0]
@@ -355,7 +356,7 @@ export function VideoUpload({ stage, onUploaded, onBusy, dropzone = false, uploa
       const ver = videoVersion(stage, item, videos.length - 1 - index)
       return <div className="uploaded-video" key={item.id}>
         <Clapperboard size={16}/><span title={item.name}>第 {ver} 版 · {item.name}</span>
-        <ReviewBadge review={item.review} openCommentCount={item.openCommentCount}/>
+        <ReviewBadge review={item.review} selfReviews={item.selfReviews} openCommentCount={item.openCommentCount}/>
         <OriginalDownload stage={stage} video={item}/>
         <Button size="sm" variant="outline" type="button" asChild><a href={videoReviewLink(stage.id, item.id)}>打开审片</a></Button>
       </div>
@@ -370,7 +371,6 @@ export default function VideoReview({
   localFile: propLocalFile = null,
   members = [],
   reworkOwner,
-  designatedReviewer = '',
   previousReturn = null,
   pendingRoughWarning = '',
   onJumpRough,
@@ -444,7 +444,8 @@ export default function VideoReview({
   const [text, setText] = useState(initialDraft.text)
   const [attachments, setAttachments] = useState([])
   const hasDraft = Boolean(text.trim() || attachments.length)
-  const [collapsed, setCollapsed] = useState(false)
+  const [composerCollapsed, setComposerCollapsed] = useState(false)
+  const [editComposerCollapsed, setEditComposerCollapsed] = useState(true)
 
   const [comments, setComments] = useState(null)
   const [transcript, setTranscript] = useState(null)
@@ -459,7 +460,6 @@ export default function VideoReview({
   const [proposalTimeDrafts, setProposalTimeDrafts] = useState({})
 
   const [filter, setFilter] = useState('all')
-  const author = user.name
 
   const [editing, setEditing] = useState(null)
   const [editText, setEditText] = useState('')
@@ -783,12 +783,12 @@ export default function VideoReview({
     if (!keepPinned || !hasDraft) setPinned(null)
   }
 
-  function jumpToCommentTime(targetSeconds) {
+  function jumpToCommentTime(targetSeconds, { revealPlayer = true } = {}) {
     if (archivedOnly) return
     const element = player.current
     if (element && !element.paused) element.pause()
     seek(targetSeconds, { keepPinned: hasDraft })
-    if (screen.current) {
+    if (revealPlayer && screen.current) {
       const rect = screen.current.getBoundingClientRect()
       if (rect.top < 0 || rect.bottom > window.innerHeight || window.innerWidth <= 860) {
         screen.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -950,12 +950,15 @@ export default function VideoReview({
     try {
       const result = await post(action, { ...input, stageId: stage.id, videoId: video.id })
       onReviewUpdated(result)
-      const message = action === 'review.submit' ? '已提审并同步项目'
+      const message = action === 'review.self' ? '第 ' + input.round + ' 轮自审已同步项目'
+        : action === 'review.final' ? '已提交黄白终审并同步项目'
+        : action === 'review.submit' ? '已提交全员审片并同步项目'
         : action === 'review.withdraw' ? '已撤回并同步项目'
         : action === 'review.decide' ? (input.decision === 'approved' ? '审核通过，已同步项目' : '已同步退回意见和修改待办') : ''
       if (message) productionSynced(stage, message)
     } catch (error) {
       if (error.status === 401 || error.status === 409) await refreshAuth().catch(() => {})
+      if (action === 'review.final') await refreshComments()
       throw error
     }
   }
@@ -965,13 +968,18 @@ export default function VideoReview({
     if (!editing) return
     const element = editBox.current
     if (!element) return
-    element.focus()
+    element.focus({ preventScroll: true })
     element.setSelectionRange(element.value.length, element.value.length)
+    // 手机上为固定底栏和输入框随文字增高留出空间。
+    element.closest('.footage-inline-edit')?.scrollIntoView({
+      block: window.innerWidth <= 860 ? 'center' : 'nearest',
+    })
   }, [editing])
 
   function edit(comment) {
     if (archivedOnly) return
-    jumpToCommentTime(comment.time)
+    jumpToCommentTime(comment.time, { revealPlayer: false })
+    setEditComposerCollapsed(true)
     setEditing(comment)
     setEditText(comment.text)
     setEditTimeInput(timecode(comment.time))
@@ -1024,6 +1032,10 @@ export default function VideoReview({
   const resolvedItems = items.filter(item => item.resolved)
   const complete = resolvedItems.length
   const shown = filter === 'all' ? items : filter === 'open' ? openItems : resolvedItems
+  // 编辑时给正文腾出空间，退出或筛掉该评论后恢复新批注框原来的展开状态。
+  const editingVisible = editing && shown.some(item => item.id === editing.id)
+  const collapsed = editingVisible ? editComposerCollapsed : composerCollapsed
+  const setCollapsed = editingVisible ? setEditComposerCollapsed : setComposerCollapsed
   const markerItems = filter === 'open' ? openItems : filter === 'resolved' ? resolvedItems : items
 
   const defaultReworkOwnerId =
@@ -1083,7 +1095,7 @@ export default function VideoReview({
       data-comment-id={item.id}
       data-status={item.resolved ? 'resolved' : 'open'}
     >
-      <div>
+      <div className="footage-comment-head">
         <MemberAvatar name={item.author} avatarClassName="topic-avatar" boldLongName/>
         <div className="footage-comment-time">
           {!archivedOnly && <button type="button" className="review-seek" aria-label={'跳转到 ' + timecode(item.time)} onClick={() => jumpToCommentTime(item.time)}>跳转</button>}
@@ -1096,7 +1108,7 @@ export default function VideoReview({
           <input aria-label="批注时间点" value={editTimeInput} onChange={e => setEditTimeInput(e.target.value)} placeholder="00:00.00"/>
           <button type="button" className="review-seek" onClick={() => setEditTimeInput(timecode(current))}>取当前画面 ({timecode(current)})</button>
         </div>
-        <textarea ref={editBox} value={editText} maxLength={4000} rows={2} aria-label="编辑修改意见"
+        <textarea ref={editBox} value={editText} maxLength={4000} rows={5} aria-label="编辑修改意见"
           onChange={event => setEditText(event.target.value)}
           onKeyDown={event => {
             if (isPlainEnter(event)) { event.preventDefault(); saveEdit() }
@@ -1126,11 +1138,10 @@ export default function VideoReview({
             {item.history.map((change, i) => <div key={i}>{describeChange(change)}</div>)}
           </details>
         : <div className="review-note-history">{reviewDate(item.createdAt)}</div>}
-      {!archivedOnly && <footer>
+      {!archivedOnly && editing?.id !== item.id && <footer>
         <button type="button" disabled={busy} onClick={() => edit(item)}>编辑</button>
         <button type="button" disabled={busy} onClick={() => {
           if (confirm('删除这条批注？')) {
-            if (editing?.id === item.id) { setEditing(null); setEditText(''); setEditTimeInput('') }
             update({ operation: 'delete', id: item.id })
           }
         }}>删除</button>
@@ -1575,18 +1586,20 @@ export default function VideoReview({
     </div>
 
     <ReviewWorkflow
+      key={user.id}
       video={video}
+      user={user}
+      authorId={reviewAuthorId(video, stage, project)}
       kind={stage.kind}
       latest={!archivedOnly && stage.videos?.at(-1)?.id === video.id}
       reworkOwner={reworkOwner}
-      designatedReviewer={designatedReviewer}
       members={members}
       defaultReworkOwnerId={defaultReworkOwnerId}
-      openCommentCount={openItems.length}
+      openCommentCount={comments ? openItems.length : video.openCommentCount}
+      commentsPending={!comments || busy}
       previousReturn={previousReturn}
       pendingRoughWarning={pendingRoughWarning}
       onJumpRough={onJumpRough}
-      initialSubmitter={author}
       onAction={updateReview}
       onRefresh={refreshAuth}
       readOnlyArchived={archivedOnly}

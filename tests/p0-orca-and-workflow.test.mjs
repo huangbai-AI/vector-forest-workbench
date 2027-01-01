@@ -1,3 +1,4 @@
+import { selfReview, sendFinal } from './self-review-fixture.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -234,7 +235,7 @@ test('P0 全链路验收：邀请制与撤权断连、三表串联与改期冲�
     assert.equal(confirmedSave.status, 200)
   })
 
-  await t.test('3. 流程交接计算、粗剪/精剪自检复审清单与指定审核人终审权限', async () => {
+  await t.test('3. 流程交接计算、粗剪/精剪自检复审清单与黄白终审权限', async () => {
     let ws = (await get('', adminCookie)).data
     const proj = ws.projects[0]
     // 推进 demo 和 outline 完成，验证大纲通过后并行提示「写脚本」与「素材与录制」
@@ -254,11 +255,22 @@ test('P0 全链路验收：邀请制与撤权断连、三表串联与改期冲�
     const fineStage = stored.stages.find(s => s.projectId === proj.id && s.kind === '视频初稿')
     const roughVid = { id: randomUUID(), name: 'rough-v1.mp4', extension: 'mp4', size: 1024, createdAt: new Date().toISOString() }
     const fineVid = { id: randomUUID(), name: 'fine-v1.mp4', extension: 'mp4', size: 2048, createdAt: new Date().toISOString() }
+    roughVid.uploadedBy = fineVid.uploadedBy = editorUser
     roughStage.videos = [roughVid]
     fineStage.videos = [fineVid]
     stored.revision++
     await writeJson('workbench.json', stored)
 
+    const target = { stageId: roughStage.id, videoId: roughVid.id }
+    const editor = { cookie: editorCookie }
+    const self = (round,note) => post('review.self', { ...target, round, note }, editor)
+    assert.equal((await self(2,'越过首轮')).status,409)
+    assert.equal((await self(1,'  ')).status,422)
+    assert.equal((await self(1,'调整字幕')).status,200)
+    assert.equal((await self(1,'重复点击')).status,409)
+    assert.equal((await post('review.submit',target,editor)).status,422)
+    assert.equal((await self(2,'本轮检查无修改')).status,200)
+    await selfReview(post, fineStage.id, fineVid.id, editor)
     // 粗剪未通过时，严格模式提审精剪被拦截
     const earlyFine = await post('review.submit', {
       stageId: fineStage.id, videoId: fineVid.id, requireChecks: true, selfChecks: reviewChecks.fine.map(([k]) => k),
@@ -277,14 +289,16 @@ test('P0 全链路验收：邀请制与撤权断连、三表串联与改期冲�
     }, { cookie: editorCookie })
     assert.equal(okRoughSubmit.status, 200)
 
-    // G1：团队全员平级不设 403 角色锁死，任何已登录团队成员完成核对清单后均可协助终审并记录实际审核人
-    const peerApprove = await post('review.decide', {
-      stageId: roughStage.id, videoId: roughVid.id, decision: 'approved',
-      requireChecks: true, reviewerChecks: reviewChecks.roughDecision.map(([k]) => k),
-    }, { cookie: guestMemberCookie })
-    assert.equal(peerApprove.status, 200)
-    const approvedRoughVid = peerApprove.data.stages.find(s => s.id === roughStage.id).videos[0]
-    assert.equal(approvedRoughVid.review.decidedBy.id, invitedUser.id)
+    assert.equal(okRoughSubmit.data.stages.find(s => s.id === roughStage.id).videos[0].review.phase,'team')
+    const approveInput = { ...target, decision: 'approved', requireChecks: true, reviewerChecks: reviewChecks.roughDecision.map(([k]) => k) }
+    assert.equal((await post('review.decide',approveInput,{cookie:adminCookie})).status,409)
+    await sendFinal(post, roughStage.id, roughVid.id, editor)
+    assert.equal((await post('review.decide',approveInput,{cookie:guestMemberCookie})).status,403)
+    const approval = await post('review.decide',approveInput,{cookie:adminCookie})
+    assert.equal(approval.status, 200)
+    const approvedRoughVid = approval.data.stages.find(s => s.id === roughStage.id).videos[0]
+    assert.equal(approvedRoughVid.review.decidedBy.id, adminUser.id)
+    assert.equal(approvedRoughVid.review.finalReviewerId, adminUser.id)
 
     // 粗剪通过后，精剪提审 + 退回修改 + 新版提审 + 两遍审核通过
     const okFineSubmit = await post('review.submit', {
@@ -292,6 +306,7 @@ test('P0 全链路验收：邀请制与撤权断连、三表串联与改期冲�
     }, { cookie: editorCookie })
     assert.equal(okFineSubmit.status, 200)
 
+    await sendFinal(post, fineStage.id, fineVid.id, editor)
     const returnedFine = await post('review.decide', {
       stageId: fineStage.id, videoId: fineVid.id, decision: 'changes_requested', reason: '开头前 3 秒节奏偏慢',
     }, { cookie: adminCookie })
@@ -301,13 +316,16 @@ test('P0 全链路验收：邀请制与撤权断连、三表串联与改期冲�
     const sAfter = (await readJson('workbench.json', () => ({}))).data
     const fineStage2 = sAfter.stages.find(s => s.id === fineStage.id)
     const fineVid2 = { id: randomUUID(), name: 'fine-v2.mp4', extension: 'mp4', size: 2048, createdAt: new Date(Date.now() + 1000).toISOString() }
+    fineVid2.uploadedBy = editorUser
     fineStage2.videos.push(fineVid2)
     sAfter.revision++
     await writeJson('workbench.json', sAfter)
 
+    await selfReview(post, fineStage.id, fineVid2.id, editor)
     await post('review.submit', {
       stageId: fineStage.id, videoId: fineVid2.id, requireChecks: true, selfChecks: reviewChecks.fine.map(([k]) => k),
     }, { cookie: editorCookie })
+    await sendFinal(post, fineStage.id, fineVid2.id, editor)
     const missingReviewerChecks = await post('review.decide', {
       stageId: fineStage.id, videoId: fineVid2.id, decision: 'approved', requireChecks: true, reviewerChecks: ['overall'],
     }, { cookie: adminCookie })

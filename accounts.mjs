@@ -48,8 +48,13 @@ function normalizeStoredRoles(rawRoles, users = []) {
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 24) : fallbackName
     const description = typeof item.description === 'string' ? item.description.trim().slice(0, 120) : ''
     const visibleModules = normalizeVisibleModules(item.visibleModules, isAdminRole)
+    // 旧身份首次沿用选题的可见范围。管理员保存过新版配置后，两项可单独控制。
+    if (!item.modulesVersion && visibleModules.includes('topics') && !visibleModules.includes('hotboard')) {
+      visibleModules.splice(visibleModules.indexOf('topics') + 1, 0, 'hotboard')
+    }
     map.set(id, {
       id,
+      modulesVersion: 2,
       name,
       description,
       builtin: isAdminRole || id === DEFAULT_MEMBER_ROLE_ID,
@@ -370,18 +375,21 @@ export async function signInAccount(input, response, register = false, request =
 }
 
 export function canManageTeam(actor, users = []) {
-  if (!actor) return false
-  const me = (users || []).find(item => item.id === actor.id)
-  if (me?.disabled) return false
-  return true
+  if (!actor?.id) return false
+  const me = users.find(item => item.id === actor.id)
+  return Boolean(me && !me.disabled && isSuperAdminUserRecord(me))
+}
+
+// 在读取或实际写入时重新核对，避免已被降级或停用的旧会话继续管理团队。
+function assertTeamManager(actor, data) {
+  if (!canManageTeam(actor, data.users)) fail('仅超级管理员可管理团队成员、身份与邀请', 403)
 }
 
 export async function createInviteCode(actor, input = {}) {
   const targetEmail = typeof input.email === 'string' && input.email.trim() ? input.email.trim().toLowerCase() : ''
   const ttlHours = Math.min(24 * 14, Math.max(1, Number(input.ttlHours) || 72))
   return change(async data => {
-    const me = data.users.find(item => item.id === actor?.id)
-    if (!canManageTeam({ ...actor, role: me?.role || actor?.role }, data.users)) fail('仅团队管理员可创建邀请码', 403)
+    assertTeamManager(actor, data)
     const code = 'vf-inv-' + randomBytes(9).toString('base64url')
     const invite = {
       id: randomUUID(),
@@ -403,8 +411,7 @@ export async function revokeInviteCode(actor, input = {}) {
   const code = typeof input.code === 'string' ? input.code.trim() : ''
   if (!inviteId && !code) fail('请指定要作废的邀请码')
   return change(async data => {
-    const me = data.users.find(item => item.id === actor?.id)
-    if (!canManageTeam({ ...actor, role: me?.role || actor?.role }, data.users)) fail('仅团队管理员可作废邀请码', 403)
+    assertTeamManager(actor, data)
     const target = (data.invites || []).find(item => !item.usedAt && !item.revokedAt && ((inviteId && item.id === inviteId) || (code && item.code === code)))
     if (!target) fail('找不到该有效邀请码', 404)
     target.revokedAt = new Date().toISOString()
@@ -418,21 +425,15 @@ export async function setMemberAccess(actor, input = {}) {
   const targetEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
   if (!targetId && !targetEmail) fail('请指定要变更权限的团队成员')
   const result = await change(async data => {
-    const me = data.users.find(item => item.id === actor?.id)
-    if (!canManageTeam({ ...actor, role: me?.role || actor?.role }, data.users)) fail('仅团队管理员可变更成员权限', 403)
+    assertTeamManager(actor, data)
     const target = data.users.find(item => (targetId && item.id === targetId) || (targetEmail && item.username === targetEmail))
     if (!target) fail('找不到该成员账号', 404)
     if (target.id === actor.id && input.disabled === true) fail('不能撤销当前登录管理员自己的权限', 400)
-    const actorIsAdmin = isSuperAdminUserRecord(me)
     const targetIsAdmin = isSuperAdminUserRecord(target)
-    if (!actorIsAdmin && (input.role === SUPER_ADMIN_ROLE_ID || input.role === 'super_admin' || targetIsAdmin)) {
-      fail('仅超级管理员可授予或变更超级管理员角色与权限', 403)
-    }
     if (input.role) {
       const storedRoles = normalizeStoredRoles(data.roles, data.users)
       const validRoleIds = new Set([SUPER_ADMIN_ROLE_ID, ...storedRoles.map(r => r.id)])
       if (!validRoleIds.has(input.role)) fail('指定的身份不存在', 400)
-      if (!actorIsAdmin) fail('仅超级管理员可调整成员身份', 403)
       if (targetIsAdmin && input.role !== SUPER_ADMIN_ROLE_ID) {
         if (isEnvSuperAdminUser(target)) fail('该账号由系统环境变量锁定为超级管理员，不可降级', 400)
         const otherAdmins = data.users.filter(item => item.id !== target.id && !item.disabled && isSuperAdminUserRecord(item))
@@ -538,10 +539,7 @@ function buildRoleConfigPayload(data) {
 export async function getRoleConfig(actor) {
   assertSuperAdmin(actor, '仅超级管理员可查看身份与模块权限配置')
   const { data } = await readJson(path, empty)
-  const me = (data.users || []).find(item => item.id === actor.id)
-  if (!me || me.disabled || !isSuperAdminUserRecord(me)) {
-    fail('仅超级管理员可查看身份与模块权限配置', 403)
-  }
+  assertTeamManager(actor, data)
   return buildRoleConfigPayload(data)
 }
 
@@ -557,10 +555,7 @@ export async function saveRoleConfig(actor, input = {}) {
   if (visibleModules.length === 0) fail('请至少保留 1 个可见模块')
 
   return change(async data => {
-    const me = (data.users || []).find(item => item.id === actor.id)
-    if (!me || me.disabled || !isSuperAdminUserRecord(me)) {
-      fail('仅超级管理员可配置身份与可见模块', 403)
-    }
+    assertTeamManager(actor, data)
     const storedRoles = normalizeStoredRoles(data.roles, data.users)
     const dup = storedRoles.find(r => r.name === name && r.id !== rawId)
     if (dup) fail('已存在同名身份，请换一个名称', 409)
@@ -585,6 +580,7 @@ export async function saveRoleConfig(actor, input = {}) {
       }
       storedRoles.push(savedRole)
     }
+    savedRole.modulesVersion = 2
     data.roles = storedRoles
     return {
       ok: true,
@@ -603,10 +599,7 @@ export async function deleteRoleConfig(actor, input = {}) {
   }
 
   return change(async data => {
-    const me = (data.users || []).find(item => item.id === actor.id)
-    if (!me || me.disabled || !isSuperAdminUserRecord(me, data.users)) {
-      fail('仅超级管理员可删除身份', 403)
-    }
+    assertTeamManager(actor, data)
     const storedRoles = normalizeStoredRoles(data.roles, data.users)
     const idx = storedRoles.findIndex(r => r.id === roleId)
     if (idx < 0) fail('找不到要删除的身份', 404)
@@ -638,10 +631,7 @@ export async function assignMemberRole(actor, input = {}) {
   if (!roleId) fail('请选择目标身份')
 
   return change(async data => {
-    const me = (data.users || []).find(item => item.id === actor.id)
-    if (!me || me.disabled || !isSuperAdminUserRecord(me, data.users)) {
-      fail('仅超级管理员可调整成员身份', 403)
-    }
+    assertTeamManager(actor, data)
     const target = (data.users || []).find(item => item.id === targetId)
     if (!target) fail('找不到该成员账号', 404)
 
@@ -680,31 +670,15 @@ export async function assignMemberRole(actor, input = {}) {
 
 export async function listTeamAccess(actor) {
   const { data } = await readJson(path, empty)
-  const isManager = canManageTeam(actor, data.users || [])
-  const storedRoles = normalizeStoredRoles(data.roles, data.users || [])
+  assertTeamManager(actor, data)
   const now = Date.now()
   return {
     policy: getAccountPolicy(),
-    canManage: isManager,
-    users: (data.users || []).map(item => {
-      const info = resolveUserRoleInfo(item, storedRoles, data.users || [])
-      return {
-        id: item.id,
-        username: item.username,
-        name: item.name,
-        role: item.role || DEFAULT_MEMBER_ROLE_ID,
-        roleId: info.roleId,
-        roleName: info.roleName,
-        isSuperAdmin: info.isSuperAdmin,
-        visibleModules: info.visibleModules,
-        disabled: Boolean(item.disabled),
-      }
-    }),
-    ...(isManager ? {
-      invites: (data.invites || [])
-        .filter(item => !item.usedAt && !item.revokedAt && (!item.expiresAt || Date.parse(item.expiresAt) > now))
-        .slice(-20),
-    } : {}),
+    canManage: true,
+    users: buildRoleConfigPayload(data).users,
+    invites: (data.invites || [])
+      .filter(item => !item.usedAt && !item.revokedAt && (!item.expiresAt || Date.parse(item.expiresAt) > now))
+      .slice(-20),
   }
 }
 
@@ -724,4 +698,10 @@ export async function signOutAccount(request, response) {
   })
   if (tokenHash) notifyRevoked({ sessionTokenHash: tokenHash, accountId: signedOutAccountId })
   setCookie(response, '', 0, request)
+}
+
+export async function finalReviewerId() {
+  const { data } = await readJson(path, empty)
+  const admins = data.users.filter(user => !user.disabled && isSuperAdminUserRecord(user))
+  return admins.length === 1 ? admins[0].id : ''
 }

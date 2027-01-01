@@ -205,7 +205,7 @@ export function NotificationCenter({
               {unreadCount > 0 && <span className="notify-unread-summary">{unreadCount} 条未读</span>}
             </div>
             <Dialog.Description className="sr-only">
-              汇总审片与项目生产动态，点击可查看对应审片版本或项目。
+              查看全员审片、终审、退回修改、审核通过和项目生产动态，点击可查看对应审片版本或项目。
             </Dialog.Description>
             <div className="notify-drawer-head-actions">
               <Button

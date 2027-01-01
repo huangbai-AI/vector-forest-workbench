@@ -1,0 +1,27 @@
+/* 节点区按滚动视口宽度布局，日期横向移动时仍能直接使用。 */
+.timeline-panel .timeline-scroll { container-type: inline-size; }
+.timeline-panel .timeline-nodes {
+  position: sticky;
+  left: 0;
+  width: 100cqi;
+  background: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.timeline-panel .timeline-nodes .panel-head { flex-wrap: wrap; padding: 12px 16px; }
+.timeline-nodes .panel-head > div:first-child { flex: 1 1 160px; min-width: 0; }
+.timeline-nodes .panel-head p { overflow-wrap: anywhere; }
+.timeline-nodes .panel-actions { flex-wrap: wrap; }
+.timeline-nodes .stage-chips { gap: 8px; padding: 0 16px 16px; }
+.timeline-nodes .stage-chip { min-height: 44px; background: var(--card); max-width: 100%; overflow-wrap: anywhere; font-size: 13px; }
+.timeline-nodes .stage-chip > svg { flex: none; }
+.timeline-nodes .stage-chip small { font-size: 12px; }
+.timeline-nodes .timeline-no-nodes { padding: 0 16px 16px; color: var(--muted-foreground); font-size: 13px; }
+.timeline-panel .timeline-project > span > svg { display: inline-block; vertical-align: text-bottom; margin-right: 2px; }
+.timeline-panel .timeline-project[aria-expanded="true"] > span > svg { transform: rotate(90deg); }
+@container workbench-main (max-width: 640px) {
+  .timeline-panel .timeline-nodes .panel-head { padding: 12px; }
+  .timeline-nodes .panel-actions [data-slot="button"] { min-height: 44px; padding-inline: 8px; }
+  .timeline-nodes .stage-chips { padding: 0 12px 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .timeline-nodes .stage-chip { padding: 7px; }
+  .timeline-nodes .stage-chip > svg { display: none; }
+}

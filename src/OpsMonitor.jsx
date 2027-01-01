@@ -3106,9 +3106,10 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                     <Dialog.Title className="ops-acc-dialog-title">
                       <i className={'ops-lamp-dot ' + lampToDotClass(selectedAccount.lamp)} aria-hidden="true"/>
                       <span>{selectedAccount.title}</span>
+                      <span className={'ops-acc-status is-' + selectedAccount.lamp}>{selectedAccount.statusText}</span>
                     </Dialog.Title>
                     <Dialog.Description className={'ops-acc-dialog-nick' + (selectedAccount.lamp === 'red' ? ' is-err' : selectedAccount.lamp === 'yellow' ? ' is-warn' : '')}>
-                      {selectedAccount.accountName || '待节点自动同步昵称'} · {selectedAccount.detail}
+                      {selectedAccount.accountName && selectedAccount.accountName + ' · '}{selectedAccount.detail}
                     </Dialog.Description>
                   </div>
                   <Dialog.Close asChild>
@@ -3116,70 +3117,40 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                   </Dialog.Close>
                 </div>
 
-                <div className="ops-acc-dialog-actions">
-                  <Button type="button" size="sm"
-                    variant={selectedAccount.isBlocked ? 'default' : 'outline'}
-                    disabled={Boolean(cmdBusyKey)}
-                    onClick={() => requestQrCapture(selectedAccount, lastFocusElRef.current)}>
-                    <QrCode size={13}/>
-                    {cmdBusyKey === `qr:${selectedAccount.platform}:${selectedAccount.slot}` ? '截图中…' : '隔空扫码'}
-                  </Button>
-
-                  <Button type="button" size="sm" variant="outline"
-                    disabled={Boolean(cmdBusyKey)}
-                    onClick={() => handleOpenPlatformOnNode(selectedAccount, `open:${selectedAccount.platform}:${selectedAccount.slot}`)}>
-                    <ExternalLink size={13}/>
-                    {cmdBusyKey === `open:${selectedAccount.platform}:${selectedAccount.slot}` ? '唤醒中…' : '在 Mac mini 打开窗口'}
-                  </Button>
-
-                  <Button type="button" size="sm" variant="outline"
-                    disabled={Boolean(queueBusyKey)}
-                    onClick={async () => {
-                      if (await enqueueTask('single', [selectedAccount.platform])) {
-                        setSelectedAccountId('')
-                      }
-                    }}>
-                    <RefreshCw size={13}/>{selectedAccount.platform === 'youtube' ? '抓关键词高赞' : '单独补抓'}
-                  </Button>
-
-                  {selectedAccount.platform === 'youtube' && (
-                    <>
-                      <Button type="button" size="sm" variant="outline"
-                        disabled={Boolean(queueBusyKey)}
-                        onClick={async () => {
-                          if (await enqueueTask('youtube_feed_single')) {
-                            setSelectedAccountId('')
-                          }
-                        }}>
-                        <Flame size={13}/>抓首页推荐流
-                      </Button>
-                      <Button type="button" size="sm" variant="outline"
-                        disabled={Boolean(queueBusyKey)}
-                        onClick={async () => {
-                          if (await enqueueTask('youtube_favorites_single')) {
-                            setSelectedAccountId('')
-                          }
-                        }}>
-                        <Star size={13}/>同步点赞与收藏
-                      </Button>
-                    </>
-                  )}
-
-                  {selectedAccount.isBlocked && selectedAccount.onRecover && (
-                    <Button type="button" size="sm" variant="ghost"
-                      disabled={Boolean(queueBusyKey)}
-                      onClick={selectedAccount.onRecover}>
-                      <Check size={13}/>已登录恢复
+                <div className="ops-acc-connection">
+                  <h3>账号连接</h3>
+                  <div className="ops-acc-dialog-actions">
+                    <Button type="button"
+                      variant={selectedAccount.isBlocked || selectedAccount.lamp === 'idle' ? 'default' : 'outline'}
+                      disabled={Boolean(cmdBusyKey)}
+                      onClick={() => requestQrCapture(selectedAccount, lastFocusElRef.current)}>
+                      <QrCode size={13}/>
+                      {cmdBusyKey === `qr:${selectedAccount.platform}:${selectedAccount.slot}` ? '截图中…' : '隔空扫码'}
                     </Button>
-                  )}
 
-                  {selectedAccount.isAutoRecovered && selectedAccount.onAckRecovered && (
-                    <Button type="button" size="sm" variant="outline"
-                      disabled={Boolean(queueBusyKey)}
-                      onClick={selectedAccount.onAckRecovered}>
-                      <Check size={13}/>确认恢复绿灯
+                    <Button type="button" variant="outline"
+                      disabled={Boolean(cmdBusyKey)}
+                      onClick={() => handleOpenPlatformOnNode(selectedAccount, `open:${selectedAccount.platform}:${selectedAccount.slot}`)}>
+                      <ExternalLink size={13}/>
+                      {cmdBusyKey === `open:${selectedAccount.platform}:${selectedAccount.slot}` ? '唤醒中…' : '在 Mac mini 打开窗口'}
                     </Button>
-                  )}
+
+                    {selectedAccount.isBlocked && selectedAccount.onRecover && (
+                      <Button type="button" variant="ghost"
+                        disabled={Boolean(queueBusyKey)}
+                        onClick={selectedAccount.onRecover}>
+                        <Check size={13}/>已登录恢复
+                      </Button>
+                    )}
+
+                    {selectedAccount.isAutoRecovered && selectedAccount.onAckRecovered && (
+                      <Button type="button" variant="outline"
+                        disabled={Boolean(queueBusyKey)}
+                        onClick={selectedAccount.onAckRecovered}>
+                        <Check size={13}/>确认恢复绿灯
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
                 {error && <p className="ops-monitor-error" role="alert">{error}</p>}
@@ -3195,6 +3166,33 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
                     {cardCmdFeedback[selectedAccount.id].text}
                   </p>
                 )}
+
+                <div className="ops-acc-collection">
+                  <h3>采集任务</h3>
+                  {selectedAccount.platform === 'youtube' ? [
+                    ['single', RefreshCw, '关键词检索', '抓取高赞作品'],
+                    ['youtube_feed_single', Flame, '首页推荐流', '抓取推荐视频'],
+                    ['youtube_favorites_single', Star, '点赞与收藏', '同步点赞与稍后观看'],
+                  ].map(([mode, Icon, title, action]) => (
+                    <Button key={mode} type="button" variant="ghost" className="ops-acc-task"
+                      disabled={Boolean(queueBusyKey)}
+                      onClick={async () => {
+                        if (await enqueueTask(mode, mode === 'single' ? [selectedAccount.platform] : null)) {
+                          setSelectedAccountId('')
+                        }
+                      }}>
+                      <Icon/><span>{title}</span><small>{action}</small><ChevronRight/>
+                    </Button>
+                  )) : (
+                    <Button type="button" variant="outline"
+                      disabled={Boolean(queueBusyKey)}
+                      onClick={async () => {
+                        if (await enqueueTask('single', [selectedAccount.platform])) setSelectedAccountId('')
+                      }}>
+                      <RefreshCw/>单独补抓
+                    </Button>
+                  )}
+                </div>
 
                 <div className="ops-acc-history-section">
                   <span className="ops-acc-history-label">近期记录</span>

@@ -34,11 +34,13 @@ import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
 import { parseAnalyticsBuffer } from './src/analytics-import.js'
+import { collectCreatorAnalyticsViaEgoLite, resolveEgoBrowserBin } from './scripts/analytics-egolite-collector.mjs'
+import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
 import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, projectOwnerIds, projectStates, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
-import { linkedStepKey, stageReviewLocks } from './src/studio-model.js'
+import { linkedStepKey, milestoneKinds, stageReviewLocks, workflowStageStatus } from './src/studio-model.js'
 import {
   applyBatchTopicEnrichments, cleanupTopicMedia, healTopicCoversAndPreviews, importFavorites, importWeeklyHot, addTopic,
   addTopicComment, enrichTopic, findTopicById, getTopicMediaUrlPayload, getTopicsAgentIndex,
@@ -68,8 +70,8 @@ import {
 import { proxyTopicMedia, sendCachedTopicThumbById, sendCachedTopicVideo, sendTopicThumb } from './topic-parser.mjs'
 import {
   assertAnyModuleAccess, assertModuleAccess, assertSuperAdmin, assignMemberRole,
-  createInviteCode, currentAccount, deleteRoleConfig, getAccountPolicy, getActiveAccountById, getRoleConfig,
-  hasModuleAccess, isTeamAccount, listTeamAccess, revokeInviteCode, saveRoleConfig,
+  createInviteCode, currentAccount, finalReviewerId, deleteRoleConfig, getAccountPolicy, getActiveAccountById, getRoleConfig,
+  hasModuleAccess, isSuperAdmin, isTeamAccount, listTeamAccess, revokeInviteCode, saveRoleConfig,
   setMemberAccess, signInAccount, signOutAccount, tokenHashFromRequest, updateAccountProfile,
 } from './accounts.mjs'
 import { deleteDeal, findDealById, linkDealToProject, readDeals, saveDeal, syncDealFromProject, unlinkProjectFromDeals } from './deals.mjs'
@@ -108,6 +110,7 @@ import {
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 let writes = Promise.resolve()
+let localAnalyticsSyncRunning = false
 
 const blobPath = storagePrefix + 'workbench.json'
 const emptyData = () => ({ revision: 0, members: [], projects: [], stages: [] })
@@ -287,16 +290,20 @@ function canDeleteProject(project, actor) {
   return project.createdById ? project.createdById === actor.id : isTeamAccount(actor)
 }
 
-function workspaceView({ deletedProjects, projects, ...active }, actor) {
+function workspaceView({ deletedProjects, projects, members, ...active }, actor) {
   const showReturns = hasModuleAccess(actor, 'studio')
-  return { ...active, projects: projects.map(project => {
-    const view = { ...project, canDelete: canDeleteProject(project, actor) }
-    if (!showReturns && view.workflow?.returns) {
-      const { returns, ...workflow } = view.workflow
-      view.workflow = workflow
-    }
-    return view
-  }) }
+  return {
+    ...active,
+    members: isSuperAdmin(actor) ? members : members.map(({ id, name, disabled }) => ({ id, name, ...(disabled && { disabled: true }) })),
+    projects: projects.map(project => {
+      const view = { ...project, canDelete: canDeleteProject(project, actor) }
+      if (!showReturns && view.workflow?.returns) {
+        const { returns, ...workflow } = view.workflow
+        view.workflow = workflow
+      }
+      return view
+    }),
+  }
 }
 
 function changeData(data, { action, id, input, revision }, actor, source) {
@@ -394,15 +401,27 @@ function changeData(data, { action, id, input, revision }, actor, source) {
     const project = data.projects.find(record => record.id === projectId)
     if (!project) fail('请先选择一个项目')
     const kind = existing?.kind === release ? release : string(input.kind, 45)
-    // A5: When adding a default stage without id, update an existing unscheduled stage of the same kind instead of duplicating.
-    if (!existing && kind !== release && kinds.includes(kind) && !input.allowDuplicateKind) {
-      const unscheduled = data.stages.find(st => st.projectId === projectId && st.kind === kind && !st.start && !st.end)
-      if (unscheduled) existing = unscheduled
+    if (kind === release && input.baseProjectUpdatedAt !== undefined && input.baseProjectUpdatedAt !== (project.updatedAt || '')) {
+      fail('项目排期刚刚有更新，请重新打开发布节点核对时间', 409)
+    }
+    if (!existing && milestoneKinds.includes(kind) && !input.allowDuplicateKind) {
+      const matches = data.stages.filter(st => st.projectId === projectId && st.kind === kind)
+      if (input.milestone && matches.length) fail('这个阶段已存在，请重新打开节点选择日期', 409)
+      if (kind !== release) existing = matches.find(st => !st.start && !st.end)
     }
     const { kindLocked, statusLocked } = stageReviewLocks(existing)
     if (kindLocked && kind !== existing.kind) fail('已有审片视频或保留审核结果的节点不能更换类型')
     const name = string(input.name || kind)
     if (!kind || !name || !stageStates.includes(input.status)) fail('请填写阶段名称和状态')
+    const stepKey = linkedStepKey(kind)
+    const managed = project.workflow?.steps?.[stepKey]
+    const managedStatus = managed && !['aroll', 'fine'].includes(stepKey) && workflowStageStatus[managed.status]
+    let status = input.status
+    if (existing && (statusLocked || input.milestone || (managedStatus && !['topic', 'publish'].includes(stepKey)))) {
+      status = existing.status
+    } else if (!existing && managedStatus) {
+      status = managedStatus
+    }
     const dates = dateFields(input)
     if (kind === release && data.stages.some(stage => stage.projectId === projectId && stage.kind === release && stage.id !== existing?.id)) fail('此项目已有发布节点')
     const checkedOwnerId = ownerId(data, input.ownerId, existing?.ownerId ? [existing.ownerId] : [])
@@ -434,7 +453,7 @@ function changeData(data, { action, id, input, revision }, actor, source) {
         projectId,
         kind,
         name,
-        status: input.status,
+        status,
         ownerId: checkedOwnerId,
         ...dates,
       })
@@ -446,17 +465,14 @@ function changeData(data, { action, id, input, revision }, actor, source) {
         })
       }
     }
-    const stepKey = linkedStepKey(kind)
-    const managed = project.workflow?.steps?.[stepKey]
-    const statusManaged = (managed && !['topic', 'publish', 'aroll', 'fine'].includes(stepKey)) || statusLocked
     const stage = {
-      projectId, kind, name, ...dates, status: statusManaged && existing ? existing.status : input.status,
+      projectId, kind, name, ...dates, status,
       ownerId: checkedOwnerId,
       ...(checkedReviewerId !== undefined ? { reviewerId: checkedReviewerId } : {}),
       link: checkedLink(input.link), reviewUrl: checkedLink(input.reviewUrl),
       updatedAt: now,
     }
-    if (managed && !['aroll', 'fine'].includes(stepKey)) managed.ownerId = stage.ownerId
+    if (managed && !input.milestone && !['aroll', 'fine'].includes(stepKey)) managed.ownerId = stage.ownerId
     if (existing) Object.assign(existing, stage)
     else data.stages.push({ id: randomUUID(), ...stage })
   } else fail('找不到该操作', 404)
@@ -500,8 +516,18 @@ function opsResponse(actor, data) {
   }
 }
 
-function json(response, status, value) {
-  sendRawOrGzipJson(response, status, JSON.stringify(value))
+// 批注、提审、选题等历史记录也会嵌入账号。仅在响应时隐藏他人的账号信息，保留原始署名和存档。
+function accountPrivacyFilter(actor) {
+  if (isSuperAdmin(actor)) return undefined
+  return function (key, value) {
+    if (key === 'ownerUsername' || key === 'actorUsername' || key === 'username') {
+      if (value !== actor?.username && typeof value === 'string' && value.includes('@')) return undefined
+    }
+    if (value && typeof value === 'object' && value.id && value.id !== actor?.id && value.name && Array.isArray(value.visibleModules)) {
+      return { id: value.id, name: value.name }
+    }
+    return value
+  }
 }
 
 async function authenticateTopicsAgentRequest(request) {
@@ -529,6 +555,10 @@ async function authenticateTopicsAgentRequest(request) {
 }
 
 export async function api(request, response) {
+  let actor
+  function json(response, status, value) {
+    sendRawOrGzipJson(response, status, JSON.stringify(value, accountPrivacyFilter(actor)))
+  }
   try {
     response._req = request
     const url = new URL(request.url,'http://localhost')
@@ -583,7 +613,6 @@ export async function api(request, response) {
     if (url.pathname !== '/api/workbench') return json(response, 404, { error: '找不到该地址' })
     const query = url.searchParams
     if (['POST', 'PUT'].includes(request.method) && request.headers.origin && new URL(request.headers.origin).host !== request.headers.host) fail('请求来源无效', 403)
-    let actor
     let activityAction = ''
     let activityTarget = ''
     async function success(value, status = 200) {
@@ -592,8 +621,8 @@ export async function api(request, response) {
     }
     if (request.method === 'GET' || (request.method === 'HEAD' && (query.has('media') || query.has('commentFile') || query.has('commentsCsv') || query.has('topicMedia') || query.has('topicThumb') || query.has('coverImage') || query.has('coverFace') || query.has('opsFile') || query.has('feedbackFile') || query.has('skillDownload') || query.has('studioFile')))) {
       if (query.has('account')) {
-        const user = await currentAccount(request, false)
-        return json(response, 200, query.has('policy') ? { user, policy: getAccountPolicy() } : { user })
+        actor = await currentAccount(request, false)
+        return json(response, 200, query.has('policy') ? { user: actor, policy: getAccountPolicy() } : { user: actor })
       }
       if (query.has('agent_tools')) {
         const scoped = resolveScopedToken(request)
@@ -755,6 +784,10 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'feedback')
         return await sendFeedbackFile(response, query.get('feedbackFile'), request.method)
       }
+      if (query.has('hotboard')) {
+        assertModuleAccess(actor, 'hotboard')
+        return json(response, 200, await hotBoard.read(query.get('week'), hasModuleAccess(actor, 'topics')))
+      }
       if (query.has('trafficTags')) {
         assertAnyModuleAccess(actor, ['topics', 'monitor'])
         return json(response, 200, await trafficTags.read())
@@ -802,12 +835,13 @@ export async function api(request, response) {
             readWeeklyTopicSummaries(),
           ])
           const hasParsing = Boolean(topics.items?.some(item => item?.parseStatus === 'parsing'))
+          // 此处跨账号共用缓存，不得保留任何成员专属字段。
           const rawStr = JSON.stringify({
             ...topics,
             weeklyHotConfig,
             weeklySummaries: summariesData.summaries,
             summariesRevision: summariesData.revision,
-          })
+          }, accountPrivacyFilter(null))
           const gzipBuf = rawStr.length >= 1024 ? gzipSync(Buffer.from(rawStr, 'utf8'), { level: 5 }) : null
           if (!hasParsing && readEtag) {
             if (!topicsPayloadCache.has(dataDir) && topicsPayloadCache.size >= MAX_TOPICS_CACHE_DIRS) {
@@ -877,6 +911,10 @@ export async function api(request, response) {
       if (query.has('analytics')) {
         assertAnyModuleAccess(actor, ['analytics', 'studio'])
         return json(response,200,await readSnapshot())
+      }
+      if (query.has('analyticsLocalCap')) {
+        assertModuleAccess(actor, 'analytics')
+        return json(response, 200, { available: !cloud && Boolean(resolveEgoBrowserBin()) })
       }
       if (query.has('reviewStorage')) {
         assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
@@ -1071,6 +1109,16 @@ export async function api(request, response) {
       activityTarget = result.item?.title || ''
       return await success(result)
     }
+    if (query.has('hotboardImport')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'hotboard')
+      assertSuperAdmin(actor, '仅超级管理员可导入榜单')
+      const payload = await bodyJson(request, 2 * 1024 * 1024)
+      const result = await hotBoard.importSheet(payload?.text)
+      activityAction = '导入热点榜单'
+      activityTarget = result.count + ' 条记录'
+      return await success(result)
+    }
     if (query.has('analyticsImport') || query.has('analyticsPush')) {
       const pushKey = process.env.WORKBENCH_ANALYTICS_KEY?.trim() || process.env.WORKBENCH_IMPORT_KEY?.trim()
       const authorizedByKey = query.has('analyticsPush') && Boolean(pushKey) && equal(request.headers['x-workbench-analytics-key'], pushKey)
@@ -1096,6 +1144,32 @@ export async function api(request, response) {
         return await success(saved)
       }
       return json(response, 200, saved)
+    }
+    if (query.has('analyticsLocalSync')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'analytics')
+      if (cloud || !resolveEgoBrowserBin()) {
+        fail('当前环境不支持直接唤起本机 Ego Lite，请在本机运行同步脚本或拖入后台导出表格', 400)
+      }
+      if (localAnalyticsSyncRunning) {
+        fail('本机正在低频读取创作者后台数据，请等待当前读取完成后再试', 409)
+      }
+      const payload = await bodyJson(request, 64 * 1024)
+      const selectedPlatforms = Array.isArray(payload?.platforms) ? payload.platforms : ['xhs', 'douyin', 'bilibili', 'channels']
+      localAnalyticsSyncRunning = true
+      try {
+        const collected = await collectCreatorAnalyticsViaEgoLite({ platforms: selectedPlatforms })
+        if (collected.snapshot.kind === 'backend') {
+          const saved = await saveSnapshot(collected.snapshot, { mode: 'merge' })
+          activityAction = '本机同步创作者后台数据'
+          activityTarget = `${saved.stats.accounts} 个账号 · ${saved.stats.contents} 条作品`
+          return await success({ ...saved, report: collected.report })
+        }
+        const current = await readSnapshot()
+        return json(response, 200, { snapshot: current, report: collected.report, stats: null })
+      } finally {
+        localAnalyticsSyncRunning = false
+      }
     }
     const body = await bodyJson(request, hasAutomationHeader(request) ? 12 * 1024 * 1024 : 256 * 1024)
     if (cloud && body?.action === 'workspace.initialize') {
@@ -1222,6 +1296,8 @@ export async function api(request, response) {
       }
       if (body.action === 'topics.importWeeklyHot') {
         const result = await importWeeklyHot(payload)
+        // 保留采集批次里尚未过参考库条件的记录，热榜写入失败不影响原任务的回执。
+        await hotBoard.capture(payload.items).catch(error => console.warn('热榜同步关键词结果失败', error.message))
         activityTarget = `新增 ${result.added} 条 · 去重 ${result.duplicates} 条`
         return await success(result)
       }
@@ -1389,8 +1465,9 @@ export async function api(request, response) {
       return await success(await createInviteCode(actor, body.input))
     }
     if (body.action === 'account.revokeInvite') {
-      activityTarget = body.input.code || body.input.inviteId || ''
-      return await success(await revokeInviteCode(actor, body.input))
+      const revoked = await revokeInviteCode(actor, body.input)
+      activityTarget = revoked.inviteId
+      return await success(revoked)
     }
     if (body.action === 'account.updateProfile') {
       const updated = await updateAccountProfile(actor, body.input)
@@ -1427,8 +1504,8 @@ export async function api(request, response) {
       return await success(assigned)
     }
     if (body.action === 'account.setAccess') {
-      activityTarget = body.input.email || body.input.accountId || ''
       const updated = await setMemberAccess(actor, body.input)
+      activityTarget = updated.member.name
       if (typeof body.input.disabled === 'boolean' && updated.member?.id) {
         const syncAccess = writes.then(async () => {
           const { data, etag } = await loadData(true)
@@ -2239,7 +2316,7 @@ export async function api(request, response) {
       const comments = await saveReviewComments(body.input, actor)
       return await success(comments)
     }
-    if (['review.submit', 'review.decide', 'review.sync', 'review.withdraw', 'video.commit', 'video.delete'].includes(body.action)) {
+    if (['review.self', 'review.final', 'review.submit', 'review.decide', 'review.sync', 'review.withdraw', 'video.commit', 'video.delete'].includes(body.action)) {
       assertAnyModuleAccess(actor, ['review', 'studio', 'tasks'])
     } else if (['project.save', 'project.delete'].includes(body.action)) {
       assertAnyModuleAccess(actor, ['overview', 'studio', 'timeline', 'tasks', 'deals', 'topics'])
@@ -2260,10 +2337,18 @@ export async function api(request, response) {
       const project = data.projects.find(item => item.id === (body.input.projectId || stage?.projectId || body.id))
       if (body.action === 'project.delete' && project) deletedProjectSnapshot = structuredClone(project)
       activityTarget = [project?.name, stage?.kind].filter(Boolean).join(' / ') || activityTarget
-      if (['review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
+      if (['review.self', 'review.final', 'review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
         const { input, action } = body
         input.submitter = actor.name
-        const review = updateReview(data, action, input, validDate, new Date(), actor)
+        // 与批注保存共用写入队列，以批注原文核对旧版本可能缺失的计数。
+        let reviewerId = ''
+        if (action === 'review.final') {
+          const notes = await readComments(data, input.stageId, input.videoId)
+          const target = stage?.videos?.find(item => item.id === input.videoId)
+          if (target) target.openCommentCount = notes.items.filter(item => !item.resolved).length
+          reviewerId = await finalReviewerId()
+        }
+        const review = updateReview(data, action, input, validDate, new Date(), actor, reviewerId)
         if (review.changed) {
           const video = stage.videos.find(item => item.id === input.videoId)
           if (video.review) {
@@ -2360,7 +2445,7 @@ export async function api(request, response) {
       void runPlan(findStudioProject(updated, task.projectId), task, actor.id, false)
         .catch(error => console.error('Project plan', error.name, error.status))
     }
-    if (['review.submit', 'review.decide', 'review.sync'].includes(body.action)) {
+    if (['review.submit', 'review.final', 'review.decide', 'review.sync'].includes(body.action)) {
       const fallbackOrigin = requestOrigin()
       const runDelivery = () => deliverReviewEvents({
         loadData, persist, persistWrite, input: body.input, fallbackOrigin,
@@ -2625,6 +2710,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     void runMediaCleanup()
     void scheduleBackup()
     void trafficTags.schedule()
+    hotBoard.schedule()
     void loadData().then(({ data }) => recoverPendingPlaybacks(data, persistPlaybackResult)).catch(() => {})
     setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
 

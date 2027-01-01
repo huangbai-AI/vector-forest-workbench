@@ -6,9 +6,15 @@ import { watchRefresh } from './background-refresh.js'
 import { getLocalDeviceSnapshot, hasLocalDeviceBridge, syncLocalDeviceNow, acceptAndLaunchLocalDispatch } from './local-device-bridge.js'
 import { videoReviewLink } from './model.js'
 import { reviewDate } from './review-list.js'
-import { deliverables, productionGroups, productionLabels } from './production-model.js'
+import { deliverables, productionGroups } from './production-model.js'
 import { workflowSteps } from './studio-model.js'
 import './production.css'
+
+const assistantNames = {
+  topic: '选题与参考', brief: '品牌需求整理', demo: '样例制作', outline: '大纲撰写',
+  script: '脚本撰写', materials: '素材制作与录屏', aroll: '口播粗剪', fine: '精剪与审片',
+  share: '教程整理', cover: '封面与文案', publish: '发布前检查', retrospective: '复盘与选题',
+}
 
 const dispatchLabels = { pending: '等待接单', running: '正在执行', succeeded: '已交回', failed: '执行失败', canceled: '已取消', rejected: '已拒绝' }
 
@@ -163,11 +169,12 @@ function LocalTask({ project, step, snapshot, request, dispatches }) {
 
   return <div className="prod-task">
     <div className="prod-row">
-      <span><Bot size={15}/> {step.skill}</span>
+      <span><Bot size={15}/> {assistantNames[step.key]}助手</span>
       {recent && <small>{dispatchLabels[recent.status]} · {reviewDate(recent.updatedAt)}</small>}
       {running && <Button size="sm" variant="outline" disabled={busy} onClick={cancel}>取消派单</Button>}
       {!running && !active && <Button size="sm" variant="outline" disabled={busy} onClick={prepare}>{local ? '交给本机助手' : '准备助手任务'}</Button>}
     </div>
+    {recent?.failureReason && !active && !message && <p className="prod-failure" role="alert">{recent.failureReason}</p>}
     {active && !running && <>
       <textarea aria-label="助手任务内容" rows={6} maxLength={8000} value={brief} disabled={busy} onChange={e => setBrief(e.target.value)}/>
       <div className="prod-row">
@@ -213,7 +220,7 @@ function ProcessMap() {
           <svg viewBox="0 0 600 32" preserveAspectRatio="none" aria-hidden="true"><path d="M300 0V16H150V32 M300 16H450V32"/></svg>
           <section><div>写脚本 → 录屏、拍口播</div><div>素材制作 → 整理分享文档</div></section>
           <svg viewBox="0 0 600 32" preserveAspectRatio="none" aria-hidden="true"><path d="M150 0V16H450V0 M300 16V32"/></svg>
-          <div>视频剪辑 · 口播粗剪通过后精剪、审片</div>
+          <div>口播粗剪通过后精剪 · 两轮自审 → 全员审片 → 黄白终审</div>
           <i>↓</i><section><div>标题与文案</div><div>封面制作</div></section>
           <i>↓</i><div>核对成片、图文和分享资料 → 发布</div>
           <i>↓</i><section><div>评论区维护</div><div>社群维护</div></section>
@@ -265,14 +272,14 @@ export default function ProductionPanel({ initialStep, project, snapshot, onStep
             return <button type="button" key={key} aria-pressed={current.key === key} onClick={() => setSelection(key)}>
               {s.status === 'done' ? <CircleCheck size={15}/> : <Circle size={13}/>}
               <span>{s.label}</span>
-              <small data-state={s.status}>{job ? dispatchLabels[job.status] : productionLabels[s.status]}</small>
+              <small data-state={s.status}>{job ? dispatchLabels[job.status] : s.statusLabel}</small>
             </button>
           })}
         </div>)}
       </div>
       <div className="prod-side">
         <article className="prod-card">
-          <div className="prod-row"><h3>{current.label}</h3><small data-state={current.status}>{productionLabels[current.status]}</small></div>
+          <div className="prod-row"><h3>{current.label}</h3><small data-state={current.status}>{current.statusLabel}</small></div>
           <div className="prod-row"><span><UserRound size={15}/>{currentAction?.who || current.owner}</span>
             {current.updates.length > 0 && <small>上游已更新，待核对</small>}
           </div>

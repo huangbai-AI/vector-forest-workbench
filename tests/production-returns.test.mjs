@@ -137,6 +137,8 @@ test('本机项目派单按原节点回传，仅派单人可查询，保留工�
   const failed = (await make({ stepKey: 'publish' })).dispatch
   await callback(failed.id, await claim(failed.id), { status: 'failed', summary: '发布前检查失败' })
   assert.equal((await request(cookie, list)).dispatches[0].status, 'failed')
+  assert.equal((await request(cookie, list)).dispatches[0].failureReason, '发布前检查失败')
+  assert.deepEqual((await request(admin, list)).dispatches, [])
   const legacy = (await make({ stepKey: undefined })).dispatch
   assert.equal(legacy.prompt, '整理三段内容')
   assert.equal(legacy.projectId, project.id)

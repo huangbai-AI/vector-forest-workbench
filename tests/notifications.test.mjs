@@ -444,3 +444,98 @@ test('生产记录超过 500 条时，首次登录、轮询和刷新均不重复
   const read = markAllNotificationsRead(next.state, list())
   assert.equal(countUnreadNotifications(list(), read.readKeys, user), 0)
 })
+
+test('自审静默，全员提审后进入终审只提醒指定超管，本人提交也有独立终审待办', () => {
+  const data = makeBaseData()
+  const admin = { ...data.members[0], isSuperAdmin: true }
+  const author = data.members[1]
+  const peer = data.members[2]
+  const video = { id: 'v-team', name: '实测.mp4', uploadedBy: author, selfReviews: [] }
+  data.stages[0].videos.push(video)
+  const list = user => deriveNotifications(data, user).filter(item => item.videoId === video.id)
+  const baseline = reconcileNotificationState(emptyNotificationState(), [], peer).state
+  for (let round = 1; round <= 2; round++) {
+    video.selfReviews.push({ by: author })
+    assert.deepEqual(list(peer), [])
+    assert.deepEqual(list(admin), [])
+  }
+  video.review = { status: 'submitted', submittedAt: '2026-12-31T03:00:00Z', submittedBy: author }
+  const legacyKey = list(peer)[0].key
+  video.review.phase = 'team'
+  assert.equal(list(peer)[0].key, legacyKey)
+  const team = reconcileNotificationState(baseline, list(peer), peer)
+  assert.equal(team.activeToasts.length, 1)
+  assert.equal(team.activeToasts[0].statusLabel, '全员审片')
+  const adminSeen = markNotificationRead(reconcileNotificationState(baseline, list(admin), admin).state, legacyKey)
+
+  Object.assign(video.review, {
+    phase: 'final', finalReviewerId: admin.id, finalSubmittedAt: '2026-12-31T04:00:00Z', finalSubmittedBy: author,
+  })
+  assert.deepEqual(list(peer), [])
+  assert.deepEqual(list(author), [])
+  assert.deepEqual(list({ ...peer, isSuperAdmin: true }), [])
+  assert.deepEqual(list({ ...admin, isSuperAdmin: false }), [])
+  assert.deepEqual(reconcileNotificationState(team.state, list(peer), peer).activeToasts, [])
+  const final = reconcileNotificationState(adminSeen, list(admin), admin)
+  assert.equal(final.newlyArrived.length, 1)
+  assert.equal(final.newlyArrived[0].type, 'final')
+  assert.equal(final.newlyArrived[0].timestamp, video.review.finalSubmittedAt)
+  assert.equal(final.newlyArrived[0].projectId, 'p1')
+  assert.equal(final.newlyArrived[0].stageId, 's1')
+
+  video.review.finalSubmittedBy = video.review.submittedBy = admin
+  assert.equal(countUnreadNotifications(list(admin), [], admin), 1)
+  assert.equal(reconcileNotificationState(baseline, list(admin), admin).activeToasts.length, 1)
+  Object.assign(video.review, {
+    status: 'changes_requested', decidedBy: admin, decidedAt: '2026-12-31T04:30:00Z',
+    rework: { state: 'open', ownerId: author.id },
+  })
+  assert.equal(list(admin).find(item => item.isPending).statusLabel, '团队待改')
+  assert.equal(list(author).find(item => item.isPending).statusLabel, '待我修改')
+  delete video.review.rework
+  Object.assign(video.review, { status: 'approved', decidedBy: admin, decidedAt: '2026-12-31T05:00:00Z' })
+  assert.equal(countPendingNotifications(list(admin)), 0)
+  assert.deepEqual(reconcileNotificationState(final.state, list(admin), admin).activeToasts, [])
+})
+
+test('生产通知与终审并用，撤回不重复提示上传，通过只提醒一次且保留两个跳转目标', () => {
+  const data = productionData()
+  const [owner, author, reviewer] = data.members
+  const admin = { ...owner, isSuperAdmin: true }
+  const list = currentUser => deriveNotifications(data, { currentUser, canViewStudio: true })
+  const initial = reconcileNotificationState(emptyNotificationState(), list(admin), admin)
+  const video = {
+    id: 'v-final', createdAt: '2026-12-31T03:00:00Z', uploadedBy: author,
+    selfReviews: [{ by: author }, { by: author }],
+    review: {
+      status: 'submitted', phase: 'final', submittedBy: author, submittedAt: '2026-12-31T03:10:00Z',
+      finalReviewerId: admin.id, finalSubmittedBy: author, finalSubmittedAt: '2026-12-31T03:15:00Z',
+    },
+  }
+  data.stages[1].videos.push(video)
+  const final = reconcileNotificationState(initial.state, list(admin), admin)
+  assert.deepEqual(final.activeToasts.map(item => item.type), ['final'])
+  assert.deepEqual(list({ ...owner, isSuperAdmin: false }), [])
+  const review = video.review
+  delete video.review
+  const withdrawn = reconcileNotificationState(final.state, list(admin), admin)
+  assert.deepEqual(withdrawn.activeToasts, [])
+  assert.equal(countUnreadNotifications(list(admin), withdrawn.state.readKeys, admin), 0)
+
+  const otherAdmin = { ...reviewer, isSuperAdmin: true }
+  video.review = {
+    ...review, finalReviewerId: otherAdmin.id,
+    submittedAt: '2026-12-31T03:30:00Z', finalSubmittedAt: '2026-12-31T03:45:00Z',
+  }
+  assert.deepEqual(list(admin), [])
+  assert.deepEqual(list(otherAdmin).map(item => item.type), ['final'])
+  Object.assign(video.review, { status: 'approved', decidedBy: otherAdmin, decidedAt: '2026-12-31T04:00:00Z' })
+  const approved = reconcileNotificationState(withdrawn.state, list(admin), admin)
+  assert.deepEqual(approved.newlyArrived.map(item => item.type), ['approved'])
+  const [item] = approved.activeToasts
+  assert.equal(item.videoId, video.id)
+  assert.equal(item.productionStep, 'fine')
+  assert.equal(item.studioStep, 'production')
+  assert.equal(countUnreadNotifications(list(admin), approved.state.readKeys, admin), 1)
+  assert.deepEqual(reconcileNotificationState(approved.state, list(admin), admin).newlyArrived, [])
+})

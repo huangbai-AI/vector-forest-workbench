@@ -3,18 +3,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { usePageState } from './Account.jsx'
 import {
   AlertCircle, ArrowDown, ArrowDownUp, ArrowUp, ArrowUpRight, BarChart3,
-  CalendarDays, ChevronRight, CircleHelp, Eye, FileSpreadsheet, FileVideo,
-  FolderKanban, Heart, Layers, Radio, RefreshCw, Search, Upload, Users, X,
+  CalendarDays, ChevronRight, CircleHelp, Compass, Eye, FileSpreadsheet, FileVideo,
+  FolderKanban, Heart, Layers, Lightbulb, Radio, RefreshCw, Search, TrendingUp, Upload, Users, X,
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
+import { Select } from './components/ui/controls.jsx'
 import { FileDrop } from './FileDrop.jsx'
 import {
-  accountValues, addSeparate, chartTicks, contentEngagement, contentEngagementMeta,
-  contentInteractionRate, dailyPoints, dateWithin, deduplicateContents, emptySnapshot,
-  exactNumber, formatDay, formatRangeLabel, groupContentsByProject, makeRange,
-  makeSample, metricNumber, metrics, metricSummary, platforms, safeSnapshot,
-  snapshotLagDays, sourceState,
+  accountSparkline, accountValues, addSeparate, chartTicks, computeWorkBenchmark,
+  contentEngagement, contentEngagementMeta, contentInteractionRate, dailyPoints,
+  dateWithin, deduplicateContents, emptySnapshot, exactNumber, formatDay,
+  formatRangeLabel, generateAnalyticsInsights, groupContentsByProject, makeRange,
+  makeSample, metricNumber, metrics, metricSummary, MILESTONE_LABELS, platforms,
+  safeSnapshot, snapshotLagDays, sourceState,
 } from './analytics-data.js'
 import { mergeSnapshots, parseAnalyticsBuffer } from './analytics-import.js'
 import { projectWorks, workKey } from './studio-links.js'
@@ -62,6 +64,80 @@ function Delta({ comparison, deltaDiff, unit = '' }) {
   return <span className={comparison >= 0 ? 'analytics-up' : 'analytics-down'}>
     <Icon size={12}/>{Math.abs(comparison).toFixed(Math.abs(comparison) % 1 === 0 ? 0 : 1)}%
   </span>
+}
+
+function BenchmarkBadge({ benchmark }) {
+  if (!benchmark) return null
+  if (benchmark.kind === 'climbing') {
+    return <span className="analytics-bench-badge is-climbing" title={`发布刚满 ${benchmark.ageDays} 天，同账号历史作品均值为 ${exactNumber(benchmark.baselineViews)} 次`}>
+      新发爬坡
+    </span>
+  }
+  if (benchmark.kind === 'same-age') {
+    const isStrong = benchmark.ratio >= 1.15
+    const isSoft = benchmark.ratio < 0.85
+    const label = benchmark.ratio >= 1
+      ? `${benchmark.ageLabel} · 上期 ${benchmark.ratio.toFixed(1)}x`
+      : `${benchmark.ageLabel} · 上期 ${Math.round(benchmark.ratio * 100)}%`
+    return <span
+      className={'analytics-bench-badge' + (isStrong ? ' is-strong' : isSoft ? ' is-soft' : '')}
+      title={`同天数对比：上一期「${benchmark.baselineTitle}」在${benchmark.ageLabel}为 ${exactNumber(benchmark.baselineViews)} 次，本期${benchmark.ageLabel}为 ${exactNumber(benchmark.currentViews)} 次`}>
+      {label}
+    </span>
+  }
+  if (benchmark.kind === 'peer-avg') {
+    const isStrong = benchmark.ratio >= 1.2
+    const isSoft = benchmark.ratio < 0.8
+    const label = benchmark.ratio >= 1
+      ? `同号均值 ${benchmark.ratio.toFixed(1)}x`
+      : `均值 ${Math.round(benchmark.ratio * 100)}%`
+    return <span
+      className={'analytics-bench-badge' + (isStrong ? ' is-strong' : isSoft ? ' is-soft' : '')}
+      title={`同账号其他作品平均观看 ${exactNumber(benchmark.baselineViews)} 次`}>
+      {label}
+    </span>
+  }
+  return null
+}
+
+function Sparkline({ series, color = 'var(--primary)' }) {
+  if (!Array.isArray(series) || series.length < 3) {
+    return <span className="analytics-muted">—</span>
+  }
+  const w = 96
+  const h = 28
+  const vals = series.map(s => s.value)
+  const lo = Math.min(...vals)
+  const hi = Math.max(...vals)
+  const x = i => (i / (series.length - 1)) * (w - 4) + 2
+  const y = v => h - 4 - (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (h - 8)
+  const coords = vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
+  const metricName = metrics.find(m => m.id === series[0].metric)?.short || '趋势'
+  const summaryTip = `近 ${series.length} 天${metricName}：${metricNumber(vals[0])} → ${metricNumber(vals.at(-1))}`
+
+  return <svg className="analytics-sparkline" viewBox={`0 0 ${w} ${h}`} width={w} height={h} role="img" aria-label={summaryTip}>
+    <title>{summaryTip}</title>
+    <polygon points={`${x(0).toFixed(1)},${h - 2} ${coords} ${x(series.length - 1).toFixed(1)},${h - 2}`} fill={color} fillOpacity="0.14"/>
+    <polyline points={coords} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"/>
+  </svg>
+}
+
+function InsightsPanel({ insights, sample }) {
+  if (!Array.isArray(insights) || !insights.length) return null
+  return <Card className="panel analytics-panel analytics-insights-card">
+    <div className="analytics-insights-head">
+      <span><Lightbulb size={15}/> 运营数据小结</span>
+      {sample && <small className="analytics-muted">基于示例数据自动演算</small>}
+    </div>
+    <div className="analytics-insights-grid">
+      {insights.map(item => (
+        <div key={item.id} className="analytics-insight-item">
+          <em className={'analytics-insight-tag tone-' + (item.tone || 'info')}>{item.tag}</em>
+          <p>{item.text}</p>
+        </div>
+      ))}
+    </div>
+  </Card>
 }
 
 function Metrics({ summary, totalAccounts, activeMetric, onSelectMetric }) {
@@ -124,12 +200,13 @@ function Trend({ points, metric, change }) {
   const bottom = ticks.at(-1) ?? Math.min(0, rawMin)
   const span = Math.max(1, top - bottom)
 
+  const hasReleaseMarks = useMemo(() => points.some(p => p.publishedWorks?.length > 0), [points])
   const width = boxWidth
-  const height = width < 440 ? 196 : 214
+  const height = width < 440 ? 204 : 222
   const left = width < 440 ? 48 : 56
   const right = 16
-  const topPad = 14
-  const plotHeight = height - 50
+  const topPad = hasReleaseMarks ? 22 : 14
+  const plotHeight = height - topPad - 34
   const x = index => left + (width - left - right) * index / Math.max(1, points.length - 1)
   const y = value => topPad + ((top - value) * plotHeight) / span
   const baselineY = y(Math.max(bottom, Math.min(top, 0)))
@@ -142,6 +219,22 @@ function Trend({ points, metric, change }) {
     }
     return segments
   }, [[]]).filter(segment => segment.length)
+
+  const releaseMarkers = useMemo(() => {
+    const out = []
+    let lastLabelX = -1e9
+    const minGap = width < 560 ? 165 : 148
+    points.forEach((pt, idx) => {
+      if (!pt.publishedWorks?.length) return
+      const px = x(idx)
+      const showLabel = width >= 420 && px - lastLabelX >= minGap
+      if (showLabel) lastLabelX = px
+      const firstTitle = pt.publishedWorks[0].shortTitle
+      const label = pt.publishedWorks.length > 1 ? `${firstTitle} +${pt.publishedWorks.length - 1}` : firstTitle
+      out.push({ idx, px, py: Number.isFinite(pt.value) ? y(pt.value) : null, label: showLabel ? label : '', count: pt.publishedWorks.length })
+    })
+    return out
+  }, [points, width, top, bottom])
 
   const showYear = points.length > 1 && points[0]?.day?.slice(0, 4) !== points.at(-1)?.day?.slice(0, 4)
   const tickCount = width < 420 ? 3 : 4
@@ -187,19 +280,28 @@ function Trend({ points, metric, change }) {
   const title = metricMeta.label
   const unit = metricMeta.unit || '次'
 
+  const activeWorksText = active?.publishedWorks?.length
+    ? ` · 当日发布：「${active.publishedWorks[0].shortTitle}」${active.publishedWorks.length > 1 ? `等 ${active.publishedWorks.length} 条` : ''}`
+    : ''
+
   return <Card className="panel analytics-panel">
     <div className="panel-head">
-      <div><h2>数据趋势</h2><p>按日汇总已有记录的账号表现，单号缺报不中断其他平台</p></div>
-      <select className="analytics-select" aria-label="趋势指标" value={metric} onChange={event => { setFocused(null); change(event.target.value) }}>
-        {metrics.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-      </select>
+      <div>
+        <h2>数据趋势</h2>
+      </div>
+      <div className="analytics-head-actions">
+        {hasReleaseMarks && <span className="analytics-release-legend"><i/>发布作品日</span>}
+        <select className="analytics-select" aria-label="趋势指标" value={metric} onChange={event => { setFocused(null); change(event.target.value) }}>
+          {metrics.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+        </select>
+      </div>
     </div>
     <div ref={containerRef} className="analytics-trend-wrap">
       {known.length ? <div className="analytics-trend">
         <div className="analytics-tooltip" aria-live="polite">
           {active
-            ? `${formatDay(active.day, true)} · ${exactNumber(active.value)} ${unit}${active.partial ? `（含 ${active.reportedCount}/${active.totalAccounts} 个账号）` : ''}`
-            : `${title} · 移动光标或按左右方向键查看逐日明细`}
+            ? `${formatDay(active.day, true)} · ${exactNumber(active.value)} ${unit}${active.partial ? `（含 ${active.reportedCount}/${active.totalAccounts} 个账号）` : ''}${activeWorksText}`
+            : '指向折线或按左右方向键查看单日明细'}
         </div>
         <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + '每日趋势'} tabIndex="0"
           onPointerMove={pointer} onPointerDown={pointer} onPointerLeave={() => setFocused(null)}
@@ -213,6 +315,16 @@ function Trend({ points, metric, change }) {
                 className={isZeroLine ? 'analytics-zeroline' : 'analytics-gridline'}/>
             </g>
           })}
+          {releaseMarkers.map(mk => (
+            <g key={'rel-' + mk.idx} className="analytics-release-mark">
+              <line x1={mk.px} y1={topPad - 4} x2={mk.px} y2={topPad + plotHeight} className="analytics-release-line"/>
+              {mk.label && (
+                <text x={mk.px} y={topPad - 8} textAnchor={mk.idx > points.length - 3 ? 'end' : mk.idx < 2 ? 'start' : 'middle'} className="analytics-release-label">
+                  {mk.label}
+                </text>
+              )}
+            </g>
+          ))}
           {groups.map(group => {
             const coordinates = group.map(row => `${x(row.index)},${y(row.value)}`).join(' ')
             return <g key={group[0].day}>
@@ -221,6 +333,9 @@ function Trend({ points, metric, change }) {
               {group.length === 1 && <circle cx={x(group[0].index)} cy={y(group[0].value)} r="3.5" className="analytics-trend-dot"/>}
             </g>
           })}
+          {releaseMarkers.map(mk => mk.py !== null && (
+            <circle key={'reldot-' + mk.idx} cx={mk.px} cy={mk.py} r="3.4" className="analytics-release-dot"/>
+          ))}
           {axisDays.map((index, pos) => {
             const anchor = pos === 0 && axisDays.length > 1 ? 'start' : pos === axisDays.length - 1 && axisDays.length > 1 ? 'end' : 'middle'
             return <text key={points[index].day} x={x(index)} y={height - 10} textAnchor={anchor}>{formatDay(points[index].day, showYear)}</text>
@@ -245,7 +360,7 @@ function PlatformTotals({ snapshot, allAccounts, range, platform, metric, onPlat
   const ceiling = Math.max(1, ...rows.map(item => Math.abs(item.value || 0)))
   return <Card className="panel analytics-panel">
     <div className="panel-head">
-      <div><h2>平台表现</h2><p>按「{metricMeta.label}」横向对比四平台</p></div>
+      <div><h2>平台表现 <span className="count-tag">{metricMeta.short}</span></h2></div>
       {platform && <button type="button" className="text-button" onClick={() => onPlatform('')}>显示全部</button>}
     </div>
     <div className="analytics-platform-list">
@@ -264,19 +379,23 @@ function PlatformTotals({ snapshot, allAccounts, range, platform, metric, onPlat
         </button>
       })}
     </div>
-    <div className="analytics-panel-foot">{sample ? '以上为示例平台表现。点击任一平台可筛选。' : platform ? '已筛选当前平台，点击其他平台可直接切换，再次点击取消筛选。' : '点击任一平台可单独筛选该平台数据。'}</div>
+    {(sample || platform) && (
+      <div className="analytics-panel-foot">{sample ? '当前为示例数据，点击平台可筛选。' : '当前仅看所选平台，再次点击可恢复全部。'}</div>
+    )}
   </Card>
 }
 
-function SourceCard({ snapshot, sample, reload, refreshing, onOpenImport }) {
+function SourceCard({ snapshot, sample, reload, refreshing, onOpenImport, localSyncCapable }) {
   return <Card className="panel analytics-panel">
     <div className="panel-head">
       <div>
         <h2>平台数据来源</h2>
-        <p>{sample ? '当前上方正在展示示例数据；以下为后台真实快照接入状态' : '支持拖入各平台创作者后台官方导出的表格增量合并'}</p>
+        <p>{sample ? '上方正在展示示例数据；以下为后台真实快照接入状态' : '各平台快照接入状态与创作者后台快捷入口'}</p>
       </div>
       <div className="analytics-head-actions">
-        <Button size="sm" variant="outline" onClick={onOpenImport}><Upload size={14}/>导入后台表格</Button>
+        <Button size="sm" variant="outline" onClick={onOpenImport}>
+          {localSyncCapable ? <><Compass size={14}/>本机同步 / 导入表格</> : <><Upload size={14}/>导入后台表格</>}
+        </Button>
         <Button size="sm" variant="outline" onClick={() => reload()} disabled={refreshing}><RefreshCw size={14}/>{refreshing ? '读取中…' : '重新读取快照'}</Button>
       </div>
     </div>
@@ -298,15 +417,53 @@ function SourceCard({ snapshot, sample, reload, refreshing, onOpenImport }) {
   </Card>
 }
 
-function ImportDrawer({ open, onClose, onImported }) {
+function ImportDrawer({ open, onClose, onImported, localSyncCapable }) {
   const [defaultPlatform, setDefaultPlatform] = useState('')
   const [defaultAccountName, setDefaultAccountName] = useState('')
   const [replaceMode, setReplaceMode] = useState(false)
+  const [selectedSyncPlats, setSelectedSyncPlats] = useState(['xhs', 'douyin', 'bilibili', 'channels'])
   const [busy, setBusy] = useState(false)
+  const [syncingLocal, setSyncingLocal] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [syncReport, setSyncReport] = useState([])
 
   if (!open) return null
+
+  function toggleSyncPlat(id) {
+    setSelectedSyncPlats(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+
+  async function handleLocalEgoSync() {
+    if (!selectedSyncPlats.length) {
+      setError('请至少勾选一个需要本机读取的平台')
+      return
+    }
+    setSyncingLocal(true)
+    setError('')
+    setNotice('')
+    setSyncReport([])
+    try {
+      const response = await fetch('/api/workbench?analyticsLocalSync=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platforms: selectedSyncPlats }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || '本机读取创作者后台失败')
+      setSyncReport(Array.isArray(result.report) ? result.report : [])
+      if (result.snapshot && result.snapshot.kind === 'backend') {
+        setNotice(`本机只读采集并合并完成：当前共 ${result.stats?.accounts ?? result.snapshot.accounts.length} 个账号、${result.stats?.contents ?? result.snapshot.contents.length} 条作品`)
+        onImported(result.snapshot)
+      } else {
+        setNotice('已完成检查，本次未读到新登录的后台数据，请查看下方各平台状态')
+      }
+    } catch (err) {
+      setError(err.message || '唤起本机 Ego Lite 失败')
+    } finally {
+      setSyncingLocal(false)
+    }
+  }
 
   async function handleFiles(files) {
     if (!files?.length) return
@@ -348,38 +505,70 @@ function ImportDrawer({ open, onClose, onImported }) {
     }
   }
 
+  const anyBusy = busy || syncingLocal
+
   return <Card className="panel analytics-panel analytics-import-panel">
     <div className="panel-head">
       <div>
-        <h2><FileSpreadsheet size={17}/> 导入平台数据（官方导出表格 / 标准快照）</h2>
-        <p>直接拖入小红书、抖音、B 站、视频号后台导出的 .xlsx / .csv 表格或 .json 快照，按「账号 + 作品」增量合并不丢历史数据</p>
+        <h2><FileSpreadsheet size={17}/> 数据同步与表格导入</h2>
+        <p>默认按「账号 + 作品编号」增量合并，保留历史作品与已有曝光、完播率指标</p>
       </div>
       <Button size="sm" variant="ghost" onClick={onClose} aria-label="收起导入面板"><X size={16}/></Button>
     </div>
+
+    {localSyncCapable && (
+      <div className="analytics-local-sync-box">
+        <div className="analytics-local-sync-info">
+          <strong><Compass size={15}/> 本机 Ego Lite 创作者后台低频只读采集</strong>
+          <small>低频只读已登录的创作者后台（不访问消费者主站），建议每天最多同步 1 次。</small>
+        </div>
+        <div className="analytics-local-sync-actions">
+          <div className="analytics-plat-checks">
+            {platforms.map(p => (
+              <label key={p.id} className="analytics-checkbox">
+                <input type="checkbox" checked={selectedSyncPlats.includes(p.id)} onChange={() => toggleSyncPlat(p.id)} disabled={anyBusy}/>
+                <span>{p.name}</span>
+              </label>
+            ))}
+          </div>
+          <Button size="sm" variant="outline" onClick={handleLocalEgoSync} disabled={anyBusy}>
+            <RefreshCw size={14}/>{syncingLocal ? '正在慢速读取后台（约 30~50 秒）…' : '立即本机只读同步'}
+          </Button>
+        </div>
+        {syncReport.length > 0 && (
+          <ul className="analytics-sync-report">
+            {syncReport.map(r => (
+              <li key={r.platform} data-status={r.status}>{r.message}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    )}
+
     <div className="analytics-import-controls">
       <label>
-        <span>默认平台（表格未含平台信息时使用）</span>
-        <select className="analytics-select" value={defaultPlatform} onChange={e => setDefaultPlatform(e.target.value)} disabled={busy}>
+        <span>表格默认平台（表格未含平台信息时使用）</span>
+        <select className="analytics-select" value={defaultPlatform} onChange={e => setDefaultPlatform(e.target.value)} disabled={anyBusy}>
           <option value="">自动根据文件名与表头识别</option>
           {platforms.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </label>
       <label>
-        <span>账号名称（选填，用于区分同平台多账号）</span>
-        <input className="analytics-input" value={defaultAccountName} onChange={e => setDefaultAccountName(e.target.value)} placeholder="留空则从表格读取或使用默认名" maxLength={60} disabled={busy}/>
+        <span>账号名称（选填，区分同平台多账号）</span>
+        <input className="analytics-input" value={defaultAccountName} onChange={e => setDefaultAccountName(e.target.value)} placeholder="留空则从表格读取或使用默认名" maxLength={60} disabled={anyBusy}/>
       </label>
       <label className="analytics-checkbox">
-        <input type="checkbox" checked={replaceMode} onChange={e => setReplaceMode(e.target.checked)} disabled={busy}/>
-        <span>全量替换现有快照（默认不勾选，采用安全的增量合并）</span>
+        <input type="checkbox" checked={replaceMode} onChange={e => setReplaceMode(e.target.checked)} disabled={anyBusy}/>
+        <span>全量替换现有快照（默认增量合并）</span>
       </label>
     </div>
     <div className="analytics-import-drop">
       <FileDrop
         label={busy ? '正在解析并合并数据…' : '点击选择或拖入 .xlsx / .csv / .tsv / .json 文件（可多选）'}
-        hint="支持四平台创作者后台导出的作品明细表、每日账号数据表、douyin-open-cli JSON 及标准快照"
+        hint="支持四平台后台导出的作品表、每日账号数据表及标准快照文件"
         accept=".xlsx,.csv,.tsv,.json"
         multiple
-        disabled={busy}
+        disabled={anyBusy}
         onFiles={handleFiles}
       />
     </div>
@@ -406,6 +595,30 @@ const SOURCE_LABELS = {
   manual: '手动关联',
   link: '发布链接匹配',
   snapshot: '快照指定',
+  archived: '历史备份留存',
+}
+
+function WorkMilestones({ item }) {
+  const milestones = item?.milestones
+  if (!milestones || typeof milestones !== 'object') return null
+  const entries = Object.entries(MILESTONE_LABELS)
+    .filter(([bucket]) => milestones[bucket] && Number.isFinite(milestones[bucket].views))
+    .map(([bucket, label]) => ({ bucket, label, ...milestones[bucket] }))
+  if (!entries.length) return null
+
+  return <div className="analytics-milestones">
+    <span className="analytics-milestones-title"><TrendingUp size={13}/> 发布后阶段表现（用于同天数复盘对比）</span>
+    <div className="analytics-milestones-list">
+      {entries.map(m => (
+        <div key={m.bucket} className="analytics-milestone-chip">
+          <strong>{m.label}</strong>
+          <span>观看 {metricNumber(m.views)}</span>
+          {Number.isFinite(m.likes) && <small>赞 {metricNumber(m.likes)}</small>}
+          {Number.isFinite(m.saves) && <small>藏 {metricNumber(m.saves)}</small>}
+        </div>
+      ))}
+    </div>
+  </div>
 }
 
 function WorkAssociation({ item, projects, owners, save, sample }) {
@@ -450,6 +663,11 @@ function WorkAssociation({ item, projects, owners, save, sample }) {
       <option value="">{owner ? '— 解除项目关联 —' : '选择要关联的项目…'}</option>
       {sortedProjects.map(row => <option key={row.id} value={row.id}>{row.name}{row.month ? ' · ' + row.month : ''}</option>)}
     </select> : <span className="analytics-muted">工作台暂无项目</span>}
+    {owner && (
+      <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => change('')}>
+        解除关联
+      </Button>
+    )}
     {owner && source && <span className="analytics-assoc-tag">{SOURCE_LABELS[source] || '已关联'}</span>}
     {owner && !project && <span className="analytics-warn-tag">原关联项目已不存在，可换绑或解除</span>}
     {project && <a href={'#studio/' + owner + '/retrospective'}>查看项目复盘 ↗</a>}
@@ -457,10 +675,26 @@ function WorkAssociation({ item, projects, owners, save, sample }) {
   </div>
 }
 
-function ProjectPlatformMatrix({ groups, projects, selectedProjectId, onSelectProject }) {
+function ProjectPlatformMatrix({ groups, projects, allContents, snapshotEnd, selectedProjectId, onSelectProject, save }) {
+  const [unbindingKey, setUnbindingKey] = useState('')
   const visible = selectedProjectId && selectedProjectId !== '__linked__' && selectedProjectId !== '__unlinked__'
     ? groups.filter(g => g.projectId === selectedProjectId)
     : groups
+
+  async function detachFromMatrix(projectId, item) {
+    if (!save || !projectId || !item?.accountId || !item?.id) return
+    const key = workKey(item)
+    setUnbindingKey(key)
+    try {
+      await save('workflow.work', projectId, {
+        accountId: item.accountId,
+        contentId: item.id,
+        detach: true,
+      })
+    } finally {
+      setUnbindingKey('')
+    }
+  }
 
   if (!visible.length) {
     const targetProject = projects.find(p => p.id === selectedProjectId)
@@ -504,19 +738,39 @@ function ProjectPlatformMatrix({ groups, projects, selectedProjectId, onSelectPr
             </div>
           }
           const views = addSeparate(entries.map(e => e.item.views))
-          const eng = addSeparate(entries.map(e => contentEngagement(e.item)))
+          const engMetas = entries.map(e => contentEngagementMeta(e.item))
+          const eng = addSeparate(engMetas.map(m => m.value))
+          const engPartial = engMetas.some(m => m.partial && Number.isFinite(m.value))
           const gained = addSeparate(entries.map(e => e.item.gained))
           const primary = entries[0].item
           const link = itemExternalUrl(primary)
+          const bench = primary.archivedFromSnapshot ? null : computeWorkBenchmark(primary, allContents, snapshotEnd)
           return <div key={plat.id} className="analytics-matrix-cell">
             <div className="analytics-matrix-head">
               <PlatformName id={plat.id}/>
-              {link && <a href={link} target="_blank" rel="noopener noreferrer">原帖 <ArrowUpRight size={12}/></a>}
+              <div className="analytics-matrix-actions">
+                {primary.archivedFromSnapshot && save && entries.length === 1 && (
+                  <button
+                    type="button"
+                    className="text-button analytics-unbind-inline"
+                    disabled={unbindingKey === workKey(primary)}
+                    onClick={() => detachFromMatrix(group.projectId, primary)}>
+                    {unbindingKey === workKey(primary) ? '解除中…' : '解除关联'}
+                  </button>
+                )}
+                {link && <a href={link} target="_blank" rel="noopener noreferrer">原帖 <ArrowUpRight size={12}/></a>}
+              </div>
             </div>
             <strong className="analytics-matrix-title" title={primary.title}>{primary.title}{entries.length > 1 ? ` 等 ${entries.length} 条` : ''}</strong>
+            {(primary.archivedFromSnapshot || bench) && (
+              <div className="analytics-work-title-row">
+                {primary.archivedFromSnapshot && <span className="analytics-bench-badge is-archived" title="该作品已从当前快照移除，保留项目历史备份">历史备份</span>}
+                {bench && <BenchmarkBadge benchmark={bench}/>}
+              </div>
+            )}
             <dl className="analytics-matrix-stats">
               <div><dt>观看</dt><dd>{metricNumber(views)}</dd></div>
-              <div><dt>互动</dt><dd>{metricNumber(eng)}</dd></div>
+              <div><dt>互动</dt><dd>{metricLabel(eng, engPartial)}</dd></div>
               <div><dt>涨粉</dt><dd>{metricNumber(gained)}</dd></div>
               <div>
                 <dt>{Number.isFinite(primary.completion) ? '完播率' : '点击率'}</dt>
@@ -531,7 +785,7 @@ function ProjectPlatformMatrix({ groups, projects, selectedProjectId, onSelectPr
 }
 
 function Contents({
-  rows, accounts, compact = false, open, association, sample,
+  rows, allContents, snapshotEnd, accounts, compact = false, open, association, sample,
   query, onQuery, sort, onSort, direction, onDirection,
   typeFilter, onTypeFilter, projectFilter, onProjectFilter,
   viewMode, onViewMode, expanded, onExpanded,
@@ -543,6 +797,11 @@ function Contents({
   const owners = association?.owners
   const projects = association?.projects || []
   const projectMap = useMemo(() => Object.fromEntries(projects.map(p => [p.id, p])), [projects])
+
+  const benchmarkMap = useMemo(() => {
+    const sourcePool = allContents?.length ? allContents : rows
+    return new Map(rows.map(item => [workKey(item), computeWorkBenchmark(item, sourcePool, snapshotEnd)]))
+  }, [rows, allContents, snapshotEnd])
 
   const filtered = useMemo(() => rows.filter(item => {
     if (query.trim()) {
@@ -600,64 +859,100 @@ function Contents({
   const compactTitle = direction > 0 ? '表现靠后的作品' : '表现靠前的作品'
   const visibleRows = compact ? list.slice(0, 5) : list.slice(0, limit)
   const colSpanCount = contentColumns.length + 3
+  const isProjectsView = !compact && viewMode === 'projects'
+  const showSingleProjectMatrix = !compact && !sample && !isProjectsView && Boolean(projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter))
+
+  const contentsHeader = (
+    <div className="panel-head analytics-contents-head">
+      <div>
+        <h2>
+          {compact ? compactTitle : '内容表现'}{' '}
+          <span className="count-tag">
+            {compact && list.length > 5
+              ? `前 5 / 共 ${list.length}`
+              : isProjectsView && !sample
+                ? `${projectGroups.length} 个项目 · ${list.length} 条`
+                : list.length}
+          </span>
+        </h2>
+        {!compact && <p>按首发日期筛选，选「全部时间」可查全部历史作品</p>}
+      </div>
+      {compact ? (
+        <Button variant="outline" size="sm" onClick={open}>查看全部内容数据 <ChevronRight size={14}/></Button>
+      ) : (
+        <div className="analytics-content-tools">
+          {(!sample && (projects.length > 0 || viewMode === 'projects')) && (
+            <div className="tabs analytics-view-switch" aria-label="内容展示维度">
+              <button type="button" className={viewMode === 'works' ? 'active' : ''} aria-pressed={viewMode === 'works'} onClick={() => onViewMode('works')}>单条作品</button>
+              <button type="button" className={viewMode === 'projects' ? 'active' : ''} aria-pressed={viewMode === 'projects'} onClick={() => onViewMode('projects')}><Layers size={13}/>按项目四平台对比</button>
+            </div>
+          )}
+          <select className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
+            <option value="">全部体裁</option>
+            <option value="视频">视频</option>
+            <option value="图文">图文</option>
+          </select>
+          {!sample && projects.length > 0 && (
+            <select className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
+              <option value="">全部项目归属</option>
+              <option value="__linked__">已关联项目的作品</option>
+              <option value="__unlinked__">未关联项目的作品</option>
+              {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.month ? ' · ' + p.month : ''}</option>)}
+            </select>
+          )}
+          <label className="analytics-content-search">
+            <Search size={15}/>
+            <input aria-label="搜索作品标题" value={query} onChange={event => onQuery(event.target.value)} placeholder="搜索标题、账号或项目"/>
+            {query && <button type="button" className="analytics-clear-btn" aria-label="清空搜索" onClick={() => onQuery('')}><X size={13}/></button>}
+          </label>
+        </div>
+      )}
+    </div>
+  )
 
   return <>
-    {!compact && !sample && (viewMode === 'projects' || (projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter))) && (
+    {showSingleProjectMatrix && (
       <ProjectPlatformMatrix
         groups={projectGroups}
         projects={projects}
+        allContents={allContents}
+        snapshotEnd={snapshotEnd}
         selectedProjectId={projectFilter}
         onSelectProject={onProjectFilter}
+        save={association?.save}
       />
     )}
 
-    {(!(!compact && viewMode === 'projects' && !sample)) && <Card className="panel analytics-panel">
-      <div className="panel-head analytics-contents-head">
-        <div>
-          <h2>
-            {compact ? compactTitle : '内容表现'}{' '}
-            <span className="count-tag">{compact && list.length > 5 ? `前 5 / 共 ${list.length}` : list.length}</span>
-          </h2>
-          <p>{compact ? '按所选指标排列当前范围内的作品累计表现' : '按首发日期筛选（选「全部时间」可查所有历史老作品），点击作品详情可绑定或换绑项目'}</p>
-        </div>
-        {compact ? (
-          <Button variant="outline" size="sm" onClick={open}>查看全部内容数据 <ChevronRight size={14}/></Button>
-        ) : (
-          <div className="analytics-content-tools">
-            {!sample && projects.length > 0 && (
-              <div className="tabs analytics-view-switch" aria-label="内容展示维度">
-                <button type="button" className={viewMode === 'works' ? 'active' : ''} aria-pressed={viewMode === 'works'} onClick={() => onViewMode('works')}>单条作品</button>
-                <button type="button" className={viewMode === 'projects' ? 'active' : ''} aria-pressed={viewMode === 'projects'} onClick={() => onViewMode('projects')}><Layers size={13}/>按项目四平台对比</button>
-              </div>
-            )}
-            <select className="analytics-select" aria-label="作品体裁筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value)}>
-              <option value="">全部体裁</option>
-              <option value="视频">视频</option>
-              <option value="图文">图文</option>
-            </select>
-            {!sample && projects.length > 0 && (
-              <select className="analytics-select" aria-label="关联项目筛选" value={projectFilter} onChange={e => onProjectFilter(e.target.value)}>
-                <option value="">全部项目归属</option>
-                <option value="__linked__">已关联项目的作品</option>
-                <option value="__unlinked__">未关联项目的作品</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.month ? ' · ' + p.month : ''}</option>)}
-              </select>
-            )}
-            <label className="analytics-content-search">
-              <Search size={15}/>
-              <input aria-label="搜索作品标题" value={query} onChange={event => onQuery(event.target.value)} placeholder="搜索标题、账号或项目"/>
-              {query && <button type="button" className="analytics-clear-btn" aria-label="清空搜索" onClick={() => onQuery('')}><X size={13}/></button>}
-            </label>
-          </div>
-        )}
-      </div>
+    {isProjectsView ? <>
+      <Card className="panel analytics-panel analytics-contents-toolbar-card">
+        {contentsHeader}
+      </Card>
+      {!sample ? (
+        <ProjectPlatformMatrix
+          groups={projectGroups}
+          projects={projects}
+          allContents={allContents}
+          snapshotEnd={snapshotEnd}
+          selectedProjectId={projectFilter}
+          onSelectProject={onProjectFilter}
+          save={association?.save}
+        />
+      ) : (
+        <Card className="panel analytics-panel">
+          <Empty action={<Button size="sm" variant="outline" onClick={() => onViewMode('works')}>返回单条作品列表</Button>}>
+            当前处于示例数据预览，切回真实快照或导入后台表格后即可按项目对比四平台表现。
+          </Empty>
+        </Card>
+      )}
+    </> : <Card className="panel analytics-panel">
+      {contentsHeader}
 
       {list.length ? <>
         <div className="table-scroll">
           <table className="analytics-content-table">
             <thead>
               <tr>
-                <th>作品 / 账号</th>
+                <th className="analytics-sticky-col">作品 / 账号</th>
                 <th aria-sort={sort === 'published' ? (direction === -1 ? 'descending' : 'ascending') : 'none'}>
                   <button type="button" onClick={() => sortBy('published')}>
                     首发日期 {sort === 'published' ? (direction < 0 ? <ArrowDown size={12}/> : <ArrowUp size={12}/>) : <ArrowDownUp size={12}/>}
@@ -676,11 +971,16 @@ function Contents({
             <tbody>
               {visibleRows.map(item => {
                 const key = workKey(item)
-                const account = accountMap[item.accountId]
+                const account = accountMap[item.accountId] || (item.archivedFromSnapshot ? {
+                  id: item.accountId,
+                  platform: item.archivedPlatform,
+                  name: item.archivedAccountName,
+                } : null)
                 const ownerEntry = owners?.get(key)
                 const linkedProject = ownerEntry ? projectMap[ownerEntry.owner] : null
                 const extUrl = itemExternalUrl(item)
                 const engMeta = contentEngagementMeta(item)
+                const bench = item.archivedFromSnapshot ? null : benchmarkMap.get(key)
                 const isOpen = expanded === key
 
                 return <React.Fragment key={key}>
@@ -688,6 +988,12 @@ function Contents({
                     <td className="analytics-sticky-col">
                       <div className="analytics-work-title-row">
                         <strong>{item.title || '未命名作品'}</strong>
+                        {item.archivedFromSnapshot && (
+                          <span className="analytics-bench-badge is-archived" title="该作品已从当前快照移除，此处展示项目留存的历史备份，可在详情中解除关联或换绑">
+                            历史备份
+                          </span>
+                        )}
+                        <BenchmarkBadge benchmark={bench}/>
                         {extUrl && <a className="analytics-origin-link" href={extUrl} target="_blank" rel="noopener noreferrer" title="在新窗口打开原平台作品">原帖 <ArrowUpRight size={12}/></a>}
                       </div>
                       <small className="analytics-work-meta">
@@ -724,12 +1030,14 @@ function Contents({
                     <tr>
                       <td className="analytics-content-details" colSpan={colSpanCount}>
                         <dl>
-                          {detailFields.map(([label, fieldKey, suffix]) => (
-                            <div key={fieldKey}>
-                              <dt>{label}</dt>
-                              <dd>{Number.isFinite(item[fieldKey]) ? exactNumber(item[fieldKey]) + (suffix || '') : '—'}</dd>
-                            </div>
-                          ))}
+                          {detailFields
+                            .filter(([, fieldKey]) => (fieldKey !== 'coins' && fieldKey !== 'danmaku') || account?.platform === 'bilibili' || Number.isFinite(item[fieldKey]))
+                            .map(([label, fieldKey, suffix]) => (
+                              <div key={fieldKey}>
+                                <dt>{label}</dt>
+                                <dd>{Number.isFinite(item[fieldKey]) ? exactNumber(item[fieldKey]) + (suffix || '') : '—'}</dd>
+                              </div>
+                            ))}
                           {extUrl && (
                             <div>
                               <dt>原平台链接</dt>
@@ -737,6 +1045,7 @@ function Contents({
                             </div>
                           )}
                         </dl>
+                        <WorkMilestones item={item}/>
                         {item.id && <WorkAssociation item={item} sample={sample} projects={projects} owners={owners} save={association?.save}/>}
                       </td>
                     </tr>
@@ -758,14 +1067,6 @@ function Contents({
         <Empty>{query || typeFilter || projectFilter ? '没有符合筛选条件的作品，可尝试切换「全部时间」或清空筛选' : '当前范围没有作品记录，可切换至「全部时间」查看更早发布的老作品'}</Empty>
       )}
     </Card>}
-
-    {!compact && viewMode === 'projects' && sample && (
-      <Card className="panel analytics-panel">
-        <Empty action={<Button size="sm" variant="outline" onClick={() => onViewMode('works')}>返回单条作品列表</Button>}>
-          当前处于示例数据预览，切回真实快照或导入后台表格后即可按项目对比四平台表现。
-        </Empty>
-      </Card>
-    )}
   </>
 }
 
@@ -776,6 +1077,7 @@ function Accounts({ snapshot, accounts, range, inspectedId, onInspect }) {
   const enriched = useMemo(() => accounts.map(account => ({
     account,
     summary: accountValues(snapshot, account.id, range),
+    spark: accountSparkline(snapshot, account.id, snapshot.end, 30),
   })), [snapshot, accounts, range])
 
   const sorted = useMemo(() => [...enriched].sort((a, b) => {
@@ -802,8 +1104,9 @@ function Accounts({ snapshot, accounts, range, inspectedId, onInspect }) {
       <table className="analytics-account-table">
         <thead>
           <tr>
-            <th>账号</th>
+            <th className="analytics-sticky-col">账号</th>
             <th>平台</th>
+            <th>近 30 日走势</th>
             <th aria-sort={sort === 'followers' ? (direction === -1 ? 'descending' : 'ascending') : 'none'}>
               <button type="button" onClick={() => sortBy('followers')}>
                 粉丝总数 {sort === 'followers' ? (direction < 0 ? <ArrowDown size={12}/> : <ArrowUp size={12}/>) : <ArrowDownUp size={12}/>}
@@ -819,9 +1122,10 @@ function Accounts({ snapshot, accounts, range, inspectedId, onInspect }) {
           </tr>
         </thead>
         <tbody>
-          {sorted.map(({ account, summary }) => {
+          {sorted.map(({ account, summary, spark }) => {
             const { values, approximate, comparisons } = summary
             const isActive = inspectedId === account.id
+            const platColor = platformMap[account.platform]?.color || 'var(--primary)'
             return <tr key={account.id} className={isActive ? 'is-selected-row' : ''}>
               <td className="analytics-sticky-col">
                 <button type="button" className="project-link" aria-pressed={isActive} onClick={() => onInspect(isActive ? '' : account.id)}>
@@ -829,6 +1133,7 @@ function Accounts({ snapshot, accounts, range, inspectedId, onInspect }) {
                 </button>
               </td>
               <td><PlatformName id={account.platform}/></td>
+              <td><Sparkline series={spark} color={platColor}/></td>
               <td className="analytics-numeric">{metricLabel(account.followers, account.followersApproximate)}</td>
               {metrics.map(item => (
                 <td className="analytics-numeric" key={item.id}>
@@ -888,6 +1193,7 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const [loading, setLoading] = useState(false)
   const [loadProblem, setLoadProblem] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [localSyncCapable, setLocalSyncCapable] = useState(false)
 
   const [tab, setTab] = useState('overview')
   const [period, setPeriod] = useState(7)
@@ -898,7 +1204,6 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const [inspectedAccount, setInspectedAccount] = useState('')
   const [metric, setMetric] = useState('views')
 
-  // Lifted content table states so tab switching preserves user filters and sort
   const [contentQuery, setContentQuery] = useState('')
   const [contentSort, setContentSort] = useState('views')
   const [contentDir, setContentDir] = useState(-1)
@@ -908,29 +1213,75 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const [expandedWork, setExpandedWork] = useState(null)
 
   const [hashProjectId, setHashProjectId] = useState(readHashAnalyticsProject)
+  const [isAnalyticsHash, setIsAnalyticsHash] = useState(() =>
+    typeof window === 'undefined' || !window.location.hash || window.location.hash.startsWith('#analytics')
+  )
   useEffect(() => {
-    const onHash = () => setHashProjectId(readHashAnalyticsProject())
+    const onHash = () => {
+      const hash = window.location.hash || ''
+      setIsAnalyticsHash(!hash || hash.startsWith('#analytics'))
+      setHashProjectId(readHashAnalyticsProject())
+    }
+    onHash()
+    const onNavResetClick = event => {
+      const navLink = event.target?.closest?.(
+        'a.navitem[href^="#analytics/"], a.mobile-app-tile[href^="#analytics/"], a.mobile-tab[href^="#analytics/"]'
+      )
+      if (!navLink) return
+      event.preventDefault()
+      prevExternalProjectRef.current = ''
+      setProjectFilter('')
+      setHashProjectId('')
+      window.location.hash = '#analytics'
+    }
     window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    document.addEventListener('click', onNavResetClick)
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      document.removeEventListener('click', onNavResetClick)
+    }
   }, [])
 
-  const externalProjectId = propProjectId !== undefined ? propProjectId : hashProjectId
+  useEffect(() => {
+    let active = true
+    fetch('/api/workbench?analyticsLocalCap=1')
+      .then(r => r.ok ? r.json() : null)
+      .then(res => { if (active && res?.available) setLocalSyncCapable(true) })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
+
+  const liveHash = typeof window !== 'undefined' ? (window.location.hash || '') : ''
+  const onAnalyticsRoute = liveHash ? liveHash.startsWith('#analytics') : isAnalyticsHash
+  const liveRouteProjectId = liveHash ? readHashAnalyticsProject() : hashProjectId
+  const externalProjectId = !onAnalyticsRoute
+    ? null
+    : (liveRouteProjectId || (propProjectId !== undefined ? propProjectId : '') || '')
+  const prevExternalProjectRef = useRef('')
   const refreshAbortRef = useRef(null)
 
   const snapshot = useMemo(() => safeSnapshot(rawSnapshot), [rawSnapshot])
   const hasBackendData = snapshot.kind === 'backend' && (snapshot.accounts.length > 0 || snapshot.contents.length > 0 || snapshot.daily.length > 0)
   const demo = useMemo(() => makeSample(snapshot?.end || undefined), [snapshot?.end])
 
-  // Auto-switch to real backend snapshot when available unless user explicitly chose to preview sample
   useEffect(() => {
     if (hasBackendData && mode === 'sample' && !manualSample) {
       setMode('backend')
     }
   }, [hasBackendData, mode, manualSample, setMode])
 
-  // React to incoming project context from `#analytics/<projectId>` or `projectId` prop
   useEffect(() => {
-    if (!externalProjectId) return
+    if (externalProjectId === null) return
+    if (!externalProjectId) {
+      if (prevExternalProjectRef.current) {
+        prevExternalProjectRef.current = ''
+        setProjectFilter('')
+      } else if (projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter) && !projects.some(p => p.id === projectFilter)) {
+        setProjectFilter('')
+      }
+      return
+    }
+    prevExternalProjectRef.current = externalProjectId
     setProjectFilter(externalProjectId)
     setTab('contents')
     setPeriod('all')
@@ -938,7 +1289,7 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       setManualSample(false)
       setMode('backend')
     }
-  }, [externalProjectId, hasBackendData, setMode])
+  }, [externalProjectId, hasBackendData, projects, projectFilter, setMode])
 
   async function refresh(silent = false) {
     refreshAbortRef.current?.abort()
@@ -980,7 +1331,6 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const sample = mode === 'sample'
   const data = sample ? demo : snapshot
 
-  // Clear stale account/platform selections if they disappear after a snapshot update
   useEffect(() => {
     if (account && !data.accounts.some(item => item.id === account && (!platform || item.platform === platform))) {
       setAccount('')
@@ -993,10 +1343,20 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   const allDeduplicatedContents = useMemo(() => deduplicateContents(data.contents), [data.contents])
   const normalizedData = useMemo(() => ({ ...data, contents: allDeduplicatedContents }), [data, allDeduplicatedContents])
 
-  const ownersMap = useMemo(() => {
-    if (normalizedData.kind !== 'backend') return new Map()
-    return new Map(projectWorks({ projects, stages }, normalizedData).map(row => [workKey(row.item), { owner: row.owner, source: row.source }]))
-  }, [projects, stages, normalizedData])
+  const projectWorkRows = useMemo(
+    () => (normalizedData.kind === 'backend' ? projectWorks({ projects, stages }, normalizedData) : []),
+    [projects, stages, normalizedData]
+  )
+
+  const ownersMap = useMemo(
+    () => new Map(projectWorkRows.map(row => [workKey(row.item), { owner: row.owner, source: row.source }])),
+    [projectWorkRows]
+  )
+
+  const archivedBoundItems = useMemo(
+    () => projectWorkRows.filter(row => row.source === 'archived').map(row => row.item),
+    [projectWorkRows]
+  )
 
   const association = useMemo(
     () => ({ projects, save, owners: ownersMap }),
@@ -1022,13 +1382,26 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   )
 
   const selectedAccountIds = useMemo(() => new Set(accounts.map(item => item.id)), [accounts])
-  const contents = useMemo(
-    () => allDeduplicatedContents.filter(item => selectedAccountIds.has(item.accountId) && dateWithin(item.published, range)),
-    [allDeduplicatedContents, selectedAccountIds, range]
-  )
+  const contents = useMemo(() => {
+    const liveList = allDeduplicatedContents.filter(item => selectedAccountIds.has(item.accountId) && dateWithin(item.published, range))
+    if (sample || !archivedBoundItems.length) return liveList
+    const matchedArchived = archivedBoundItems.filter(item => {
+      if (account && item.accountId !== account) return false
+      if (platform) {
+        const livePlat = normalizedData.accounts.find(a => a.id === item.accountId)?.platform
+        if ((livePlat || item.archivedPlatform) !== platform) return false
+      }
+      return item.published ? dateWithin(item.published, range) : range.all
+    })
+    return matchedArchived.length ? [...liveList, ...matchedArchived] : liveList
+  }, [allDeduplicatedContents, selectedAccountIds, range, sample, archivedBoundItems, account, platform, normalizedData.accounts])
 
   const amount = useMemo(() => metricSummary(normalizedData, accounts, range), [normalizedData, accounts, range])
   const trendPoints = useMemo(() => dailyPoints(normalizedData, accounts, range, metric), [normalizedData, accounts, range, metric])
+  const insights = useMemo(
+    () => generateAnalyticsInsights(normalizedData, accounts, contents, range),
+    [normalizedData, accounts, contents, range]
+  )
 
   const knownPlatformIds = useMemo(() => new Set(platforms.map(p => p.id)), [])
   const platformCoverage = useMemo(
@@ -1038,7 +1411,6 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
 
   const lagDays = !sample && snapshot.kind === 'backend' ? snapshotLagDays(snapshot) : 0
 
-  // Check G3: invalid/deleted project context must display an explicit warning instead of silently jumping
   const isSpecificProjectFilter = Boolean(projectFilter && !['__linked__', '__unlinked__'].includes(projectFilter))
   const matchedFilterProject = isSpecificProjectFilter ? projects.find(p => p.id === projectFilter) : null
   const missingProjectAlert = isSpecificProjectFilter && !matchedFilterProject
@@ -1061,12 +1433,11 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
   function changeProjectFilter(nextId) {
     setProjectFilter(nextId)
     if (!nextId || ['__linked__', '__unlinked__'].includes(nextId)) {
-      if (externalProjectId) {
-        if (onProjectChange) onProjectChange('')
-        else if (typeof window !== 'undefined' && window.location.hash.startsWith('#analytics/')) {
-          history.replaceState(null, '', '#analytics')
-          setHashProjectId('')
-        }
+      prevExternalProjectRef.current = ''
+      if (externalProjectId && onProjectChange) onProjectChange('')
+      if (typeof window !== 'undefined' && window.location.hash.startsWith('#analytics/')) {
+        window.location.hash = '#analytics'
+        setHashProjectId('')
       }
     } else if (onProjectChange && nextId !== externalProjectId) {
       onProjectChange(nextId)
@@ -1095,19 +1466,26 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
               ? `后台快照 · ${platformCoverage}/${platforms.length} 平台有数据`
               : '暂无后台快照'}
         </span>
-        <Button size="sm" variant="outline" onClick={() => setImportOpen(v => !v)} aria-expanded={importOpen}>
-          <Upload size={14}/>导入数据
+        {!sample && (snapshot?.end || snapshot?.date) && (
+          <small className={'analytics-date-source' + (lagDays > 2 ? ' is-stale' : '')}>
+            {lagDays > 2
+              ? `数据截止 ${snapshot.end || snapshot.date}（已滞后 ${lagDays} 天，建议同步最新数据）`
+              : `数据截止 ${snapshot.end || snapshot.date}`}
+          </small>
+        )}
+        <Button variant="outline" onClick={() => setImportOpen(v => !v)} aria-expanded={importOpen}>
+          <Upload size={14}/>{localSyncCapable ? '同步 / 导入' : '导入数据'}
         </Button>
-        <Button size="sm" variant="outline" onClick={() => refresh(false)} disabled={loading}>
+        <Button variant="outline" onClick={() => refresh(false)} disabled={loading}>
           <RefreshCw size={14}/>{loading ? '刷新中…' : '刷新'}
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => switchMode(sample ? 'backend' : 'sample')}>
+        <Button variant="ghost" onClick={() => switchMode(sample ? 'backend' : 'sample')}>
           {sample ? '查看后台快照' : '查看示例数据'}
         </Button>
       </div>
     </div>
 
-    <ImportDrawer open={importOpen} onClose={() => setImportOpen(false)} onImported={handleImported}/>
+    <ImportDrawer open={importOpen} onClose={() => setImportOpen(false)} onImported={handleImported} localSyncCapable={localSyncCapable}/>
 
     {missingProjectAlert && (
       <Card className="panel analytics-alert-card" role="alert">
@@ -1141,30 +1519,28 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
           </button>
         ))}
       </div>
-      {period === 'custom' && (
+      {period === 'custom' ? (
         <div className="analytics-custom-dates">
           <input type="date" className="analytics-input" aria-label="起始日期" value={customFrom || range.from} onChange={e => setCustomFrom(e.target.value)}/>
           <span>至</span>
           <input type="date" className="analytics-input" aria-label="截止日期" value={customTo || range.to} onChange={e => setCustomTo(e.target.value)}/>
         </div>
+      ) : (
+        <span className="analytics-dates">
+          <CalendarDays size={15}/>
+          {normalizedData.end || period === 'all' ? formatRangeLabel(range) : '暂无统计周期'}
+        </span>
       )}
-      <span className="analytics-dates">
-        <CalendarDays size={15}/>
-        {normalizedData.end || period === 'all' ? formatRangeLabel(range) : '暂无统计周期'}
-      </span>
-      <select className="analytics-select" aria-label="平台筛选" value={platform} onChange={event => switchPlatform(event.target.value)}>
-        <option value="">全部平台</option>
-        {platforms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-      <select className="analytics-select" aria-label="账号筛选" value={account} onChange={event => { setAccount(event.target.value); setInspectedAccount(event.target.value) }}>
-        <option value="">全部账号</option>
-        {platformAccounts.map(item => <option key={item.id} value={item.id}>{item.name} · {platformMap[item.platform]?.name}</option>)}
-      </select>
-      {!sample && snapshot?.date && (
-        <small className={'analytics-date-source' + (lagDays > 2 ? ' is-stale' : '')}>
-          采集于 {snapshot.date}{lagDays > 2 ? `（已滞后 ${lagDays} 天，建议导入最新数据）` : ''}
-        </small>
-      )}
+      <div className="analytics-account-filters" role="group" aria-label="平台和账号">
+        <Select className="analytics-select" aria-label="平台筛选" value={platform} onChange={event => switchPlatform(event.target.value)}>
+          <option value="">全部平台</option>
+          {platforms.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select>
+        <Select className="analytics-select" aria-label="账号筛选" value={account} onChange={event => { setAccount(event.target.value); setInspectedAccount(event.target.value) }}>
+          <option value="">全部账号</option>
+          {platformAccounts.map(item => <option key={item.id} value={item.id}>{item.name} · {platformMap[item.platform]?.name}</option>)}
+        </Select>
+      </div>
     </div>
 
     {loadProblem && <p className="form-error" role="alert">{loadProblem}</p>}
@@ -1173,17 +1549,18 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       <Card className="panel analytics-panel">
         <Empty action={
           <div className="analytics-head-actions">
-            <Button size="sm" onClick={() => setImportOpen(true)}><Upload size={14}/>导入四平台后台表格</Button>
+            <Button size="sm" onClick={() => setImportOpen(true)}><Upload size={14}/>{localSyncCapable ? '本机同步或导入表格' : '导入四平台后台表格'}</Button>
             <Button size="sm" variant="outline" onClick={() => switchMode('sample')}>查看示例数据</Button>
           </div>
         }>
-          暂无已读取的后台真实快照。可点击「导入数据」拖入小红书、抖音、B 站、视频号导出的表格，或先查看示例结构。
+          暂无已读取的后台真实快照。可点击上方按钮从本机已登录后台低频只读同步、拖入四平台导出的表格，或先查看示例结构。
         </Empty>
       </Card>
     )}
 
     {tab === 'overview' && (sample || hasBackendData) && <>
       <Metrics summary={amount} totalAccounts={accounts.length} activeMetric={metric} onSelectMetric={setMetric}/>
+      <InsightsPanel insights={insights} sample={sample}/>
       <div className="analytics-charts">
         <Trend points={trendPoints} metric={metric} change={setMetric}/>
         <PlatformTotals snapshot={normalizedData} allAccounts={normalizedData.accounts} range={range} platform={platform} metric={metric} onPlatform={switchPlatform} sample={sample}/>
@@ -1191,6 +1568,8 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
       <Contents
         association={association}
         rows={contents}
+        allContents={allDeduplicatedContents}
+        snapshotEnd={normalizedData.end}
         accounts={accounts}
         sample={sample}
         compact
@@ -1210,7 +1589,7 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
         expanded={expandedWork}
         onExpanded={setExpandedWork}
       />
-      <SourceCard snapshot={snapshot} sample={sample} reload={() => refresh(false)} refreshing={loading} onOpenImport={() => setImportOpen(true)}/>
+      <SourceCard snapshot={snapshot} sample={sample} reload={() => refresh(false)} refreshing={loading} onOpenImport={() => setImportOpen(true)} localSyncCapable={localSyncCapable}/>
     </>}
 
     {tab === 'accounts' && (sample || hasBackendData) && <>
@@ -1232,13 +1611,15 @@ export default function Analytics({ projects = [], stages = [], save, projectId:
           onClose={() => { setInspectedAccount(''); if (account) setAccount('') }}
         />
       )}
-      <SourceCard snapshot={snapshot} sample={sample} reload={() => refresh(false)} refreshing={loading} onOpenImport={() => setImportOpen(true)}/>
+      <SourceCard snapshot={snapshot} sample={sample} reload={() => refresh(false)} refreshing={loading} onOpenImport={() => setImportOpen(true)} localSyncCapable={localSyncCapable}/>
     </>}
 
-    {tab === 'contents' && (sample || hasBackendData) && (
+    {tab === 'contents' && !missingProjectAlert && (sample || hasBackendData) && (
       <Contents
         association={association}
         rows={contents}
+        allContents={allDeduplicatedContents}
+        snapshotEnd={normalizedData.end}
         accounts={accounts}
         sample={sample}
         query={contentQuery}

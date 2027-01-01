@@ -2892,6 +2892,8 @@ export async function saveSkill(input, actor) {
       builtin: Boolean(existing?.builtin),
       githubUrl,
       githubCommit,
+      // 内置技能尚未下载完整包时，版本标识默认包含修改时间。单改资料沿用原文件版本。
+      ...(!pkg && existing && githubUrl === existing.githubUrl && !clearGithub ? { versionHash: existing.versionHash } : {}),
       contentHash: finalZipBuffer ? finalContentHash : (repoSwitchedWithoutNewPkg ? '' : (finalContentHash || existing?.contentHash || '')),
       fileCount: effectiveFileCount,
       packageSize: finalPackageSize,

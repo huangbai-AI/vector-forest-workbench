@@ -1,13 +1,13 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
-  ArrowRight, ArrowUpRight, Bookmark, CalendarDays, Check, ChevronDown, Copy, Eye, Film, Flame,
+  ArrowRight, ArrowUpRight, Bookmark, Check, ChevronDown, Copy, Eye, Film, Flame,
   FolderPlus, Heart, Image as ImageIcon, Layers, Lightbulb, Link2, MessageCircle, MessageSquare,
   Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Send, SlidersHorizontal, Smartphone, Sparkles, Star, Trash2, Upload, Users, Wrench, X,
 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Card } from './components/ui/card.jsx'
-import { Input, Select, Textarea, Tooltip } from './components/ui/controls.jsx'
+import { Input, Select, Tabs, Textarea, Tooltip } from './components/ui/controls.jsx'
 import { MemberAvatar, MemberAvatarGroup } from './components/MemberAvatar.jsx'
 import {
   COVER_RETRY_DELAYS_MS,
@@ -632,7 +632,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   const favInflightChainsRef = useRef(new Map())
 
   // 本周选题分析总结简报状态（默认展开有待审阅候选的当前周简报，支持折叠、一键采纳与微调后采纳）
-  const [briefCollapsed, setBriefCollapsed] = useState(false)
+  const [briefCollapsed, setBriefCollapsed] = useState(true)
   const [showDismissedProposals, setShowDismissedProposals] = useState(false)
   const [summaryGenerating, setSummaryGenerating] = useState(false)
   const [proposalBusyId, setProposalBusyId] = useState('')
@@ -661,7 +661,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     }
   }
 
-  const [mobilePeriodOpen, setMobilePeriodOpen] = useState(false)
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false)
   const [agentResult, setAgentResult] = useState(null)
   const resultHeader = useRef(null)
   const revTrackerRef = useRef({ hasItems: false, revision: -1, cfgRevision: -1, sumRevision: -1 })
@@ -855,10 +855,10 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
 
   // 默认收集类型与当前所在的主库保持同步（未展开填写时自动跟随）
   useEffect(() => {
-    if (!collectOpen && !url && !title && !topicDesc && !reason) {
+    if (!collectOpen && !url && !title && !topicDesc && !reason && !angleInput && !tagsInput) {
       setDraftCategory(activePartition === '选题' ? '选题' : '参考')
     }
-  }, [activePartition, collectOpen, url, title, topicDesc, reason])
+  }, [activePartition, collectOpen, url, title, topicDesc, reason, angleInput, tagsInput])
 
   useEffect(() => {
     if (!library || !onPanel) return
@@ -956,9 +956,10 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     return counts
   }, [partitionScoped, effectivePlatformFilter])
 
-  // 预聚合各周与各月条数，避免左侧栏每个周按钮重复遍历全库
+  // 按成员、平台和来源统计时间选项，保留当前已选但暂无结果的时段。
   const { weeksList, weekCounts } = useMemo(() => {
     const counts = new Map([[currentWeek, 0]])
+    if (selectedWeek !== 'all') counts.set(selectedWeek, 0)
     const pool = activeItems.filter(item =>
       (!activePartition || item.category === activePartition) &&
       matchesTopicMember(item, selectedMember, members) &&
@@ -974,10 +975,11 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       weeksList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       weekCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, currentWeek])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, currentWeek, selectedWeek])
 
   const { monthsList, monthCounts } = useMemo(() => {
     const counts = new Map()
+    if (selectedMonth !== 'all') counts.set(selectedMonth, 0)
     const pool = activeItems.filter(item =>
       (!activePartition || item.category === activePartition) &&
       matchesTopicMember(item, selectedMember, members) &&
@@ -993,9 +995,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
       monthsList: [...counts.keys()].sort((a, b) => b.localeCompare(a)),
       monthCounts: counts,
     }
-  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter])
+  }, [activeItems, activePartition, selectedMember, members, activeSourceChannel, effectivePlatformFilter, selectedMonth])
 
-  const sidebarTotalActiveCount = useMemo(() =>
+  const periodTotalCount = useMemo(() =>
     activeItems.filter(item =>
       (!activePartition || item.category === activePartition) &&
       matchesTopicMember(item, selectedMember, members) &&
@@ -1045,12 +1047,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   useEffect(() => {
     if (activePartition === '参考' && periodMode === 'week' && selectedWeek === currentWeek && !autoExpandedRefWeekRef.current) {
       const currentWeekCount = weekCounts.get(currentWeek) || 0
-      if (currentWeekCount === 0 && sidebarTotalActiveCount > 0) {
+      if (currentWeekCount === 0 && periodTotalCount > 0) {
         autoExpandedRefWeekRef.current = true
         setSelectedWeek('all')
       }
     }
-  }, [activePartition, periodMode, selectedWeek, currentWeek, weekCounts, sidebarTotalActiveCount])
+  }, [activePartition, periodMode, selectedWeek, currentWeek, weekCounts, periodTotalCount])
 
   const shown = useMemo(() => {
     if (agentResult) {
@@ -1225,20 +1227,6 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     event.preventDefault()
     if (draftCategory === '选题') descInput.current?.focus()
     else reasonInput.current?.focus()
-  }
-
-  function startNewTopicForm() {
-    setDraftCategory('选题')
-    setCollectOpen(true)
-    setCollectProblem('')
-    requestAnimationFrame(() => (url.trim() ? descInput.current : titleInput.current)?.focus())
-  }
-
-  function startNewReferenceForm() {
-    setDraftCategory('参考')
-    setCollectOpen(true)
-    setCollectProblem('')
-    requestAnimationFrame(() => urlInput.current?.focus())
   }
 
   async function collect(event) {
@@ -1582,13 +1570,31 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }
 
   const favTargetLabel = selectedMember === 'team' ? '全队标星收藏' : selectedMember === 'all' ? '我的收藏' : `${selectedMember} 的收藏`
-  const currentPeriodSummary = periodMode === 'favorites'
-    ? favTargetLabel
-    : periodMode === 'deleted'
-      ? '已删除回收站'
-      : periodMode === 'month'
-        ? (selectedMonth === 'all' ? '全部月份' : selectedMonth)
-        : (selectedWeek === 'all' ? '全部周表' : topicWeekLabel(selectedWeek))
+  const periodValue = periodMode === 'week' ? 'week:' + selectedWeek : periodMode === 'month' ? 'month:' + selectedMonth : periodMode
+  const favoritesCount = periodMode === 'favorites' ? partitionScoped.length : partitionActiveItems.filter(item => isTopicFavorited(item, user)).length
+  const moreCount = [effectivePlatformFilter, effectiveTypeTagFilter].filter(Boolean).length
+  const hasMoreFilters = Boolean(moreCount || platformsList.length || hasAnyTypeTags)
+  const hasFilters = Boolean(query || selectedMember !== 'all' || moreCount || activeSourceChannel || (activePartition === '选题' && decisionFilter))
+  const briefAvailable = periodMode === 'week' || periodMode === 'month'
+  const briefWeek = activeWeeklyBrief?.weekStart || targetBriefWeek
+  const hasDraft = Boolean(url || title || topicDesc || reason || angleInput || tagsInput)
+
+  function changePeriod(value) {
+    const [mode, date] = value.split(':')
+    setPeriodMode(mode)
+    if (mode === 'week') setSelectedWeek(date)
+    if (mode === 'month') setSelectedMonth(date)
+    setBriefCollapsed(true)
+  }
+
+  function clearFilters() {
+    setQuery('')
+    setSelectedMember('all')
+    setSourceChannel('')
+    setDecisionFilter('')
+    setPlatformFilter('')
+    setTypeTagFilter('')
+  }
 
   function handleTagClick(tag, mode = 'query') {
     if (agentResult) setAgentResult(null)
@@ -1621,37 +1627,50 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }
 
   return <section className="topic-workspace">
-    {/* D1/D5：严格拆分为完全独立的「选题库」与「参考视频库」两大分区，不混排展示，也不挂关联项目框 */}
-    <div className="topic-library-tabs" role="tablist" aria-label="选题中台分区">
-      <button type="button" role="tab" className="topic-library-tab"
-        aria-selected={activePartition === '选题'}
-        onClick={() => { setAgentResult(null); setPartitionPref('选题'); if (!url && !title) setDraftCategory('选题') }}>
-        <span className="topic-library-tab-icon is-topic"><Lightbulb size={17}/></span>
-        <span className="topic-library-tab-body">
-          <strong>选题库 <em>{totalTopicsCount}</em></strong>
-          <small>手动提交 · 必填选题描述 · 选题会讨论与立项</small>
-        </span>
-      </button>
-      <button type="button" role="tab" className="topic-library-tab"
-        aria-selected={activePartition === '参考'}
-        onClick={() => { setAgentResult(null); setPartitionPref('参考'); if (!url && !title) setDraftCategory('参考') }}>
-        <span className="topic-library-tab-icon is-ref"><Film size={17}/></span>
-        <span className="topic-library-tab-body">
-          <strong>参考库 <em>{totalRefsCount}</em></strong>
-          <small>日常视频与图文灵感 · AI 自动抓取与收藏夹默认归入</small>
-        </span>
-      </button>
+    <div className="topic-library-head">
+      <Tabs className="topic-library-tabs" aria-label="选题中台分区" value={activePartition}
+        onValueChange={value => {
+          setAgentResult(null)
+          setPartitionPref(value)
+          if (!hasDraft) setDraftCategory(value)
+        }}
+        items={[
+          { value: '选题', label: <>选题库 <em>{totalTopicsCount}</em></> },
+          { value: '参考', label: <>参考库 <em>{totalRefsCount}</em></> },
+        ]}/>
+      <FavoriteSync user={user} library={library} refresh={refresh} showWeek={() => {
+        setAgentResult(null)
+        setPartitionPref('参考')
+        clearFilters()
+        changePeriod('week:' + currentWeek)
+      }}/>
+      {canUserViewModule(user, 'monitor') && (
+        <Tooltip label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}（前往运维配置）`}>
+          <Button asChild variant="outline" size="icon" className="topic-ops-rule-link">
+            <a href="#monitor" aria-label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}，前往运维配置`}>
+              <SlidersHorizontal size={16}/>
+            </a>
+          </Button>
+        </Tooltip>
+      )}
+      <Button type="button" variant={collectOpen ? 'outline' : 'default'} disabled={busy}
+        aria-expanded={collectOpen} aria-controls="topic-entry"
+        onClick={() => {
+          setCollectOpen(!collectOpen)
+          if (!collectOpen) requestAnimationFrame(() => (draftCategory === '选题' && !url ? titleInput.current : urlInput.current)?.focus())
+        }}>
+        {collectOpen ? '收起' : <><Plus size={15}/>{hasDraft ? '继续填写' : '添加内容'}</>}
+      </Button>
     </div>
 
-    <Card className="topic-collector panel">
-      <form onSubmit={collect} className="topic-collect-form" aria-label="收集灵感或提交选题">
-        <div className="topic-quick-add">
+    <form onSubmit={collect} className="topic-collect-form" aria-label="收集灵感或提交选题" hidden={!collectOpen}>
+      <fieldset id="topic-entry" className="topic-entry panel" disabled={!collectOpen || busy}>
           <label className="topic-url-field">
             <Link2 size={16}/>
             <input ref={urlInput} type="text" aria-label="视频链接或分享口令"
               placeholder={draftCategory === '选题' ? '粘贴参考链接（可选），或留空直接新建原创选题' : '粘贴视频 / 图文链接或带网址的分享文案'}
               maxLength={4000} disabled={busy} value={url}
-              onFocus={() => setCollectOpen(true)} onKeyDown={focusNextField}
+              onKeyDown={focusNextField}
               onChange={event => {
                 const val = event.target.value
                 const prevExtracted = extractVideoShare(url).title
@@ -1660,49 +1679,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 setNotice('')
                 setCollectProblem('')
                 setUrl(val)
-                setCollectOpen(true)
                 if (event.nativeEvent?.inputType === 'insertFromPaste' && nextExtracted.url) {
                   requestAnimationFrame(() => (draftCategory === '选题' ? descInput.current : reasonInput.current)?.focus())
                 }
               }}/>
           </label>
-          <Button type="button" variant={collectOpen ? 'ghost' : 'default'} disabled={busy}
-            aria-expanded={collectOpen} aria-controls="topic-entry"
-            onClick={() => {
-              const nextOpen = !collectOpen
-              setCollectOpen(nextOpen)
-              if (nextOpen) requestAnimationFrame(() => (draftCategory === '选题' && !url ? titleInput.current : urlInput.current)?.focus())
-            }}>
-            {collectOpen ? '收起' : <><Pencil size={15}/>{url || title || topicDesc || reason ? '继续填写' : (draftCategory === '选题' ? '填写选题描述' : '写推荐理由')}</>}
-          </Button>
-          <FavoriteSync user={user} library={library} refresh={refresh} showWeek={() => {
-            setAgentResult(null)
-            setPartitionPref('参考')
-            setSourceChannel('')
-            setPeriodMode('week')
-            setSelectedWeek(currentWeek)
-            setSelectedMember('all')
-            setQuery('')
-            setPlatformFilter('')
-          }}/>
-          {canUserViewModule(user, 'monitor') && (
-            <Tooltip label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}（前往运维配置）`}>
-              <Button asChild variant="outline" size="icon" className="topic-ops-rule-link">
-                <a href="#monitor" aria-label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}，前往运维配置`}>
-                  <SlidersHorizontal size={16}/>
-                </a>
-              </Button>
-            </Tooltip>
-          )}
-        </div>
-
         {hasTypedUnrecognizedLink && (
           <p className="topic-inline-warn" role="status">
             未识别到 http/https 网址：不含链接的纯口令无法解析，请粘贴带网址的分享文案（若为无外链原创选题，请清空链接框并在下方切换为「存入：选题库」）。
           </p>
         )}
 
-        <fieldset id="topic-entry" className="topic-entry" hidden={!collectOpen} disabled={!collectOpen || busy}>
           <div className="topic-input-top">
             <Input ref={titleInput} className="topic-title-input" aria-label="标题"
               placeholder={draftCategory === '选题' && !url.trim() ? '原创选题标题（必填）' : '标题（可选，留空自动抓取原帖标题）'}
@@ -1761,65 +1748,138 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
             </div>
           )}
           {collectProblem && <p className="form-error" role="alert">{collectProblem}</p>}
-        </fieldset>
+      </fieldset>
+    </form>
 
-        {(notice || externalLibrary?.startsWith('https://')) && <div className="topic-collect-foot">
+    {(notice || externalLibrary?.startsWith('https://')) && <div className="topic-collect-foot">
           {notice && <span className="topic-notice-inline" role="status"><Check size={14}/>{notice}</span>}
           {externalLibrary?.startsWith('https://') && <a href={externalLibrary} target="_blank" rel="noopener noreferrer">原团队选题库<ArrowUpRight size={14}/></a>}
-        </div>}
-      </form>
-    </Card>
+    </div>}
 
     {loadProblem && <div className="topic-error" role="alert">{loadProblem}<Button size="sm" variant="outline" onClick={() => void refresh()}>重新读取</Button></div>}
 
-    <div className={agentResult ? 'topic-agent-board' : 'topic-board-layout'}>
-      {!agentResult && <Card className={'topic-period-nav panel' + (mobilePeriodOpen ? ' is-mobile-open' : '')}>
-        <button type="button" className="topic-period-mobile-toggle" aria-expanded={mobilePeriodOpen} onClick={() => setMobilePeriodOpen(v => !v)}>
-          <span><CalendarDays size={14}/>时间与收藏筛选：<strong>{currentPeriodSummary}</strong></span>
-          <ChevronDown size={15}/>
-        </button>
-        <div className="topic-period-body">
-          <div className="topic-period-modes" role="tablist" aria-label="时间归档方式">
-            <button type="button" role="tab" aria-selected={periodMode === 'week'} onClick={() => setPeriodMode('week')}>按周表</button>
-            <button type="button" role="tab" aria-selected={periodMode === 'month'} onClick={() => setPeriodMode('month')}>按月份</button>
+    <div className="topic-board-main">
+        {agentResult ? <div className="topic-agent-results" ref={resultHeader}>
+          <div role="status">
+            <strong><Search size={14}/> {activePartition === '选题' ? (agentResult.related ? '相关选题' : '选题库智能搜索结果') : (agentResult.related ? '相关参考内容' : '参考库智能搜索结果')} · {shown.length} 条</strong>
+            <span title={agentResult.prompt}>{agentResult.prompt}</span>
           </div>
-
-          {periodMode === 'week' ? <div className="topic-period-list">
-            <button type="button" className="topic-period-item" aria-pressed={selectedWeek === 'all'} onClick={() => setSelectedWeek('all')}>
-              <span>全部周表</span><small>{sidebarTotalActiveCount}</small>
-            </button>
-            {weeksList.map(week => <button key={week} type="button" className="topic-period-item" aria-pressed={selectedWeek === week} onClick={() => setSelectedWeek(week)}>
-              <span className="topic-period-item-main">
-                <CalendarDays size={13}/>
-                <span className="topic-period-item-label">{topicWeekLabel(week)}</span>
-                {week === currentWeek && <em>本周</em>}
-              </span>
-              <small>{weekCounts.get(week) || 0}</small>
-            </button>)}
-          </div> : periodMode === 'month' ? <div className="topic-period-list">
-            <button type="button" className="topic-period-item" aria-pressed={selectedMonth === 'all'} onClick={() => setSelectedMonth('all')}>
-              <span>全部月份</span><small>{sidebarTotalActiveCount}</small>
-            </button>
-            {monthsList.map(m => <button key={m} type="button" className="topic-period-item" aria-pressed={selectedMonth === m} onClick={() => setSelectedMonth(m)}>
-              <span>{m}</span><small>{monthCounts.get(m) || 0}</small>
-            </button>)}
-          </div> : null}
-
-          <div className="topic-period-extra">
-            <button type="button" className="topic-period-item" aria-pressed={periodMode === 'favorites'} onClick={() => setPeriodMode('favorites')}>
-              <span><Star size={13}/>{periodMode === 'favorites' ? favTargetLabel : '我的收藏库'}</span>
-              <small>{activeItems.filter(i => (!activePartition || i.category === activePartition) && isTopicFavorited(i, user)).length}</small>
-            </button>
-            <button type="button" className="topic-period-item" aria-pressed={periodMode === 'deleted'} onClick={() => setPeriodMode('deleted')}>
-              <span><Trash2 size={13}/>已删除</span>
-              <small>{deletedItems.filter(i => (!activePartition || i.category === activePartition) && matchesTopicMember(i, selectedMember, members)).length}</small>
-            </button>
+          <Button type="button" size="sm" variant="outline" onClick={() => setAgentResult(null)}><RotateCcw size={13}/>恢复原筛选</Button>
+        </div> : <>
+        <div className="topic-toolbar topic-primary-filters">
+          <Select aria-label="时间与收藏筛选" className="topic-period-select" value={periodValue}
+            onChange={event => changePeriod(event.target.value)}>
+            <optgroup label="按周查看">
+              <option value="week:all">全部周表 · {periodTotalCount}</option>
+              {weeksList.map(week => <option key={week} value={'week:' + week}>
+                {week === currentWeek ? '本周' : '按周'} · {topicWeekLabel(week)} · {weekCounts.get(week)}
+              </option>)}
+            </optgroup>
+            <optgroup label="按月查看">
+              <option value="month:all">全部月份 · {periodTotalCount}</option>
+              {monthsList.map(month => <option key={month} value={'month:' + month}>按月 · {month} · {monthCounts.get(month)}</option>)}
+            </optgroup>
+            <option value="favorites">{periodMode === 'favorites' ? favTargetLabel : '我的收藏库'} · {favoritesCount}</option>
+            <option value="deleted">已删除 · {deletedItems.filter(item => item.category === activePartition && matchesTopicMember(item, selectedMember, members)).length}</option>
+          </Select>
+          <div className="topic-search">
+            <Search size={15} aria-hidden="true"/>
+            <Input
+              aria-label="搜索灵感"
+              placeholder={activePartition === '选题' ? '搜索标题、描述或成员' : '搜索标题、内容或作者'}
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+            />
+            {query && (
+              <button type="button" className="icon-button small topic-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
+                <X size={14}/>
+              </button>
+            )}
           </div>
+          <label className="vf-select topic-member-select" data-active={selectedMember !== 'all' || undefined}>
+            <span className="vf-input topic-member-display">
+              <Users size={14} aria-hidden="true"/>
+              <span>{currentMember.label} · {activePartition === '选题' ? currentMember.topics : activePartition === '参考' ? currentMember.references : currentMember.total}</span>
+            </span>
+            <select value={selectedMember} onChange={event => setSelectedMember(event.target.value)} aria-label="按成员筛选">
+              {memberOptions.map(option => <option key={option.name} value={option.name}>
+                {option.label} · 选题 {option.topics} · 参考 {option.references}
+              </option>)}
+            </select>
+            <ChevronDown size={14} aria-hidden="true"/>
+          </label>
+
+          {activePartition !== '参考' && (
+            <Select aria-label="选题会结论筛选" className="topic-filter-select" data-active={Boolean(decisionFilter) || undefined} value={decisionFilter} onChange={e => setDecisionFilter(e.target.value)}>
+              <option value="">全部会议结论</option>
+              <option value="pending">待上会</option>
+              {topicDecisions.map(d => <option key={d} value={d}>会议：{d}</option>)}
+            </Select>
+          )}
+
+          {activePartition !== '选题' && (
+            <Select aria-label="入库来源筛选" className="topic-filter-select" data-active={Boolean(normalizedSourceChannel) || undefined} value={normalizedSourceChannel} onChange={event => setSourceChannel(event.target.value)}>
+              <option value="">全部来源</option>
+              {TOPIC_SOURCE_FILTER_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}（{sourceMethodCounts.get(opt.value) || 0}）
+                </option>
+              ))}
+            </Select>
+          )}
+
+          {hasMoreFilters && <Button type="button" variant="outline" aria-expanded={moreFiltersOpen}
+            onClick={() => setMoreFiltersOpen(value => !value)}>
+            <SlidersHorizontal size={15}/>筛选{moreCount > 0 && ' ' + moreCount}
+          </Button>}
         </div>
-      </Card>}
+        {hasMoreFilters && moreFiltersOpen && <div className="topic-toolbar topic-more-filters">
+          {platformsList.length > 0 && (
+            <Select aria-label="平台筛选" className="topic-filter-select" data-active={Boolean(effectivePlatformFilter) || undefined} value={effectivePlatformFilter} onChange={event => setPlatformFilter(event.target.value)}>
+              <option value="">全部平台</option>
+              {platformsList.map(p => <option key={p} value={p}>{p}</option>)}
+            </Select>
+          )}
 
-      <div className="topic-board-main">
-        {!agentResult && periodMode !== 'favorites' && periodMode !== 'deleted' && (() => {
+        {(hasAnyTypeTags || Boolean(effectiveTypeTagFilter)) && (
+          <div className="topic-type-filter-bar" role="group" aria-label="按内容类型标签筛选">
+            <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
+              onClick={() => setTypeTagFilter('')}>
+              全部类型
+            </button>
+            {TOPIC_TYPE_TAGS.map(tag => {
+              const cnt = typeTagCounts.get(tag) || 0
+              const active = effectiveTypeTagFilter === tag
+              return <button key={tag} type="button"
+                className={'topic-type-pill' + (active ? ' is-active' : '')}
+                onClick={() => setTypeTagFilter(active ? '' : tag)}>
+                <span>{tag}</span>
+                {cnt > 0 && <small>{cnt}</small>}
+              </button>
+            })}
+          </div>
+        )}
+
+        </div>}
+        <div className="topic-toolbar topic-result-bar">
+          <span role="status">{library ? `共 ${shown.length} 条` : '—'}</span>
+          {hasFilters && shown.length > 0 && <Button type="button" variant="ghost" onClick={clearFilters}>清空筛选</Button>}
+          {briefAvailable && <Button type="button" variant="outline" aria-expanded={!briefCollapsed}
+            onClick={() => setBriefCollapsed(value => !value)}>
+            <Sparkles size={15}/>{briefWeek === currentWeek ? '本周简报' : periodMode === 'week' && selectedWeek !== 'all' ? '该周简报' : '最新简报'}
+          </Button>}
+          <Select aria-label="排序方式" className="topic-filter-select topic-sort-select" value={sortBy} onChange={e => setSortBy(e.target.value)}>
+            <option value="recent">按最新活跃</option>
+            <option value="published">按原帖发布日</option>
+            <option value="likes">按点赞从高到低</option>
+            <option value="views">按播放从高到低</option>
+            <option value="comments">按评论从高到低</option>
+            <option value="recs">按推荐人数</option>
+          </Select>
+
+        </div>
+        </>}
+        {!agentResult && briefAvailable && !briefCollapsed && (() => {
           if (!activeWeeklyBrief) {
             const latestExistingBrief = weeklySummaries[0] || null
             const isCurrentTargetWeek = targetBriefWeek === currentWeek
@@ -1887,7 +1947,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           const adoptedCount = allProps.filter(p => p.adoptedTopicId && activeItemById.has(p.adoptedTopicId)).length
 
           return (
-            <Card className={'weekly-brief-card panel' + (briefCollapsed ? ' is-collapsed' : '')}>
+            <Card className="weekly-brief-card panel">
               <div className="weekly-brief-bar">
                 <button
                   type="button"
@@ -1901,7 +1961,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                     分析 {activeWeeklyBrief.analyzedRefCount || 0} 条参考 · 候选 {activeProps.length} 题
                     {adoptedCount > 0 ? ` · 已采纳 ${adoptedCount} 题` : ''}
                   </span>
-                  <ChevronDown size={15} className={'weekly-brief-chevron' + (briefCollapsed ? ' is-folded' : '')}/>
+                  <ChevronDown size={15} className="weekly-brief-chevron"/>
                 </button>
 
                 <div className="weekly-brief-bar-actions">
@@ -1918,7 +1978,6 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 </div>
               </div>
 
-              {!briefCollapsed && (
                 <div className="weekly-brief-body">
                   {activeWeeklyBrief.trendOverview && (
                     <div className="weekly-brief-trend">
@@ -2065,100 +2124,9 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                     </div>
                   )}
                 </div>
-              )}
             </Card>
           )
         })()}
-
-        {agentResult ? <div className="topic-agent-results" ref={resultHeader}>
-          <div role="status">
-            <strong><Search size={14}/> {activePartition === '选题' ? (agentResult.related ? '相关选题' : '选题库智能搜索结果') : (agentResult.related ? '相关参考内容' : '参考库智能搜索结果')} · {shown.length} 条</strong>
-            <span title={agentResult.prompt}>{agentResult.prompt}</span>
-          </div>
-          <Button type="button" size="sm" variant="outline" onClick={() => setAgentResult(null)}><RotateCcw size={13}/>恢复原筛选</Button>
-        </div> : <div className="topic-toolbar">
-          <label className="vf-select topic-member-select" data-active={selectedMember !== 'all' || undefined}>
-            <span className="vf-input topic-member-display">
-              <Users size={14} aria-hidden="true"/>
-              <span>{currentMember.label} · {activePartition === '选题' ? currentMember.topics : activePartition === '参考' ? currentMember.references : currentMember.total}</span>
-            </span>
-            <select value={selectedMember} onChange={event => setSelectedMember(event.target.value)} aria-label="按成员筛选">
-              {memberOptions.map(option => <option key={option.name} value={option.name}>
-                {option.label} · 选题 {option.topics} · 参考 {option.references}
-              </option>)}
-            </select>
-            <ChevronDown size={14} aria-hidden="true"/>
-          </label>
-
-          {activePartition !== '参考' && (
-            <Select aria-label="选题会结论筛选" className="topic-filter-select" data-active={Boolean(decisionFilter) || undefined} value={decisionFilter} onChange={e => setDecisionFilter(e.target.value)}>
-              <option value="">全部会议结论</option>
-              <option value="pending">待上会</option>
-              {topicDecisions.map(d => <option key={d} value={d}>会议：{d}</option>)}
-            </Select>
-          )}
-
-          {platformsList.length > 0 && (
-            <Select aria-label="平台筛选" className="topic-filter-select" data-active={Boolean(effectivePlatformFilter) || undefined} value={effectivePlatformFilter} onChange={event => setPlatformFilter(event.target.value)}>
-              <option value="">全部平台</option>
-              {platformsList.map(p => <option key={p} value={p}>{p}</option>)}
-            </Select>
-          )}
-
-          {activePartition !== '选题' && (
-            <Select aria-label="入库来源筛选" className="topic-filter-select" data-active={Boolean(normalizedSourceChannel) || undefined} value={normalizedSourceChannel} onChange={event => setSourceChannel(event.target.value)}>
-              <option value="">全部来源</option>
-              {TOPIC_SOURCE_FILTER_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}（{sourceMethodCounts.get(opt.value) || 0}）
-                </option>
-              ))}
-            </Select>
-          )}
-
-          <Select aria-label="排序方式" className="topic-filter-select topic-sort-select" value={sortBy} onChange={e => setSortBy(e.target.value)}>
-            <option value="recent">按最新活跃</option>
-            <option value="published">按原帖发布日</option>
-            <option value="likes">按点赞从高到低</option>
-            <option value="views">按播放从高到低</option>
-            <option value="comments">按评论从高到低</option>
-            <option value="recs">按推荐人数</option>
-          </Select>
-
-          <div className="topic-search">
-            <Search size={15} aria-hidden="true"/>
-            <Input
-              aria-label="搜索灵感"
-              placeholder={activePartition === '选题' ? '搜选题标题、选题描述、角度或成员…' : '搜标题、深度拆解、工具名（如 Seedance）、标签或作者…'}
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-            />
-            {query && (
-              <button type="button" className="icon-button small topic-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}>
-                <X size={14}/>
-              </button>
-            )}
-          </div>
-        </div>}
-
-        {!agentResult && (hasAnyTypeTags || Boolean(effectiveTypeTagFilter)) && (
-          <div className="topic-type-filter-bar" role="group" aria-label="按内容类型标签筛选">
-            <button type="button" className={'topic-type-pill' + (!effectiveTypeTagFilter ? ' is-active' : '')}
-              onClick={() => setTypeTagFilter('')}>
-              全部类型
-            </button>
-            {TOPIC_TYPE_TAGS.map(tag => {
-              const cnt = typeTagCounts.get(tag) || 0
-              const active = effectiveTypeTagFilter === tag
-              return <button key={tag} type="button"
-                className={'topic-type-pill' + (active ? ' is-active' : '')}
-                onClick={() => setTypeTagFilter(active ? '' : tag)}>
-                <span>{tag}</span>
-                {cnt > 0 && <small>{cnt}</small>}
-              </button>
-            })}
-          </div>
-        )}
 
         <div className="topic-feed">
           {visibleItems.map((item, idx) => {
@@ -2364,24 +2332,19 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           ) : (
             <div className="topic-empty">
               <span className="topic-empty-icon"><Bookmark size={28} strokeWidth={1.3}/></span>
-              <h2>{agentResult ? '选题中台没有匹配的记录' : `当前${activePartition === '选题' ? '「选题库」' : activePartition === '参考' ? '「参考库」' : '筛选'}下暂无记录`}</h2>
-              <p>{agentResult
-                ? '可以换个关键词，或补充作者、平台和画面细节。'
-                : activePartition === '选题' && totalRefsCount > 0
-                  ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
-                  : periodMode === 'week' && selectedWeek !== 'all'
-                    ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
-                    : '换个成员、日期或关键词试试。'}</p>
-              {!agentResult && activePartition === '选题' && totalRefsCount > 0 && (
-                <div className="topic-empty-actions">
-                  <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
-                  <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
-                </div>
-              )}
+              <h2>{loadProblem ? '暂时无法读取内容' : agentResult || hasFilters ? '没有符合条件的内容'
+                : periodMode === 'favorites' ? '暂无收藏' : periodMode === 'deleted' ? '暂无已删除内容'
+                  : `${periodValue === 'week:' + currentWeek ? '本周' : ''}还没有${activePartition === '选题' ? '选题' : '参考内容'}`}</h2>
+              {agentResult && <p>换个关键词，或补充作者、平台和画面细节。</p>}
+              {!agentResult && !loadProblem && <div className="topic-empty-actions">
+                {hasFilters && <Button type="button" variant="outline" onClick={clearFilters}>清空筛选</Button>}
+                {periodValue !== 'week:all' && <Button type="button" variant="outline" onClick={() => changePeriod('week:all')}>查看全部周次</Button>}
+                {!hasFilters && activePartition === '选题' && totalRefsCount > 0 &&
+                  <Button type="button" variant="ghost" onClick={() => setPartitionPref('参考')}>浏览参考库<ArrowRight size={14}/></Button>}
+              </div>}
             </div>
           ))}
         </div>
-      </div>
     </div>
 
     {/* D4：同屏视频播放 + 右侧并排展示选题描述、推荐理由与团队评论（边看边写不断播） */}

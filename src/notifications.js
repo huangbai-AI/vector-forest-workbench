@@ -1,6 +1,7 @@
 import { periodName, projectOwnerIds, shortDate } from './model.js'
 import { videoVersion } from './review-list.js'
 import { latestStageVideo, linkedStepKey, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
+import { isFinalReviewer, reviewAuthorId } from './review-roles.js'
 
 const STORAGE_PREFIX = 'workbench-notifications-v1:'
 const MAX_HISTORY_KEYS = 500
@@ -28,6 +29,8 @@ export function formatReworkDeadline(rework) {
 
 export function isSelfTriggered(item, user) {
   if (!item || !user) return false
+  // 黄白自己的视频也需要单独完成终审。
+  if (item.type === 'final') return false
   if (item.actorId && user.id) return item.actorId === user.id
   if (!item.actorId && item.actorName && user.name) return item.actorName === user.name
   return false
@@ -54,7 +57,7 @@ function nextStepNote(step) {
   return step ? `下一步，跟进「${step.label}」` : ''
 }
 
-// 审片通知沿用全团队可见的规则。项目生产动态仅推给有协作权限的项目负责人和相关步骤执行人。
+// 项目生产动态仅推给有协作权限的项目负责人和相关步骤执行人。
 function addProductionNotifications(items, project, stages, userId, approvals) {
   const steps = project.workflow?.steps || {}
   const owner = projectOwnerIds(project).includes(userId)
@@ -99,7 +102,7 @@ function addProductionNotifications(items, project, stages, userId, approvals) {
         actorId: video.uploadedBy?.id || '',
         actorName: video.uploadedBy?.name || '',
         timestamp: video.createdAt,
-        nextNote: '下一步，自检后提交审核',
+        nextNote: video.selfReviews?.length === 2 ? '下一步，提交全员审片' : '下一步，完成两轮自审后提交全员审片',
       })
     }
   }
@@ -144,7 +147,10 @@ function addProductionNotifications(items, project, stages, userId, approvals) {
   }
 }
 
-export function deriveNotifications(data, { currentUser, canViewStudio } = {}) {
+// 自审不通知。全员审片与终审分别计入未读，进入终审后撤下全员待办。
+export function deriveNotifications(data, options) {
+  // 兼容原先直接传入账号的调用，生产动态需明确授予项目协作权限。
+  const { currentUser, canViewStudio } = options?.id ? { currentUser: options } : options || {}
   if (!data || !Array.isArray(data.stages)) return []
   const projectMap = new Map((data.projects || []).map(project => [project.id, project]))
   const memberMap = new Map((data.members || []).map(member => [member.id, member]))
@@ -177,18 +183,25 @@ export function deriveNotifications(data, { currentUser, canViewStudio } = {}) {
       }
 
       if (review.status === 'submitted') {
-        const actorName = review.submittedBy?.name || review.submitter || ''
+        const final = review.phase === 'final'
+        if (final && (!isFinalReviewer(currentUser) ||
+          (review.finalReviewerId && review.finalReviewerId !== currentUser.id))) continue
+        const actor = (final && review.finalSubmittedBy) || review.submittedBy
+        const actorId = actor?.id || reviewAuthorId(video, stage, project)
+        const actorName = actor?.name || review.submitter || memberMap.get(actorId)?.name || ''
+        const type = final ? 'final' : 'submitted'
+        const submittedAt = (final && review.finalSubmittedAt) || review.submittedAt
         items.push({
           ...base,
-          key: `submitted:${stage.id}:${video.id}:${review.submittedAt || ''}`,
-          type: 'submitted',
+          key: `${type}:${stage.id}:${video.id}:${submittedAt || ''}`,
+          type,
           tone: 'info',
-          title: '新视频待审',
-          statusLabel: '待审核',
-          actionVerb: '提交了待审视频',
-          actorId: review.submittedBy?.id || '',
+          title: final ? '视频待终审' : '邀请全员审片',
+          statusLabel: final ? '待终审' : '全员审片',
+          actionVerb: final ? '提交了终审' : '邀请大家审片',
+          actorId,
           actorName,
-          timestamp: review.submittedAt || video.createdAt || '',
+          timestamp: submittedAt || video.createdAt || '',
           reason: '',
           rework: null,
           reworkState: '',
@@ -201,6 +214,9 @@ export function deriveNotifications(data, { currentUser, canViewStudio } = {}) {
       } else if (review.status === 'changes_requested') {
         const rework = review.rework || null
         const reworkOpen = rework?.state !== 'resubmitted'
+        const pendingLabel = currentUser?.id && rework?.ownerId
+          ? (currentUser.id === rework.ownerId ? '待我修改' : '团队待改')
+          : '待修改'
         const reworkOwnerName = rework?.ownerId ? (memberMap.get(rework.ownerId)?.name || '') : ''
         const deadlineLabel = formatReworkDeadline(rework)
         const actorName = review.decidedBy?.name || ''
@@ -211,7 +227,7 @@ export function deriveNotifications(data, { currentUser, canViewStudio } = {}) {
           type: 'changes_requested',
           tone: 'warning',
           title: '视频退回修改',
-          statusLabel: reworkOpen ? '待修改' : '已重提新版本',
+          statusLabel: reworkOpen ? pendingLabel : '已重提新版本',
           actionVerb: '退回修改',
           actorId: review.decidedBy?.id || '',
           actorName,
@@ -473,8 +489,9 @@ export function reconcileNotificationState(prevState, notifications, currentUser
   for (const item of list) {
     if (!item.productionOnly) continue
     // 提审和上传可能在同一轮到达，撤回提审后不能把同一版本当作新上传。
-    const submittedPrefix = item.type === 'uploaded' && item.key.replace(/^uploaded:/, 'submitted:') + ':'
-    if (!prev.productionInitialized || (submittedPrefix && prev.seenKeys.some(key => key.startsWith(submittedPrefix)))) {
+    const videoKey = item.type === 'uploaded' && item.key.slice('uploaded:'.length) + ':'
+    if (!prev.productionInitialized || (videoKey && prev.seenKeys.some(key =>
+      key.startsWith('submitted:' + videoKey) || key.startsWith('final:' + videoKey)))) {
       baseline.push(item.key)
     }
   }

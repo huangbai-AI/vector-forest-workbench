@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { teamReviewVideos, reviewSelection, reviewVideoLabel } from '../src/review-list.js'
+import { reviewCandidates, teamReviewVideos, reviewSelection, reviewVideoLabel } from '../src/review-list.js'
 import { findMatchingUpload, uploadVideoParts } from '../src/review-upload.js'
 
 const dir = await mkdtemp(join(tmpdir(), 'review-team-'))
@@ -35,6 +35,35 @@ test('团队下拉按上传时间列出所有在用版本，能跨项目选片�
   assert.equal(select({projectId:'a'}).video.id, 'second')
   assert.equal(select({projectId:'a', stageId:'draft', videoId:'first'}).video.id, 'first')
   assert.equal(select({projectId:'a', stageId:'empty'}).video, undefined)
+})
+
+test('审片筛选不补入当前播放版本，搜索后的待审数量、候选和快捷入口一致', () => {
+  const projects = [{ id: 'a', name: '四季' }, { id: 'b', name: '新年' }]
+  const stages = [
+    { id: 'draft', projectId: 'a', videos: [{ id: 'playing', name: 'Demo.mp4' }] },
+    { id: 'fine', projectId: 'b', videos: [
+      { id: 'review', review: { status: 'submitted' }, uploadedBy: reviewer },
+      { id: 'returned', review: { status: 'changes_requested' } },
+    ] },
+  ]
+  const videos = teamReviewVideos(projects, stages)
+  const target = { projectId: 'a', stageId: 'draft', videoId: 'playing' }
+  const filter = (scope, query = '') => reviewCandidates(videos, { ...target, scope, query })
+  const empty = filter('submitted', 'demo')
+  assert.equal(empty.submittedCount, 0)
+  assert.deepEqual(empty.rows, [])
+  assert.deepEqual(empty.pending, [])
+  assert.equal(empty.selectedId, '')
+  const pending = filter('submitted', ' 陈晓 ')
+  assert.equal(pending.submittedCount, 1)
+  assert.deepEqual(pending.rows.map(row => row.video.id), ['review'])
+  assert.deepEqual(pending.pending, pending.rows)
+  assert.equal(pending.selectedId, '')
+  assert.deepEqual(filter('returned').rows.map(row => row.video.id), ['returned'])
+  assert.deepEqual(filter('project').pending, [])
+  assert.equal(filter('all').selectedId, 'playing')
+  assert.equal(filter('all').allCount, 3)
+  assert.equal(reviewSelection(projects, stages, videos, target).video.id, 'playing')
 })
 
 test('未传完的分段不可提交，续传从断点开始，保存的文件与原文件一致', async () => {
@@ -164,7 +193,7 @@ test('团队下拉按真实审核状态标记并附带待改批注数，不再�
   const rows = teamReviewVideos(projects, stages)
   const labels = Object.fromEntries(rows.map(row => [row.video.id, reviewVideoLabel(row, 'a')]))
   assert.match(labels.first, /【未提审】日落\.mp4 · 待改 2 条 · 林青 · 可灵4\.5（当前项目） · 视频初稿 V1/)
-  assert.match(labels.next, /【待审核】日落二版\.mp4 · 可灵4\.5（当前项目） · 视频初稿 V2/)
+  assert.match(labels.next, /【全员审】日落二版\.mp4 · 可灵4\.5（当前项目） · 视频初稿 V2/)
   assert.match(labels.done, /【已通过】日落终版\.mp4 · 有批注 · 可灵4\.5（当前项目） · 视频初稿 V3/)
   assert.match(labels.last, /【已退回】日落\.mp4 · 陈晓 · 城市乐章 · 视频修改（客户二轮修改） V1/)
   assert.doesNotMatch(labels.last, /当前项目/)

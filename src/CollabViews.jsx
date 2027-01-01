@@ -15,6 +15,7 @@ import {
   stageStates, todayDate, videoReviewLink,
 } from './model.js'
 import './studio.css'
+import './project-overview.css'
 
 export { countCarryoverProjects, filterCollabProjects, filterTaskPairs, stageEffectiveOwnerIds }
 
@@ -48,49 +49,60 @@ export function CollabOwners({ members }) {
 }
 
 export function CollabToolbar({ month, setMonth, months = [], members = [], filters, onFilter, onClearFilters, includeCarryover = true, onToggleCarryover, carryoverCount = 0, searchRef, page }) {
-  const filteredBy = Object.values(filters || {}).some(Boolean)
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const overview = page === 'overview'
+  const filterCount = [filters.owner, filters.type, filters.status].filter(Boolean).length
+  const filteredBy = Boolean(filterCount || filters.query)
   const ownerLabel = page === 'tasks' ? '全部执行人' : '全部负责人'
-  return <div className="toolbar">
-    <div className="select-box month-select">
-      <CalendarDays size={15}/>
-      <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
-        <option value="">全部月度</option>
-        {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
-      </select>
-      <ChevronDown size={14}/>
+  return <div className={overview ? 'toolbar overview-toolbar' : 'toolbar'}>
+    {page !== 'timeline' && <>
+      <div className="select-box month-select">
+        <CalendarDays size={15}/>
+        <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
+          <option value="">全部月度</option>
+          {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
+        </select>
+        <ChevronDown size={14}/>
+      </div>
+      {month && carryoverCount > 0 && (
+        <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
+          aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
+          title="显示前序月份尚未完结的跨月项目">
+          含跨月未完结 ({carryoverCount})
+        </button>
+      )}
+    </>}
+    {overview && <Button type="button" variant="outline" className="overview-filter-toggle" aria-expanded={filtersOpen}
+      aria-controls="overview-filters" onClick={() => setFiltersOpen(open => !open)}>
+      <ListFilter size={15}/>筛选{filterCount > 0 && ' ' + filterCount}<ChevronDown size={14}/>
+    </Button>}
+    {page !== 'timeline' && <div className="filter-divider"/>}
+    <div id={overview ? 'overview-filters' : undefined} className="collab-selects" data-expanded={filtersOpen}>
+      <label className="select-box">
+        <Users size={15}/>
+        <select aria-label={page === 'tasks' ? '执行人筛选' : '负责人筛选'} value={filters.owner} onChange={event => onFilter('owner', event.target.value)}>
+          <OwnerOptions members={members} empty={ownerLabel}/>
+          <option value="unassigned">待分配</option>
+        </select>
+        <ChevronDown size={14}/>
+      </label>
+      <label className="select-box hide-icon-mobile">
+        <LayoutGrid size={15}/>
+        <select aria-label="类型筛选" value={filters.type} onChange={event => onFilter('type', event.target.value)}>
+          <option value="">全部类型</option>
+          {options(categories)}
+        </select>
+        <ChevronDown size={14}/>
+      </label>
+      <label className="select-box hide-icon-mobile">
+        <ListFilter size={15}/>
+        <select aria-label="项目状态筛选" value={filters.status} onChange={event => onFilter('status', event.target.value)}>
+          <option value="">全部状态</option>
+          {options(projectStates)}
+        </select>
+        <ChevronDown size={14}/>
+      </label>
     </div>
-    {month && carryoverCount > 0 && (
-      <button type="button" className={'studio-carryover-chip' + (includeCarryover ? ' is-active' : '')}
-        aria-pressed={includeCarryover} onClick={() => onToggleCarryover?.(!includeCarryover)}
-        title="显示前序月份尚未完结的跨月项目">
-        含跨月未完结 ({carryoverCount})
-      </button>
-    )}
-    <div className="filter-divider"/>
-    <label className="select-box">
-      <Users size={15}/>
-      <select aria-label={page === 'tasks' ? '执行人筛选' : '负责人筛选'} value={filters.owner} onChange={event => onFilter('owner', event.target.value)}>
-        <OwnerOptions members={members} empty={ownerLabel}/>
-        <option value="unassigned">待分配</option>
-      </select>
-      <ChevronDown size={14}/>
-    </label>
-    <label className="select-box hide-icon-mobile">
-      <LayoutGrid size={15}/>
-      <select aria-label="类型筛选" value={filters.type} onChange={event => onFilter('type', event.target.value)}>
-        <option value="">全部类型</option>
-        {options(categories)}
-      </select>
-      <ChevronDown size={14}/>
-    </label>
-    <label className="select-box hide-icon-mobile">
-      <ListFilter size={15}/>
-      <select aria-label="项目状态筛选" value={filters.status} onChange={event => onFilter('status', event.target.value)}>
-        <option value="">全部状态</option>
-        {options(projectStates)}
-      </select>
-      <ChevronDown size={14}/>
-    </label>
     {filteredBy && <Button variant="ghost" size="icon-sm" className="icon-button clear-button" aria-label="清空筛选" onClick={onClearFilters}><X size={16}/></Button>}
     <label className="search">
       <Search size={15}/>
@@ -100,9 +112,9 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
   </div>
 }
 
-function StatCard({ icon: Icon, title, number, detail, danger = false }) {
+function StatCard({ icon: Icon, title, compactTitle, number, detail, danger = false }) {
   return <Card className="stat panel">
-    <div className="stat-label"><span className="stat-icon"><Icon size={17}/></span>{title}</div>
+    <div className="stat-label"><span className="stat-icon"><Icon size={17}/></span><span className="overview-stat-full">{title}</span><span className="overview-stat-short" title={title}>{compactTitle || title}</span></div>
     <strong style={danger && number > 0 ? { color: 'var(--destructive)' } : undefined}>{number}</strong>
     <small>{detail}</small>
   </Card>
@@ -117,7 +129,7 @@ export function OverviewTypeChart({ projects, onFilter, selection }) {
     <div className="panel-head">
       <div>
         <h2>项目类型分布</h2>
-        <p>{totalTags > projects.length ? `共 ${projects.length} 个项目（多标签累计 ${totalTags} 项次）` : '按项目类型统计'}</p>
+        {totalTags > projects.length && <p>共 {projects.length} 个项目（多标签累计 {totalTags} 项次）</p>}
       </div>
       <span className="panel-icon"><LayoutGrid size={17}/></span>
     </div>
@@ -149,22 +161,21 @@ export function OverviewOwnerChart({ projects, members, onFilter, selection }) {
     }).length,
   })).filter(member => member.count).sort((a, b) => b.count - a.count)
   return <Card className="panel chart-panel">
-    <div className="panel-head"><div><h2>负责人分布</h2><p>按项目负责人统计</p></div><span className="panel-icon"><Users size={17}/></span></div>
+    <div className="panel-head"><div><h2>负责人分布</h2></div><span className="panel-icon"><Users size={17}/></span></div>
     {owners.length ? <div className="owner-chart">{owners.map(member => <button key={member.id} className={'owner-row' + (selection === (member.id || 'unassigned') ? ' highlight' : '')} onClick={() => { const id = member.id || 'unassigned'; onFilter(selection === id ? '' : id) }}>
       <CollabAvatar member={member}/><span className="bar-track"><i style={{ width: member.count / owners[0].count * 100 + '%' }}/></span><strong>{member.count}</strong>
     </button>)}</div> : <div className="empty">当前暂无项目</div>}
   </Card>
 }
 
-export function OverviewProjectTable({ projects, month, owner, edit }) {
+export function OverviewProjectTable({ projects, month, owner, edit, onReset }) {
   const today = todayDate()
   const ownersOf = project => projectOwnerIds(project).map(owner).filter(Boolean)
-  return <Card className="panel">
+  return <Card className="panel overview-project-list">
     <div className="panel-head">
       <div>
         <h2>项目信息 <span className="count-tag">{projects.length}</span></h2>
-        <p className="desktop-only-hint">点击任意字段可直接修改，也可点名称旁的编辑图标修改整条项目信息。</p>
-        <p className="mobile-only-hint">点击项目名称进入项目协作，点右下角编辑图标可修改项目信息。</p>
+        <p className="desktop-only-hint">点击字段即可单独修改。</p>
       </div>
     </div>
     {projects.length ? <>
@@ -202,7 +213,7 @@ export function OverviewProjectTable({ projects, month, owner, edit }) {
           return <div className="mobile-data-card" key={project.id}>
             <div className="mobile-data-card-top">
               <a className="mobile-data-card-title" href={'#studio/' + project.id}>{project.name}<ChevronRight size={15}/></a>
-              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+              <div className="overview-project-status">
                 {carryover && <span className="studio-carryover-tag">{project.month}</span>}
                 {overdue && <span className="studio-overdue-pill">已逾期</span>}
                 <CollabBadge value={project.status}/>
@@ -222,11 +233,13 @@ export function OverviewProjectTable({ projects, month, owner, edit }) {
           </div>
         })}
       </div>
-    </> : <div className="empty"><FolderKanban size={25}/><p>当前筛选下没有项目</p></div>}
+    </> : <div className="empty"><FolderKanban size={25}/><p>{onReset ? '当前筛选下没有项目' : '暂无项目'}</p>
+      {onReset && <Button type="button" variant="outline" onClick={onReset}>清空筛选</Button>}</div>}
   </Card>
 }
 
-export function OverviewWorkspace({ projects, month, members, filters, onFilter, owner, editProject }) {
+export function OverviewWorkspace({ projects, month, members, filters, onFilter, owner, editProject, onReset }) {
+  const [chartsOpen, setChartsOpen] = useState(false)
   const today = todayDate()
   const activeScheduled = projects.filter(p => ['已排期', '进行中'].includes(p.status)).length
   const inProgress = projects.filter(p => p.status === '进行中').length
@@ -234,19 +247,22 @@ export function OverviewWorkspace({ projects, month, members, filters, onFilter,
   const finished = projects.filter(p => p.status === '已完成').length
   const overdueCount = projects.filter(p => isProjectOverdue(p, today)).length
   return <>
-    <div className="stats">
-      <StatCard title="项目总数" icon={FolderKanban} number={projects.length} detail={month ? monthLabel(month) : '全部月度'}/>
-      <StatCard title="推进中 / 已排期" icon={CalendarDays} number={activeScheduled} detail={inProgress > 0 ? `含 ${inProgress} 个进行中` : '排期已确认'}/>
+    <div className="stats overview-stats">
+      <StatCard title="项目总数" compactTitle="总数" icon={FolderKanban} number={projects.length} detail={month ? monthLabel(month) : '全部月度'}/>
+      <StatCard title="推进中 / 已排期" compactTitle="推进中" icon={CalendarDays} number={activeScheduled} detail={inProgress > 0 ? `含 ${inProgress} 个进行中` : '排期已确认'}/>
       {overdueCount > 0
-        ? <StatCard title="已逾期未完结" icon={AlertTriangle} number={overdueCount} detail="已过计划发布日" danger/>
-        : <StatCard title="待确认排期" icon={ListFilter} number={needsPlan} detail="未排期及暂定"/>}
+        ? <StatCard title="已逾期未完结" compactTitle="已逾期" icon={AlertTriangle} number={overdueCount} detail="已过计划发布日" danger/>
+        : <StatCard title="待确认排期" compactTitle="待排期" icon={ListFilter} number={needsPlan} detail="未排期及暂定"/>}
       <StatCard title="已完成" icon={CircleCheck} number={finished} detail="项目已交付完结"/>
     </div>
-    <div className="charts">
+    <button type="button" className="overview-charts-toggle" aria-expanded={chartsOpen} aria-controls="overview-charts" onClick={() => setChartsOpen(open => !open)}>
+      {chartsOpen ? '收起分布' : '查看分布'}<span>项目类型、负责人</span><ChevronDown size={14}/>
+    </button>
+    <div className="charts overview-charts" id="overview-charts" data-expanded={chartsOpen}>
       <OverviewTypeChart projects={projects} selection={filters.type} onFilter={value => onFilter('type', value)}/>
       <OverviewOwnerChart projects={projects} members={members} selection={filters.owner} onFilter={value => onFilter('owner', value)}/>
     </div>
-    <OverviewProjectTable projects={projects} month={month} owner={owner} edit={editProject}/>
+    <OverviewProjectTable projects={projects} month={month} owner={owner} edit={editProject} onReset={month || Object.values(filters).some(Boolean) ? onReset : undefined}/>
   </>
 }
 

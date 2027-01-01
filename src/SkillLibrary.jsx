@@ -21,6 +21,7 @@ import {
   isMobileClient, markLocalSkillSynced, packLocalSkillAsBlob, refreshLocalSkills,
   setSkillLibraryVisible, subscribeLocalSkills, syncSkillToLocal,
 } from './local-skills-bridge.js'
+import { skillFileAction } from './skill-save.js'
 import './skills.css'
 
 const MAX_PACKAGE_BYTES = 80 * 1024 * 1024
@@ -255,7 +256,7 @@ export default function SkillLibrary({ refreshAuth }) {
   const [detailLoading, setDetailLoading] = useState(false)
 
   const [modal, setModal] = useState(null) // { kind: 'create' | 'update', skill?: object }
-  const [sourceMode, setSourceMode] = useState('upload') // 'upload' | 'github'
+  const [sourceMode, setSourceMode] = useState('upload') // 'details' | 'upload' | 'github'
   const [staged, setStaged] = useState(null)
   const [conflictSkill, setConflictSkill] = useState(null)
   const [missingGithubRepo, setMissingGithubRepo] = useState(false)
@@ -418,6 +419,9 @@ export default function SkillLibrary({ refreshAuth }) {
       .join('|')
   }, [pendingSyncSkills])
 
+  const hasPendingSync = localSnap.supported && pendingSyncSkills.length > 0
+  const showSyncBanner = hasPendingSync && syncBannerSignature !== dismissedSyncSig
+
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase()
     return sortedItems.filter(skill => {
@@ -503,11 +507,11 @@ export default function SkillLibrary({ refreshAuth }) {
     setSubmitStatus('')
   }
 
-  function openUpdateModal(skill, defaultMode = '', { keepExistingStage = false } = {}) {
+  function openUpdateModal(skill, defaultMode = 'details', { keepExistingStage = false } = {}) {
     modalSessionRef.current++
     if (!keepExistingStage && staged?.packageToken) discardServerStage(staged.packageToken)
     setModal({ kind: 'update', skill })
-    setSourceMode(defaultMode || (skill.githubUrl ? 'github' : 'upload'))
+    setSourceMode(defaultMode)
     if (!keepExistingStage) setStaged(null)
     setConflictSkill(null)
     setMissingGithubRepo(false)
@@ -730,6 +734,18 @@ export default function SkillLibrary({ refreshAuth }) {
     }
   }
 
+  function switchSource(mode) {
+    setSourceMode(mode)
+    setFormError('')
+    setConflictSkill(null)
+    setNeedsGithubToken(false)
+    setMissingGithubRepo(false)
+  }
+
+  const detailsOnly = sourceMode === 'details'
+  const selectedPackage = sourceMode === 'upload' ? staged : null
+  const fileAction = skillFileAction({ mode: sourceMode, skill: modal?.skill, staged, githubUrl: githubInput, createRepo: autoCreateRepo })
+
   async function submitSkillForm({ forceOverwriteId = '', createGithubRepo = false, overrideGithubUrl = '' } = {}) {
     if (!modal || submitting || uploadingPkg) return
     const sessionSeq = modalSessionRef.current
@@ -748,41 +764,35 @@ export default function SkillLibrary({ refreshAuth }) {
       setFormError('请填写 GitHub 仓库地址')
       return
     }
-    if (!useGithub && !isUpdate && !staged?.packageToken) {
+    if (!useGithub && !isUpdate && !selectedPackage?.packageToken) {
       setFormError('请先选择 Skill 文件夹、压缩包或 SKILL.md')
       return
     }
 
-    const prevGithub = (targetSkill?.githubUrl || '').trim()
-    const nextGithub = (forceOverwriteId && !githubTouched && targetSkill?.githubUrl)
+    // 新建时遇到重名改为覆盖，保留原仓库关联，解除关联只在编辑已有技能时执行。
+    const nextGithub = (forceOverwriteId && (!githubTouched || !currentGithubText) && targetSkill?.githubUrl)
       ? targetSkill.githubUrl.trim()
       : currentGithubText
-    const effectiveCreateRepo = Boolean(createGithubRepo || (autoCreateRepo && !useGithub && nextGithub))
-    const clearGithub = Boolean(modal.kind === 'update' && !forceOverwriteId && !useGithub && prevGithub && !nextGithub)
-    const pushExistingPkgToGithub = Boolean(
-      isUpdate &&
-      !useGithub &&
-      !clearGithub &&
-      !staged?.packageToken &&
-      nextGithub &&
-      (nextGithub !== prevGithub || !targetSkill?.githubCommit) &&
-      (targetSkill?.contentHash || (targetSkill?.fileCount || 0) > 0)
-    )
-    const willPushGithub = Boolean(
-      (!useGithub && !clearGithub && staged?.packageToken && (nextGithub || prevGithub)) ||
-      pushExistingPkgToGithub
-    )
-
-    if (isUpdate && !useGithub && !staged?.packageToken && !forceOverwriteId) {
-      const nothingChanged = (
+    const action = skillFileAction({
+      mode: sourceMode, skill: targetSkill, staged, githubUrl: nextGithub, createRepo: createGithubRepo || autoCreateRepo,
+    })
+    if (action.needsFile) {
+      setFormError(action.hint)
+      return
+    }
+    const willPushGithub = Boolean(action.input.pushToGithub || (action.input.packageToken && action.input.githubUrl))
+    if (detailsOnly) {
+      if (!nameInput.trim()) {
+        setFormError('请填写技能名称')
+        return
+      }
+      if (
         nameInput.trim() === (targetSkill?.name || '').trim() &&
         categoryInput === (targetSkill?.category || 'general') &&
         descInput.trim() === (targetSkill?.description || '').trim() &&
-        nextGithub === prevGithub &&
         !refreshAiDesc
-      )
-      if (nothingChanged) {
-        setFormError('尚未修改任何信息，或请先选择新版本的文件夹 / 压缩包')
+      ) {
+        setFormError('尚未修改资料')
         return
       }
     }
@@ -806,14 +816,14 @@ export default function SkillLibrary({ refreshAuth }) {
         : nameInput.trim()
       let clientAiDescription = ''
 
-      const markdownForAi = staged?.skillMarkdown || (isUpdate ? targetSkill?.skillMarkdown : '')
-      const filesForAi = staged?.files || (isUpdate ? targetSkill?.files : [])
-      const countForAi = staged?.fileCount || (isUpdate ? targetSkill?.fileCount : 0)
+      const markdownForAi = selectedPackage?.skillMarkdown || (isUpdate ? targetSkill?.skillMarkdown : '')
+      const filesForAi = selectedPackage?.files || (isUpdate ? targetSkill?.files : [])
+      const countForAi = selectedPackage?.fileCount || (isUpdate ? targetSkill?.fileCount : 0)
 
       if (!keepDescription && !trimmedDesc && !useGithub && markdownForAi && hasNativeCliBridge()) {
         setSubmitStatus('正在提取用途…')
         clientAiDescription = await generatePurposeViaLocalCli({
-          name: nameInput.trim() || staged?.detectedName || targetSkill?.name || 'Skill',
+          name: nameInput.trim() || selectedPackage?.detectedName || targetSkill?.name || 'Skill',
           fileCount: countForAi,
           files: filesForAi,
           skillMarkdown: markdownForAi,
@@ -835,21 +845,13 @@ export default function SkillLibrary({ refreshAuth }) {
         ...(isUpdate && targetSkill?.id ? { id: targetSkill.id } : {}),
         ...(isUpdate && !forceOverwriteId && targetSkill?.updatedAt ? { expectedUpdatedAt: targetSkill.updatedAt } : {}),
         ...(forceOverwriteId ? { overwriteExisting: true } : {}),
-        ...(effectiveCreateRepo ? { createGithubRepo: true } : {}),
+        ...action.input,
         name: effectiveSubmitName,
         category: categoryInput,
         description: trimmedDesc,
         keepDescription,
         clientAiDescription,
         refreshDescription: Boolean(isUpdate && refreshAiDesc),
-        clearGithub,
-        ...(useGithub
-          ? { githubUrl: nextGithub, syncGithub: true }
-          : {
-              packageToken: staged?.packageToken || '',
-              ...(pushExistingPkgToGithub ? { pushToGithub: true } : {}),
-              ...(nextGithub ? { githubUrl: nextGithub } : {}),
-            }),
       }
 
       const res = await fetch('/api/workbench', {
@@ -936,15 +938,15 @@ export default function SkillLibrary({ refreshAuth }) {
 
       const savedSlug = json.saved?.slug || targetSkill?.slug || ''
       const savedHash = json.saved?.contentHash || ''
-      if (savedSlug && savedHash) {
-        if (staged?.fromLocalSlug === savedSlug && (!staged.localContentHash || staged.localContentHash === savedHash)) {
+      if (!detailsOnly && savedSlug && savedHash) {
+        if (selectedPackage?.fromLocalSlug === savedSlug && (!selectedPackage.localContentHash || selectedPackage.localContentHash === savedHash)) {
           await markLocalSkillSynced(savedSlug, savedHash)
         } else if (localSnap.supported) {
           await markLocalSkillSynced(savedSlug, savedHash, { onlyIfContentMatches: true })
         }
       }
 
-      // Token was consumed by server on successful save
+      if (staged?.packageToken && !selectedPackage) discardServerStage(staged.packageToken)
       setStaged(null)
       setConflictSkill(null)
       setMissingGithubRepo(false)
@@ -965,7 +967,7 @@ export default function SkillLibrary({ refreshAuth }) {
         false,
         json.githubSync?.alreadyUpToDate ? 5500 : 4200,
       )
-      void refreshLocalSkills()
+      if (!detailsOnly) void refreshLocalSkills()
     } catch (err) {
       if (!submitCancelRef.current && sessionSeq === modalSessionRef.current) {
         setFormError(err.message)
@@ -1319,6 +1321,79 @@ export default function SkillLibrary({ refreshAuth }) {
 
   const trimmedLowerQuery = query.trim().toLowerCase()
 
+  const categoryPicker = (
+    <div className="skill-field" style={detailsOnly ? undefined : { marginTop: 14 }}>
+      <span className="skill-field-label">
+        <span>所属阶段分类</span>
+      </span>
+      <div className="skill-category-picker" role="group" aria-label="选择阶段分类">
+        {SKILL_CATEGORY_OPTIONS.map(([val, label]) => (
+          <button
+            key={val}
+            type="button"
+            disabled={submitting || uploadingPkg}
+            aria-pressed={categoryInput === val}
+            className={'skill-cat-option' + (categoryInput === val ? ' is-selected' : '')}
+            onClick={() => setCategoryInput(val)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+
+  const skillFields = (
+    <div className="skill-form-fields">
+      <div className="skill-field">
+        <label className="skill-field-label" htmlFor="skill-name-input">
+          <span>技能名称</span>
+          <span className="skill-field-hint">
+            {modal?.kind === 'update' && !selectedPackage ? '最长 100 字' : '留空自动从 SKILL.md 识别'}
+          </span>
+        </label>
+        <input
+          id="skill-name-input"
+          type="text"
+          maxLength={100}
+          disabled={submitting || uploadingPkg}
+          placeholder={(sourceMode === 'upload' && staged?.detectedName) || '例如，成片剪辑'}
+          value={nameInput}
+          onChange={event => setNameInput(event.target.value)}
+        />
+      </div>
+
+      {detailsOnly && categoryPicker}
+
+      <div className="skill-field">
+        <label className="skill-field-label" htmlFor="skill-desc-input">
+          <span>用途说明</span>
+          <span className="skill-field-hint">留空自动从文档提取（最长 1200 字）</span>
+        </label>
+        <textarea
+          id="skill-desc-input"
+          rows={detailsOnly ? 5 : 3}
+          maxLength={1200}
+          placeholder="用一句话说明能完成什么任务"
+          value={descInput}
+          disabled={submitting || uploadingPkg || (modal?.kind === 'update' && refreshAiDesc)}
+          onChange={event => setDescInput(event.target.value)}
+        />
+        {modal?.kind === 'update' && (
+          <label className="skill-checkbox-row">
+            <input
+              type="checkbox"
+              disabled={submitting || uploadingPkg}
+              checked={refreshAiDesc}
+              onChange={event => setRefreshAiDesc(event.target.checked)}
+            />
+            <span>重新自动提取用途说明</span>
+          </label>
+        )}
+      </div>
+    </div>
+  )
+
   return (
     <div className="skills-workspace" ref={workspaceRef}>
       <div className="skills-toolbar">
@@ -1350,11 +1425,10 @@ export default function SkillLibrary({ refreshAuth }) {
             )}
           </div>
 
-          {localSnap.supported && pendingSyncSkills.length > 0 && (
+          {hasPendingSync && !showSyncBanner && (
             <Button
               type="button"
               variant={outdatedSyncCount > 0 ? 'default' : 'outline'}
-              size="sm"
               className="skills-sync-all-btn"
               disabled={syncingAll}
               onClick={handleSyncAll}
@@ -1373,7 +1447,6 @@ export default function SkillLibrary({ refreshAuth }) {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               className="skills-gh-check-btn"
               disabled={checkingGithub}
               onClick={handleCheckGithub}
@@ -1388,7 +1461,6 @@ export default function SkillLibrary({ refreshAuth }) {
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               disabled={restoringBuiltins}
               onClick={handleRestoreBuiltins}
               title="恢复之前删除的团队内置 Skill"
@@ -1405,7 +1477,7 @@ export default function SkillLibrary({ refreshAuth }) {
         </div>
       </div>
 
-      {localSnap.supported && pendingSyncSkills.length > 0 && syncBannerSignature !== dismissedSyncSig && (
+      {showSyncBanner && (
         <div className="skills-sync-banner" role="status">
           <div className="skills-sync-banner-text">
             <Bell size={15}/>
@@ -1620,8 +1692,8 @@ export default function SkillLibrary({ refreshAuth }) {
                               onSelect={() => {
                                 if (localInfo?.status === 'conflict' || localInfo?.status === 'outdated') {
                                   const warn = localInfo.status === 'outdated'
-                                    ? '注意：云端已有更新版本，确认更新将用当前本机旧目录覆盖云端'
-                                    : '注意：云端与本机均有改动，确认更新将用本机目录覆盖云端'
+                                    ? '注意：云端已有更新版本，提交后将用当前本机旧目录覆盖云端'
+                                    : '注意：云端与本机均有改动，提交后将用本机目录覆盖云端'
                                   openUpdateModal(skill, 'upload')
                                   setTimeout(() => void stageFromLocalCodexDir(skill.slug, warn), 0)
                                 } else {
@@ -1810,7 +1882,7 @@ export default function SkillLibrary({ refreshAuth }) {
           <Dialog.Content className="dialog-content skill-dialog-content">
             <div className="dialog-head">
               <Dialog.Title>
-                {modal?.kind === 'update' ? `更新「${modal.skill?.name}」` : '上传 Skill'}
+                {modal?.kind === 'update' ? `编辑「${modal.skill?.name}」` : '上传 Skill'}
               </Dialog.Title>
               <Dialog.Description className="sr-only">
                 {modal?.kind === 'update' ? '修改分类与说明，或从本地、GitHub 更新团队标准版本。' : '从本地文件夹、压缩包或 GitHub 发布团队统一技能。'}
@@ -1821,13 +1893,23 @@ export default function SkillLibrary({ refreshAuth }) {
             </Dialog.Close>
 
             <form onSubmit={handleSubmit}>
-              <div className="skill-mode-switch" role="group" aria-label="Skill 来源方式">
+              {modal?.kind === 'update' && (
+                <div className="skill-mode-switch" role="group" aria-label="编辑技能">
+                  <button type="button" className={'skill-mode-btn' + (detailsOnly ? ' is-active' : '')}
+                    aria-pressed={detailsOnly} disabled={submitting || uploadingPkg}
+                    onClick={() => switchSource('details')}>编辑资料</button>
+                  <button type="button" className={'skill-mode-btn' + (!detailsOnly ? ' is-active' : '')}
+                    aria-pressed={!detailsOnly} disabled={submitting || uploadingPkg}
+                    onClick={() => { if (detailsOnly) switchSource('upload') }}>更新文件</button>
+                </div>
+              )}
+              {!detailsOnly && <div className="skill-mode-switch" role="group" aria-label="Skill 来源方式">
                 <button
                   type="button"
                   aria-pressed={sourceMode === 'upload'}
                   disabled={submitting || uploadingPkg}
                   className={'skill-mode-btn' + (sourceMode === 'upload' ? ' is-active' : '')}
-                  onClick={() => { setSourceMode('upload'); setFormError('') }}
+                  onClick={() => switchSource('upload')}
                 >
                   <Upload size={14}/>
                   {modal?.kind === 'update' ? '本地上传替换' : '本地上传'}
@@ -1837,14 +1919,14 @@ export default function SkillLibrary({ refreshAuth }) {
                   aria-pressed={sourceMode === 'github'}
                   disabled={submitting || uploadingPkg}
                   className={'skill-mode-btn' + (sourceMode === 'github' ? ' is-active' : '')}
-                  onClick={() => { setSourceMode('github'); setFormError('') }}
+                  onClick={() => switchSource('github')}
                 >
                   <GitBranch size={14}/>
                   {modal?.kind === 'update' ? '从 GitHub 同步' : '从 GitHub 导入'}
                 </button>
-              </div>
+              </div>}
 
-              {sourceMode === 'upload' ? (
+              {detailsOnly ? null : sourceMode === 'upload' ? (
                 <div
                   className={'skill-dropzone' + (dragging ? ' is-dragging' : '')}
                   onDragEnter={event => {
@@ -1998,25 +2080,7 @@ export default function SkillLibrary({ refreshAuth }) {
                 </div>
               )}
 
-              <div className="skill-field" style={{ marginTop: 14 }}>
-                <span className="skill-field-label">
-                  <span>所属阶段分类</span>
-                </span>
-                <div className="skill-category-picker" role="group" aria-label="选择阶段分类">
-                  {SKILL_CATEGORY_OPTIONS.map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      disabled={submitting || uploadingPkg}
-                      aria-pressed={categoryInput === val}
-                      className={'skill-cat-option' + (categoryInput === val ? ' is-selected' : '')}
-                      onClick={() => setCategoryInput(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {!detailsOnly && categoryPicker}
 
               {sourceMode === 'upload' && (
                 <div className="skill-field" style={{ marginTop: 14 }}>
@@ -2094,54 +2158,13 @@ export default function SkillLibrary({ refreshAuth }) {
                 </div>
               )}
 
-              <details className="skill-optional" key={modal?.kind} open={modal?.kind === 'update'}>
-                <summary>{modal?.kind === 'update' ? '编辑名称与用途' : '自定义名称与用途（选填）'}</summary>
-                <div className="skill-form-fields">
-                  <div className="skill-field">
-                    <label className="skill-field-label" htmlFor="skill-name-input">
-                      <span>Skill 名称</span>
-                      <span className="skill-field-hint">
-                        {modal?.kind === 'update' && !staged ? '最长 100 字' : '留空自动从 SKILL.md 识别'}
-                      </span>
-                    </label>
-                    <input
-                      id="skill-name-input"
-                      type="text"
-                      maxLength={100}
-                      disabled={submitting || uploadingPkg}
-                      placeholder={(sourceMode === 'upload' && staged?.detectedName) || '例如，成片剪辑'}
-                      value={nameInput}
-                      onChange={event => setNameInput(event.target.value)}
-                    />
-                  </div>
-
-                  <div className="skill-field">
-                    <label className="skill-field-label" htmlFor="skill-desc-input">
-                      <span>用途说明</span>
-                      <span className="skill-field-hint">留空自动从文档提取（最长 1200 字）</span>
-                    </label>
-                    <textarea
-                      id="skill-desc-input"
-                      maxLength={1200}
-                      placeholder="用一句话说明能完成什么任务"
-                      value={descInput}
-                      disabled={submitting || uploadingPkg || (modal?.kind === 'update' && refreshAiDesc)}
-                      onChange={event => setDescInput(event.target.value)}
-                    />
-                    {modal?.kind === 'update' && (
-                      <label className="skill-checkbox-row">
-                        <input
-                          type="checkbox"
-                          disabled={submitting || uploadingPkg}
-                          checked={refreshAiDesc}
-                          onChange={event => setRefreshAiDesc(event.target.checked)}
-                        />
-                        <span>重新自动提取用途说明</span>
-                      </label>
-                    )}
-                  </div>
-                </div>
-              </details>
+              {detailsOnly ? skillFields : (
+                <details className="skill-optional" key={modal?.kind}>
+                  <summary>{modal?.kind === 'update' ? '同时编辑名称与用途' : '自定义名称与用途（选填）'}</summary>
+                  {skillFields}
+                </details>
+              )}
+              {modal?.kind === 'update' && <p className="skill-save-hint" role="status">{fileAction.hint}</p>}
 
               {formError && (
                 <div className="skills-error-banner" style={{ marginTop: 12 }} role="alert">
@@ -2201,14 +2224,14 @@ export default function SkillLibrary({ refreshAuth }) {
                     取消
                   </Button>
                 )}
-                <Button type="submit" disabled={submitting || uploadingPkg}>
+                <Button type="submit" disabled={submitting || uploadingPkg || (modal?.kind === 'update' && fileAction.needsFile)}>
                   {(submitting || uploadingPkg) && <RefreshCw size={14} className="is-spinning"/>}
                   {uploadingPkg
                     ? '正在读取文件…'
                     : submitting
                       ? (submitStatus || '正在更新上云…')
                       : modal?.kind === 'update'
-                        ? '确认更新'
+                        ? fileAction.label
                         : (sourceMode === 'github' ? '导入' : '上传')}
                 </Button>
               </div>
