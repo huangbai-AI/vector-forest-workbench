@@ -9,7 +9,7 @@ import { ExternalLink, OwnerOptions, options, projectFieldLabels } from './edito
 import { linkedStepKey } from './studio-model.js'
 import {
   categories, colors, countCarryoverProjects, dateRange, filterCollabProjects, filterTaskPairs,
-  isCarryoverProject, isProjectOverdue, isStageOverdue,
+  isCarryoverProject, isProjectFinished, isProjectOverdue, isStageOverdue,
   kinds, monthLabel, projectCategories, projectOwnerIds, projectStates,
   reviewKinds, shortDate, stageEffectiveOwnerIds, stageEnd, stageLabel, stagePeriod, stageStart,
   stageStates, todayDate, videoReviewLink,
@@ -19,9 +19,10 @@ import './project-overview.css'
 
 export { countCarryoverProjects, filterCollabProjects, filterTaskPairs, stageEffectiveOwnerIds }
 
-const statusStyle = { '已排期': 'secondary', '已完成': 'secondary', '进行中': 'secondary', '推进中': 'secondary', '已跳过': 'outline' }
+const statusStyle = { '已排期': 'secondary', '已完成': 'secondary', '已发布': 'secondary', '进行中': 'secondary', '推进中': 'secondary', '已跳过': 'outline' }
 const statusTone = {
   '已完成': 'success',
+  '已发布': 'success',
   '进行中': 'info',
   '推进中': 'info',
   '已排期': 'info',
@@ -244,7 +245,8 @@ export function OverviewWorkspace({ projects, month, members, filters, onFilter,
   const activeScheduled = projects.filter(p => ['已排期', '进行中'].includes(p.status)).length
   const inProgress = projects.filter(p => p.status === '进行中').length
   const needsPlan = projects.filter(p => ['未排期', '暂定'].includes(p.status)).length
-  const finished = projects.filter(p => p.status === '已完成').length
+  const finished = projects.filter(isProjectFinished).length
+  const published = projects.filter(p => p.status === '已发布').length
   const overdueCount = projects.filter(p => isProjectOverdue(p, today)).length
   return <>
     <div className="stats overview-stats">
@@ -253,7 +255,7 @@ export function OverviewWorkspace({ projects, month, members, filters, onFilter,
       {overdueCount > 0
         ? <StatCard title="已逾期未完结" compactTitle="已逾期" icon={AlertTriangle} number={overdueCount} detail="已过计划发布日" danger/>
         : <StatCard title="待确认排期" compactTitle="待排期" icon={ListFilter} number={needsPlan} detail="未排期及暂定"/>}
-      <StatCard title="已完成" icon={CircleCheck} number={finished} detail="项目已交付完结"/>
+      <StatCard title="已完成" icon={CircleCheck} number={finished} detail={`其中 ${published} 个已发布`}/>
     </div>
     <button type="button" className="overview-charts-toggle" aria-expanded={chartsOpen} aria-controls="overview-charts" onClick={() => setChartsOpen(open => !open)}>
       {chartsOpen ? '收起分布' : '查看分布'}<span>项目类型、负责人</span><ChevronDown size={14}/>

@@ -68,3 +68,12 @@ test('大纲确认后脚本和素材可并行，回传不代替人工确认，�
   p.status = '已完成'
   assert.deepEqual(read().actions, [])
 })
+
+test('已发布项目停止生产待办，重开仍能接着原版自审', () => {
+  const project = { ...makeProject(), status: '已发布' }
+  const stage = makeStage()
+  stage.videos[0].selfReviews = [{ at: '2027-01-01T01:00:00Z', by: members[1] }]
+  assert.deepEqual(productionSnapshot(project, [stage], members, {}).actions, [])
+  project.status = '进行中'
+  assert.match(productionSnapshot(project, [stage], members, {}).actions[0].what, /第 2 轮自审/)
+})

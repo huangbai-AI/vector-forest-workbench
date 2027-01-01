@@ -233,8 +233,16 @@ export function releaseDeliverables(project, stages, progress) {
   ]
 }
 
+export function isProjectFinished(project) {
+  return project?.status === '已完成' || project?.status === '已发布'
+}
+
+export function isProjectClosed(project) {
+  return isProjectFinished(project) || project?.status === '已取消'
+}
+
 export function nextHandoverActions(project, stages, members, progress) {
-  if (!project || ['已完成', '已取消'].includes(project.status)) return []
+  if (!project || isProjectClosed(project)) return []
   const memberName = id => members.find(item => item.id === id)?.name
   const actions = []
   const allItems = workflowGroups.flatMap(group => group.items)

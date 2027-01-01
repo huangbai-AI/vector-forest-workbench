@@ -7,7 +7,7 @@ import { getLocalDeviceSnapshot, hasLocalDeviceBridge, syncLocalDeviceNow, accep
 import { videoReviewLink } from './model.js'
 import { reviewDate } from './review-list.js'
 import { deliverables, productionGroups } from './production-model.js'
-import { workflowSteps } from './studio-model.js'
+import { isProjectClosed, workflowSteps } from './studio-model.js'
 import './production.css'
 
 const assistantNames = {
@@ -296,7 +296,7 @@ export default function ProductionPanel({ initialStep, project, snapshot, onStep
             <Button size="sm" onClick={() => onStep(current.key)}>{workflowSteps[current.key].video ? '管理版本' : '打开工作稿'} <ArrowRight/></Button>
             {entry?.link && <a href={entry.link} target="_blank" rel="noreferrer">查看资料 <ArrowUpRight size={13}/></a>}
           </div>
-          {current.skill && !['已完成','已取消'].includes(project.status) && current.status !== 'skipped' &&
+          {current.skill && !isProjectClosed(project) && current.status !== 'skipped' &&
             <LocalTask key={current.key + '/' + (current.videoId || '')} project={project} step={current} snapshot={snapshot} request={request} dispatches={dispatches}/>}
           <DeliveryList items={current.received}/>
         </article>

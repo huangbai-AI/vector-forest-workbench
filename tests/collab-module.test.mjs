@@ -13,9 +13,12 @@ import {
   filterCollabProjects,
   filterTaskPairs,
   isCarryoverProject,
+  isProjectFinished,
   isProjectOverdue,
   isStageOverdue,
+  milestoneStatus,
   projectStates,
+  timelineProjects,
   stageLabel,
 } from '../src/model.js'
 import {
@@ -25,6 +28,29 @@ import {
   workflowBlockers,
   workflowStatus,
 } from '../src/studio-model.js'
+
+test('已发布与已完成可分别筛选，完结后不跨月催办、不占用其他项目的档期', () => {
+  assert.equal(projectStates[projectStates.indexOf('已完成') + 1], '已发布')
+  const published = { id: 'a', status: '已发布', month: '2026-12', end: '2026-12-03', ownerId: 'u' }
+  const completed = { ...published, id: 'b', status: '已完成', end: '2026-12-02' }
+  const ongoing = { ...published, id: 'c', status: '进行中', end: '2026-12-10' }
+  const projects = [published, completed, ongoing]
+  const stage = { id: 's', projectId: 'a', kind: '脚本审核', status: '进行中', end: published.end }
+  const data = { projects, stages: [stage] }
+  assert.deepEqual(projects.filter(isProjectFinished), [published, completed])
+  assert.equal(isProjectFinished({ status: '已取消' }), false)
+  assert.deepEqual(timelineProjects(projects), [ongoing, published, completed])
+  assert.deepEqual(filterCollabProjects(projects, { filters: { status: '已完成' } }), [completed])
+  assert.deepEqual(filterCollabProjects(projects, { filters: { status: '已发布' } }), [published])
+  assert.deepEqual(filterCollabProjects(projects, { month: '2027-01' }), [ongoing])
+  assert.deepEqual(filterTaskPairs([stage], projects, { filters: { status: '已发布' } }).visible, [[stage, published]])
+  assert.equal(isProjectOverdue(published, '2027-01-01'), false)
+  assert.equal(isStageOverdue(stage, published, '2027-01-01'), false)
+  assert.equal(milestoneStatus(published, [stage], stage), '项目已发布')
+  assert.deepEqual(nextHandoverActions(published, [stage], []), [])
+  assert.deepEqual(analyzeScheduleImpact(data, ongoing.id, published.end, 'pm').ownerConflicts, [])
+  assert.deepEqual(analyzeStageImpact(data, ongoing, '', { ...stage, projectId: ongoing.id }).ownerConflicts, [])
+})
 
 test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'workbench-collab-suite-'))
@@ -299,6 +325,7 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
       baseUpdatedAt: projLatest.updatedAt,
     }, hbCookie, { id: projAId, revision: wsNow.revision })
     assert.equal(completeProj.status, 200)
+    assert.equal(completeProj.data.projects.find(p => p.id === projAId).status, '已完成')
 
     const dealAfterComplete = (await get('?deals=1', hbCookie)).data.items.find(d => d.id === dA.data.savedId)
     assert.equal(dealAfterComplete.status, '已交付')
@@ -310,7 +337,7 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
       name: '已有品牌资料项目',
       month: '2026-12',
       category: 'AIGC 类',
-      status: '未排期',
+      status: '已发布',
       platforms: [],
       materialType: 'brief',
       materialText: '原项目已整理的实测要求',
@@ -324,6 +351,7 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
       briefMode: 'merge',
     }, edCookie)
     assert.equal(mergedProm.status, 200)
+    assert.equal(mergedProm.data.deals.deal.status, '已交付')
     assert.match(mergedProm.data.project.workflow.steps.brief.text, /原项目已整理的实测要求/)
     assert.match(mergedProm.data.project.workflow.steps.brief.text, /乙品牌补充卖点/)
 
@@ -342,6 +370,49 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
     assert.equal(delProjA.status, 200)
     const dealAAfterDelProj = (await get('?deals=1', hbCookie)).data.items.find(d => d.id === dA.data.savedId)
     assert.equal(dealAAfterDelProj.projectId, '')
+  })
+
+  await t.test('项目手动设为已发布或在协作确认发布后均同步商单，草稿和完成状态不触发发布', async () => {
+    const newDeal = await post('deals.save', { client: '发布联动品牌', status: '待提案' }, hbCookie)
+    const dealId = newDeal.data.savedId
+    const linked = await post('deals.promote', { dealId, name: '发布联动项目', end: '2026-12-12' }, hbCookie)
+    const id = linked.data.projectId
+    const project = ws => ws.projects.find(p => p.id === id)
+    const dealStatus = async () => (await get('?deals=1', hbCookie)).data.items.find(d => d.id === dealId).status
+    let ws = linked.data.workspace
+    async function update(action, input) {
+      const res = await post(action, input, hbCookie, { id, revision: ws.revision })
+      assert.equal(res.status, 200, res.data.error)
+      ws = res.data
+    }
+    const before = project(ws)
+    await update('workflow.step', { key: 'publish', text: '发布备注草稿' })
+    assert.equal(project(ws).status, before.status)
+    assert.equal(await dealStatus(), '已定题')
+    for (const key of ['fine', 'cover']) await update('workflow.skip', { key, skip: true })
+    await update('workflow.step', { key: 'publish', confirm: true })
+    ws = (await get('', hbCookie)).data
+    assert.equal(project(ws).status, '已发布')
+    assert.notEqual(project(ws).updatedAt, before.updatedAt)
+    assert.equal(await dealStatus(), '已交付')
+    const stale = await post('project.save', { ...before, baseUpdatedAt: before.updatedAt }, hbCookie, { id })
+    assert.equal(stale.status, 409)
+    const confirmed = project(ws).workflow.steps.publish
+    await update('project.save', { ...project(ws), status: '进行中' })
+    assert.equal(project(ws).status, '进行中')
+    assert.deepEqual(project(ws).workflow.steps.publish, confirmed)
+
+    const freshDeal = await post('deals.save', { client: '排期联动品牌' }, hbCookie)
+    const second = await post('deals.promote', { dealId: freshDeal.data.savedId, end: '2026-12-13' }, hbCookie)
+    const secondProject = second.data.project
+    const saved = await post('project.save', { ...secondProject, status: '已发布' }, hbCookie, {
+      id: secondProject.id, revision: second.data.workspace.revision,
+    })
+    assert.equal(saved.status, 200)
+    const reread = (await get('', hbCookie)).data.projects.find(p => p.id === secondProject.id)
+    assert.equal(reread.status, '已发布')
+    assert.equal(reread.workflow?.steps?.publish, undefined)
+    assert.equal((await get('?deals=1', hbCookie)).data.items.find(d => d.id === freshDeal.data.savedId).status, '已交付')
   })
 
   await t.test('A4 选题参考与确认定题分离、4 联动节点手动确认交付、发布前清单精准判定与本机复盘起草', async () => {
@@ -475,6 +546,7 @@ test('协作模块 A1–A6 业务规则与交叉审查全量回归测试', async
     assert.equal(retroDone.status, 200)
     const finalProj = retroDone.data.projects.find(p => p.id === proj.id)
     const finalStages = retroDone.data.stages.filter(s => s.projectId === proj.id)
+    assert.equal(finalProj.status, '已发布')
     assert.equal(workflowStatus(finalProj, finalStages, 'retrospective'), 'done')
   })
 

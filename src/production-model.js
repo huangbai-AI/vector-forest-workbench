@@ -1,5 +1,5 @@
 import {
-  latestStageVideo, linkedStage, nextHandoverActions, syncedOwner, upstreamUpdates,
+  isProjectClosed, latestStageVideo, linkedStage, nextHandoverActions, syncedOwner, upstreamUpdates,
   workflowBlockers, workflowStatus, workflowSteps, stageTypesFor,
 } from './studio-model.js'
 import { reviewAuthorId } from './review-roles.js'
@@ -118,7 +118,7 @@ export function productionSnapshot(project, stages, members, progress) {
   })
   const index = Object.fromEntries(steps.map(s => [s.key, s]))
   const actions = []
-  if (!['已完成', '已取消'].includes(project.status)) {
+  if (!isProjectClosed(project)) {
     const schedule = nextHandoverActions(project, projectStages, members, progress)
     const add = (step, what, who, kind = 'work') => {
       const scheduled = schedule.find(x => x.stepKey === step.key)

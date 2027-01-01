@@ -2,7 +2,7 @@ import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronRight, Clapperboard, FileText, FolderKanban, Link2, RotateCcw, Search, SkipForward, Sparkles, UserRound } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
-import { assignableMembers, dateRange, halfLabel, stagePoint, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
+import { assignableMembers, dateRange, halfLabel, stagePoint, isProjectClosed, isProjectOverdue, monthLabel, periodName, projectOwnerIds, videoReviewLink } from './model.js'
 import { canSkipStep, extras, mergedSteps, latestStageVideo, linkedStage, releaseDeliverables, syncedOwner, stageTypesFor, upstreamUpdates, workflowBlockers, workflowGroups, workflowSteps } from './studio-model.js'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { VideoUpload } from './VideoReview.jsx'
@@ -254,9 +254,9 @@ export default function ProjectStudio({ productionStep, project, projects, stage
       if (!q) return true
       return [row.name, row.month, row.status, row.note].filter(Boolean).join(' ').toLowerCase().includes(q)
     })
-    const active = list.filter(row => !['已完成', '已取消'].includes(row.status))
+    const active = list.filter(row => !isProjectClosed(row))
       .sort((a, b) => (b.month || '').localeCompare(a.month || ''))
-    const archived = list.filter(row => ['已完成', '已取消'].includes(row.status))
+    const archived = list.filter(isProjectClosed)
       .sort((a, b) => (b.month || '').localeCompare(a.month || ''))
     return { active, archived }
   }, [projects, project?.id, projectQuery])

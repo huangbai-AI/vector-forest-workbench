@@ -30,6 +30,7 @@ import {
 import { acknowledgeStudioUpstream, composeStudioAssistPrompt, findStudioProject, saveStudioCover, saveStudioStep, studioSources, toggleStudioStepSkip } from './studio.mjs'
 import { appendProductionReturn } from './production-returns.mjs'
 import { finishLocalPlan, planForChange, readPlans, runPlan } from './project-plans.mjs'
+import { applyCooperation, cooperationPreview, updateBoundTitle } from './studio-cooperation.mjs'
 import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
@@ -39,7 +40,7 @@ import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
-import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, projectOwnerIds, projectStates, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
+import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, isProjectFinished, projectOwnerIds, projectStates, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
 import { linkedStepKey, milestoneKinds, stageReviewLocks, workflowStageStatus } from './src/studio-model.js'
 import {
   applyBatchTopicEnrichments, cleanupTopicMedia, healTopicCoversAndPreviews, importFavorites, importWeeklyHot, addTopic,
@@ -362,6 +363,7 @@ function changeData(data, { action, id, input, revision }, actor, source) {
       }
     }
     if (existing) {
+      if (existing.link !== project.link) delete existing.syncTitleLink
       Object.assign(existing, project, { updatedAt: now })
       if (shiftDelta) {
         for (const st of data.stages) {
@@ -1431,6 +1433,34 @@ export async function api(request, response) {
     actor = await currentAccount(request)
     activityAction = body.action
     activityTarget = [body.input.name, body.input.projectId, body.input.stageId, body.id, body.input.url, body.input.key].find(value => typeof value === 'string') || ''
+    if (body.action === 'cooperation.preview' || body.action === 'cooperation.apply') {
+      assertAnyModuleAccess(actor, ['timeline', 'overview', 'studio'])
+      const { input } = body
+      if (body.action === 'cooperation.preview') {
+        const { data } = await loadData()
+        const project = findStudioProject(data, input.projectId)
+        const deal = project.dealId ? await findDealById(project.dealId) : null
+        const stages = data.stages.filter(s => s.projectId === project.id)
+        return json(response, 200, await cooperationPreview(project, stages, deal))
+      }
+      const target = await persistWrite(async () => {
+        const { data, etag } = await loadData(true)
+        const project = findStudioProject(data, input.projectId)
+        const deal = project.dealId ? await findDealById(project.dealId) : null
+        const oldRevision = data.revision
+        applyCooperation(data, input, deal, actor, changeData)
+        if (data.revision !== oldRevision) await persist(data, etag)
+        return project
+      })
+      activityTarget = target.name
+      const warnings = []
+      if (target.dealId && isProjectFinished(target)) {
+        await syncDealFromProject(target.dealId, { completed:true }, actor).catch(() => warnings.push('关联商单未同步'))
+      }
+      const warning = await updateBoundTitle(target, loadData, findDealById)
+      if (warning) warnings.push(warning)
+      return await success({ warnings })
+    }
     if (body.action === 'agent.save') return await success(await saveAgentConfig(actor, body.input))
     if (body.action === 'agent.delete') return await success(await deleteAgentConfig(actor, body.input.id))
     if (body.action === 'agent.setDefault') return await success(await setDefaultAgent(actor, body.input.id))
@@ -1559,6 +1589,7 @@ export async function api(request, response) {
       const { data } = await loadData()
       const result = await saveDeal(body.input, actor, data.members)
       let workspace
+      let changedStatus
       if (body.input.syncProjectEnd && result.deal?.projectId) {
         const syncOp = writes.then(async () => {
           const loaded = await loadData(true)
@@ -1566,7 +1597,10 @@ export async function api(request, response) {
           if (!proj) return null
           proj.end = result.deal.deliveryDate || ''
           proj.endPeriod = result.deal.deliveryPeriod || 'pm'
-          if (proj.end && proj.status === '未排期') proj.status = '已排期'
+          if (proj.end && proj.status === '未排期') {
+            proj.status = '已排期'
+            changedStatus = proj
+          }
           proj.updatedAt = new Date().toISOString()
           loaded.data.revision++
           await persist(loaded.data, loaded.etag)
@@ -1575,6 +1609,7 @@ export async function api(request, response) {
         writes = syncOp.catch(() => {})
         const syncedData = await syncOp
         if (syncedData) workspace = workspaceView(syncedData, actor)
+        if (changedStatus?.syncTitleLink) result.titleWarning = await updateBoundTitle(changedStatus, loadData, findDealById)
       }
       activityTarget = result.deal?.client || ''
       return await success(workspace ? { ...result, workspace } : result)
@@ -1733,7 +1768,7 @@ export async function api(request, response) {
       })
       writes = promoteOp.catch(() => {})
       const updatedData = await promoteOp
-      if (body.input.dealId) await linkDealToProject(body.input.dealId, targetProject.id, actor)
+      if (body.input.dealId) await linkDealToProject(body.input.dealId, targetProject.id, actor, isProjectFinished(targetProject))
       activityTarget = targetProject.name
       return await success({
         created,
@@ -1867,7 +1902,7 @@ export async function api(request, response) {
       })
       writes = dealPromoteOp.catch(() => {})
       const updatedData = await dealPromoteOp
-      const updatedDeals = await linkDealToProject(deal.id, targetProject.id, actor)
+      const updatedDeals = await linkDealToProject(deal.id, targetProject.id, actor, isProjectFinished(targetProject))
       if (targetProject.sourceTopicId) {
         await markTopicPromoted(targetProject.sourceTopicId, targetProject.id, deal.proposal || '', actor, { preserveExistingNote: true }).catch(() => {})
       }
@@ -2330,6 +2365,7 @@ export async function api(request, response) {
       assertModuleAccess(actor, 'studio')
     }
     let task
+    let titleProject
     let deletedProjectSnapshot = null
     const operation = writes.then(async () => {
       const { data, etag } = await loadData(true)
@@ -2404,7 +2440,9 @@ export async function api(request, response) {
       if (body.action === 'workflow.step' && body.input.confirm && ['topic', 'cover', 'publish', 'retrospective'].includes(body.input.key)) {
         source = await studioProgress(data, findStudioProject(data, body.id))
       }
+      const previousStatus = project?.status
       const updated = changeData(data, body, actor, source)
+      if (project?.syncTitleLink && previousStatus !== project.status) titleProject = project
       if (body.action === 'project.delete') activityTarget = body.input.name
       if (body.action === 'workflow.sync' || (body.action === 'workflow.step' && !body.input.fromWriting && ['script', 'brief'].includes(body.input.key))) {
         task = planForChange(findStudioProject(updated, body.id), body.input.key, actor.id, body.action === 'workflow.sync')
@@ -2429,19 +2467,23 @@ export async function api(request, response) {
       if (deletedProjectSnapshot) await markProjectFilesDetached(deletedProjectSnapshot).catch(() => {})
       await unlinkProjectFromDeals(body.id, actor).catch(() => {})
     }
-    if (body.action === 'project.save' || (body.action === 'stage.save' && body.input?.syncDealDelivery)) {
-      const targetProj = body.action === 'project.save'
+    const confirmedPublish = body.action === 'workflow.step' && body.input?.key === 'publish' && body.input.confirm
+    const syncDelivery = ['project.save', 'stage.save'].includes(body.action) && body.input?.syncDealDelivery
+    if (body.action === 'project.save' || confirmedPublish || syncDelivery) {
+      const targetProj = body.action !== 'stage.save'
         ? (body.id ? updated.projects.find(p => p.id === body.id) : updated.projects.at(-1))
         : updated.projects.find(p => p.id === (body.input?.projectId || updated.stages.find(s => s.id === body.id)?.projectId))
-      if (targetProj?.dealId && (targetProj.status === '已完成' || body.input?.syncDealDelivery)) {
+      if (targetProj?.dealId && (isProjectFinished(targetProj) || syncDelivery)) {
         await syncDealFromProject(targetProj.dealId, {
-          completed: targetProj.status === '已完成',
-          ...(body.input?.syncDealDelivery ? { deliveryDate: targetProj.end, deliveryPeriod: targetProj.endPeriod } : {}),
+          completed: isProjectFinished(targetProj),
+          ...(syncDelivery ? { deliveryDate: targetProj.end, deliveryPeriod: targetProj.endPeriod } : {}),
         }, actor).catch(() => {})
       }
     }
+    const view = workspaceView(updated, actor)
+    if (titleProject) view.titleWarning = await updateBoundTitle(titleProject, loadData, findDealById)
     if (task) {
-      if (body.localPlan === true) return await success({ ...workspaceView(updated, actor), localPlan: task })
+      if (body.localPlan === true) return await success({ ...view, localPlan: task })
       void runPlan(findStudioProject(updated, task.projectId), task, actor.id, false)
         .catch(error => console.error('Project plan', error.name, error.status))
     }
@@ -2463,7 +2505,7 @@ export async function api(request, response) {
       // C5：提审与审核决定立即响应站内，飞书通知改为后台异步投递，绝不阻塞工作台保存队列
       void runDelivery().catch(error => console.error('飞书异步通知待确认', error.status || error.name))
     }
-    return await success(workspaceView(updated, actor))
+    return await success(view)
   } catch (error) {
     if (!error.status) console.error(error.name, error.message)
     if (response.headersSent) { response.destroy(); return }

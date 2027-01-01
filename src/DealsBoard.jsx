@@ -235,7 +235,7 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
       setDealsData({ revision: result.revision, items: result.items })
       if (result.workspace) onWorkspaceUpdated?.(result.workspace)
       setEditing(null)
-      setNotice(deliveryChangedOnLinkedDeal && syncProjectEnd ? '已保存商单并同步更新关联项目发布日' : '已保存商务合作记录')
+      setNotice(result.titleWarning ? '商单已保存，飞书标题未同步。' + result.titleWarning : deliveryChangedOnLinkedDeal && syncProjectEnd ? '已保存商单并同步更新关联项目发布日' : '已保存商务合作记录')
     } catch (error) {
       setDialogError(error.message)
     } finally {

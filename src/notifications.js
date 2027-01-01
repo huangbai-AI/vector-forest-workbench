@@ -1,6 +1,6 @@
 import { periodName, projectOwnerIds, shortDate } from './model.js'
 import { videoVersion } from './review-list.js'
-import { latestStageVideo, linkedStepKey, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
+import { isProjectClosed, latestStageVideo, linkedStepKey, workflowGroups, workflowStatus, workflowSteps } from './studio-model.js'
 import { isFinalReviewer, reviewAuthorId } from './review-roles.js'
 
 const STORAGE_PREFIX = 'workbench-notifications-v1:'
@@ -39,7 +39,7 @@ export function isSelfTriggered(item, user) {
 const productionSteps = workflowGroups.flatMap(group => group.items)
 
 function nextStep(project, stages, key) {
-  if (['已完成', '已取消'].includes(project.status)) return null
+  if (isProjectClosed(project)) return null
   const index = productionSteps.findIndex(step => step.key === key)
   if (index < 0) return null
   for (const step of productionSteps.slice(index + 1)) {
