@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createHotBoard } from '../hotboard.mjs'
 import { fromCandidate, rankWeek, shiftDay } from '../hotboard-rank.mjs'
 import { HOT_BOARD_TEMPLATE } from '../src/hot-board-import.js'
-import { boardView, indexBoard } from '../src/hot-board-ui.js'
+import { boardView, indexBoard, listTitle, workName } from '../src/hot-board-ui.js'
 import { readJson, writeJson } from '../storage.mjs'
 import { shanghaiDate, topicWeekStart } from '../src/topic-week.js'
 
@@ -177,4 +177,71 @@ test('缺少编号时仅合并同一期同名、粉丝一致的日报样本，�
   assert.equal(board.authors[0].gain, null)
   assert.equal(board.topics[0].authorCount, 2)
   assert.equal(rankWeek({ week, today, rows: [one, { ...two, followers: 181 }] }).authors.length, 2)
+})
+
+test('按六类内容在平台内重排，搜索保留分类内名次，同一作者可进入多个分类', () => {
+  const b = rankWeek({ week, today, rows: [
+    { ...row, postId: '1', title: '写代码做网站', likes: 100 },
+    { ...row, postId: '2', title: 'AI 生成海报', likes: 300 },
+    { ...row, postId: '3', title: '用代码做动画', likes: 200, authorId: 'xyz', author: '小明' },
+  ] })
+  b.works.find(w => w.postId === '2').typeTags = ['设计教程', '其他灵感']
+  const index = indexBoard(b)
+  const category = 'VibeCoding教程'
+  const shown = boardView(b, index, 'works', { category, query: '网站' }).rows
+  assert.deepEqual(shown.map(r => r.rank), [2])
+  const creators = boardView(b, index, 'authors', { category }).rows
+  assert.deepEqual(creators.map(r => r.item.works.length), [1, 1])
+  for (const category of ['设计教程', '其他灵感']) {
+    assert.equal(boardView(b, index, 'authors', { category }).rows[0].item.authorId, 'abc')
+  }
+  assert.equal(boardView(b, index, 'authors', {}).rows[0].item.works.length, 2)
+  assert.equal(boardView(b, index, 'works', { category: 'AI办公教程' }).rows.length, 0)
+})
+
+test('周后补录及缺日期作品保留为未排名，话题按所选平台重新统计作者和作品', () => {
+  const b = rankWeek({ week, today, rows: [
+    row, { ...row, postId: '2' }, { ...row, postId: '3', platform: 'bilibili', authorId: 'def' },
+    { ...row, postId: '4', day: today, authorId: 'late', likes: 999999 },
+    { ...row, postId: '5', platform: 'xiaohongshu', authorId: '', publishedDay: '' },
+  ] })
+  const index = indexBoard(b)
+  const view = (tab, platform) => boardView(b, index, tab, { platform }).rows
+  assert.deepEqual(view('works', 'douyin').map(r => r.rank), [1, 2, null])
+  assert.equal(view('authors', 'xiaohongshu')[0].rank, null)
+  assert.equal(view('topics', 'all')[0].item.authorCount, 2)
+  const scoped = view('topics', 'douyin')[0].item
+  assert.equal(scoped.authorCount, 1)
+  assert.equal(scoped.works.length, 2)
+  assert.equal(scoped.previousCount, null)
+  assert.equal(view('topics', 'xiaohongshu').length, 0)
+})
+
+test('列表只省略首尾标签，保留正文、纯标签标题和详情原文', () => {
+  const title = '#ai漫剧 #原创 低山臭水遇知音穷山恶水出双子星'
+  assert.equal(listTitle(title), '低山臭水遇知音穷山恶水出双子星')
+  assert.equal(workName({ title }), title)
+  assert.equal(listTitle('第一集 #校园 故事 #动漫 #动画'), '第一集 #校园 故事')
+  assert.equal(listTitle('#校园 #动画'), '#校园 #动画')
+  assert.equal(listTitle(workName({ title: '&#x27;片名&#39; #动画' })), "'片名'")
+})
+
+test('头像按作者关联，封面按原作编号关联，缺日期的作品也保留图片', () => {
+  const works = [
+    { key: 'a', platform: 'douyin', postId: '1', author: '小林', authorKey: 'dy1', publishedDay: week, cover: '/api/workbench?topicThumb=1&id=a' },
+    { key: 'b', platform: 'douyin', postId: '2', author: '小林', authorKey: 'dy1', publishedDay: week },
+    { key: 'c', platform: 'xiaohongshu', postId: '1', author: '小林', authorKey: 'x1', thumbnail: 'https://example.com/note.jpg' },
+  ]
+  const b = { week, asOf: today, works, topics: [], authors: [{ key: 'dy1', platform: 'douyin', author: '小林', workKeys: ['a','b'] }] }
+  const images = { './hot-board-media/douyin-1-avatar.jpg': '/a.jpg', './hot-board-media/douyin-2-cover.jpg': '/b.jpg' }
+  const index = indexBoard(b, images)
+  assert.equal(index.byAuthor.get('dy1').avatar, '/a.jpg')
+  assert.equal(index.works[1].avatar, '/a.jpg')
+  assert.equal(index.works[0].cover, works[0].cover)
+  assert.equal(index.works[1].cover, '/b.jpg')
+  assert.equal(index.byAuthor.get('x1').avatar, undefined)
+  assert.equal(index.byAuthor.get('x1').works[0].cover, works[2].thumbnail)
+  assert.equal(works[0].avatar, undefined)
+  const live = indexBoard({ ...b, works: [{ ...works[0], authorAvatar: 'https://example.com/new.jpg' }] }, images)
+  assert.equal(live.authors[0].avatar, 'https://example.com/new.jpg')
 })
