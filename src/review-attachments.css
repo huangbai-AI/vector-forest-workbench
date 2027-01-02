@@ -5,6 +5,9 @@
 }
 .review-attach-button:hover { background:var(--accent); }
 .footage-composer-actions .review-attach-button { margin-right:auto; }
+@media (max-width:600px) {
+  .footage-composer-actions > button, .footage-fs-composer .review-attach-button { min-height:44px; min-width:44px; }
+}
 .footage-composer { grid-template-columns:minmax(0,1fr); }
 .footage-notes:has(.review-attachments.is-draft, .form-error) { overflow-y:auto; }
 .footage-notes:has(.review-attachments.is-draft) .footage-comment-list { min-height:84px; }
@@ -12,6 +15,16 @@
 .footage-fs-composer { flex-wrap:wrap; }
 .footage-fs-composer .review-attach-button { padding:0; border-color:#ffffff38; background:#262626; }
 .footage-fs-composer .form-error { flex-basis:100%; color:#ffb6b6; }
+
+.footage-composer[data-file-over] { position:relative; }
+:is(.footage-composer, .footage-fs-composer)[data-file-over] {
+  outline:2px dashed currentColor; outline-offset:-4px;
+}
+:is(.footage-composer, .footage-fs-composer)[data-file-over]::after {
+  content:'松开添加为意见附件'; position:absolute; inset:6px; pointer-events:none;
+  display:grid; place-items:center; border-radius:6px; background:var(--muted);
+  color:var(--foreground); font-size:14px; font-weight:500;
+}
 
 .review-attachments {
   display:grid; grid-template-columns:repeat(auto-fill,minmax(108px,1fr));

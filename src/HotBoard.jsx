@@ -2,18 +2,19 @@ import { Picker } from './components/ui/Picker.jsx'
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown, ArrowUpRight, CalendarDays, Check, ChevronLeft, ChevronRight, CircleHelp,
-  Eye, Forward, Hash, Heart, MessageCircle, RefreshCw, Search, Star, Upload, X,
+  Eye, Forward, Heart, ImageIcon, MessageCircle, RefreshCw, Search, Star, Upload, UserRound, X,
 } from 'lucide-react'
 import { Alert, EmptyState, Field, Input, Modal, Select, Textarea } from './components/ui/controls.jsx'
 import { Button } from './components/ui/button.jsx'
-import { topicWeekStart, topicReasonIssue } from './topic-week.js'
+import { TOPIC_TYPE_TAGS, topicWeekStart, topicReasonIssue } from './topic-week.js'
 import {
   PLATFORMS, METRICS, isNumber, shortDay, weekLabel, prevDay, stamp, count, percent,
-  externalLink, workName, metricKeys, representatives, recommendation, hasGain, isNewWork,
+  externalLink, workName, listTitle, metricKeys, representatives, recommendation, hasGain, canRankAuthor, isNewWork,
   indexBoard, boardView,
 } from './hot-board-ui.js'
 import './hot-board.css'
 
+const localImages = import.meta.glob('./hot-board-media/*.{jpg,webp}', { eager: true, query: '?url', import: 'default' })
 const TABS = { authors: '作者涨粉榜', works: '爆款作品榜', topics: '热点话题榜' }
 const ICONS = { likes: Heart, views: Eye, saves: Star, comments: MessageCircle, shares: Forward }
 const Board = createContext(null)
@@ -82,11 +83,11 @@ function Rules({ board, close }) {
     <div className="hb-rules">
       <p>团队周按北京时间周四至下周三统计。打开时默认看上一个完整周，本周只算到昨天。这里展示已收录的 AI 相关作品，排名仅限当前样本。</p>
       <h3>作者涨粉榜</h3>
-      <p>从各领域的 AI 相关新作找作者。净增取截止日与上周三日终粉丝数之差，增幅为净增除以期初粉丝数。期初为零时不排增幅。缺少日终数据或账号编号时，仅展示已有记录。</p>
+      <p>按作品分类筛选作者，缺标签时根据标题和话题暂分。跨类作者可进入多个分类，涨粉按整个账号计算。净增取截止日与上周三日终粉丝数之差，增幅为净增除以期初粉丝数。期初为零时不排增幅。缺少日终数据或账号编号时，仅展示已有记录。</p>
       <h3>爆款作品榜</h3>
-      <p>按发布日期筛选当周新作，优先取本期最后一次可用记录。仅有后续采样时会标出补录日期。抖音和小红书优先看点赞，B站优先看播放。缺少发布日期或所选指标的作品不排名。原榜名次单独标在来源里。</p>
+      <p>按发布日期筛选当周新作，优先取本期最后一次可用记录。截止后补录的作品单独展示，不参与排名。抖音和小红书优先看点赞，B站优先看播放。缺少发布日期或所选指标的作品不排名。原榜名次单独标在来源里。</p>
       <h3>热点话题榜</h3>
-      <p>同一平台的同一账号在每个话题中只计一次。跨平台账号分开计。与上周的差值只在有记录时展示。</p>
+      <p>只统计周内发布并采到的作品。同一平台的同一账号在每个话题中只计一次。跨平台账号分开计。与上周的差值只在有记录时展示。</p>
       <p>同平台缺少账号编号时，仅在同一来源、同一期的作者名和粉丝数都一致时合并观察，其余按作品分开统计。</p>
       {board.updatedAt && <small>最近更新　{stamp(board.updatedAt)}（北京时间）</small>}
     </div>
@@ -95,13 +96,16 @@ function Rules({ board, close }) {
 
 function Filters({ tab, view, state, change }) {
   const workTab = tab === 'works'
-  const placeholder = tab === 'topics' ? '搜索话题' : '搜索作者、作品'
+  const placeholder = tab === 'topics' ? '搜索话题' : '搜索作者或作品'
   return <div className="hb-controls">
-    {tab === 'topics' ? <strong className="hb-all">全部平台</strong> :
-      <div className="hb-platforms" role="group" aria-label="平台">
-        {Object.entries(PLATFORMS).map(([value, label]) => <button key={value} aria-pressed={view.platform === value}
-          onClick={() => change({ platform: value })}>{label}</button>)}
-      </div>}
+    <div className="hb-platforms" role="group" aria-label="平台">
+      {Object.entries(tab === 'topics' ? { all: '全部', ...PLATFORMS } : PLATFORMS).map(([value, label]) =>
+        <button key={value} aria-pressed={view.platform === value} onClick={() => change({ platform: value })}>{label}</button>)}
+    </div>
+    {tab !== 'topics' && <Select aria-label="内容分类" value={state.category || ''} onChange={e => change({ category: e.target.value })}>
+      <option value="">全部分类</option>
+      {TOPIC_TYPE_TAGS.map(tag => <option key={tag}>{tag}</option>)}
+    </Select>}
     {workTab && view.available.length > 1 &&
       <Select aria-label="作品排序" value={view.metric} onChange={e => change({ sorts: { ...state.sorts, [view.platform]: e.target.value } })}>
         {view.available.map(key => <option key={key} value={key}>按{METRICS[key]}数 ↓</option>)}
@@ -112,7 +116,7 @@ function Filters({ tab, view, state, change }) {
       onClick={() => change({ official: !view.onlyOfficial })}>只看官方榜</button>}
     <div className="hb-search">
       <Search size={15}/>
-      <Input aria-label={placeholder} placeholder={placeholder} value={state.query || ''}
+      <Input aria-label={placeholder} placeholder={tab === 'authors' ? '搜索作者' : tab === 'works' ? '搜索作品' : placeholder} value={state.query || ''}
         onChange={e => change({ query: e.target.value })}/>
       {state.query && <button aria-label="清空搜索" onClick={() => change({ query: '' })}><X size={15}/></button>}
     </div>
@@ -120,48 +124,36 @@ function Filters({ tab, view, state, change }) {
 }
 
 function Scope({ board, view, tab, showRules }) {
-  const current = board.week === topicWeekStart()
   const day = board.asOf && board.asOf >= board.week ? shortDay(board.asOf) : ''
-  let caption
-  if (tab === 'authors') caption = '各领域 AI 新作作者 · 粉丝记录完整 ' + view.complete + ' / ' + view.total
-  if (tab === 'topics') caption = '每个话题下，同一账号只计一次'
-  if (tab === 'works') {
-    const metric = view.metric
-    const noViews = view.platform === 'bilibili' && metric === 'likes' && !view.available.includes('views')
-    caption = '本期 AI 新作'
-    if (!metric) caption += ' · 暂无可排名的互动数据'
-    else if (view.available.length === 1) caption += ' · ' + (noViews ? '暂无播放量，' : '') + '按' + METRICS[metric] + '数排序'
-    else if (noViews) caption += ' · 暂无播放量'
-  }
+  const ranked = view.rows.filter(row => row.rank).length
+  const caption = tab === 'authors' ? ranked + ' 位上榜' + (view.rows.length > ranked ? ' · ' + (view.rows.length - ranked) + ' 条观察记录' : '')
+    : tab === 'topics' ? view.rows.length + ' 个话题' + (view.missingIds ? ' · 部分作者缺账号编号' : '')
+    : ranked + ' 件上榜' + (view.rows.length > ranked ? ' · ' + (view.rows.length - ranked) + ' 件未排名' : '')
   return <div className="hb-scope">
-    <div>
-      <span>{caption}</span>
-      {view.missingIds && <span>无账号编号的仅作观察</span>}
-    </div>
+    <span>{caption}</span>
     <button onClick={showRules} title="榜单说明" aria-label="查看榜单说明">
-      {current ? '本周' : '团队周'} · 北京时间周四至周三{day ? ' · 截至 ' + day : ''}<CircleHelp size={14}/>
+      {day && board.asOf < board.end ? '截至 ' + day + ' · ' : ''}榜单说明<CircleHelp size={14}/>
     </button>
   </div>
 }
 
-function Avatar({ item }) {
-  const glyph = Array.from(item.author?.trim() || '').find(c => /[\p{L}\d]/u.test(c))
-  return <span className="hb-avatar" aria-hidden="true" style={{ '--hue': colorFor(item.authorKey || item.key) }}>
-    {glyph?.toUpperCase() || '·'}
+function BoardImage({ src, avatar = false, id, platform }) {
+  const [broken, setBroken] = useState('')
+  const show = src && broken !== src
+  const label = avatar ? '暂无作者头像' : '暂无作品封面'
+  return <span className={avatar ? 'hb-avatar' : 'hb-art'} style={{ '--hue': colorFor(id) }}
+    data-platform={platform} title={show ? undefined : label} aria-hidden="true">
+    {show ? <img key={src} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt="" src={src}
+      onError={() => setBroken(src)}/> : avatar ? <UserRound size="58%"/> : <ImageIcon size={20}/>}
   </span>
 }
 
-function Cover({ work, large = false, children }) {
-  const [failed, setFailed] = useState('')
-  const url = externalLink(work?.cover) || (/^\/[^/]/.test(work?.cover) ? work.cover : '')
-  const src = url && url !== failed ? url : ''
-  return <span className="hb-art" data-image={!!src} style={{ '--hue': colorFor(work?.key) }}>
-    {src ? <img loading="lazy" decoding="async" referrerPolicy="no-referrer" alt="" src={src} onError={() => setFailed(url)}/> :
-      <span className="hb-art-inner" aria-hidden="true">
-        {large && work?.topic && work.topic !== work.title ? <span>{work.topic}</span> : <Hash size={large ? 40 : 20}/>}
-      </span>}
-    {children}
-  </span>
+function Avatar({ item }) {
+  return <BoardImage avatar src={item.avatar} id={item.authorKey || item.key}/>
+}
+
+function Cover({ work }) {
+  return <BoardImage src={work?.cover} id={work?.key} platform={work?.platform}/>
 }
 
 function LinkOut({ url, children, className }) {
@@ -172,8 +164,8 @@ function LinkOut({ url, children, className }) {
 
 function SourceLine({ work, all = false }) {
   const { openWork } = useContext(Board)
-  const sources = work.sources || []
-  if (!sources.length) return null
+  const sources = [...(work.sources || [])].sort((a, b) => Number(b.day === work.day) - Number(a.day === work.day))
+  if (!sources.length) return all ? null : <span className="hb-sources">来源待核</span>
   return <div className={'hb-sources' + (all ? ' is-all' : '')}>
     {(all ? sources : sources.slice(0, 1)).map((source, i) =>
       <LinkOut key={i} url={source.url} className="hb-source">
@@ -210,33 +202,45 @@ function WorkActions({ work, small = false }) {
   </div>
 }
 
-function WorkCard({ item, rank, metric }) {
+function WorkRow({ item, rank, metric }) {
   const { openWork, openAuthor, index, data } = useContext(Board)
   const author = index.byAuthor.get(item.authorKey)
-  const published = isNewWork(item, data)
   const title = workName(item)
-  return <article className="hb-card">
-    <button className="hb-cover-link" title={title} onClick={() => openWork(item)}>
-      <Cover work={item} large>
-        {rank ? <b>{rankText(rank)}</b> : <b>{!published ? (item.publishedDay ? '往期发布' : '发布日期待核') : '缺' + (METRICS[metric] || '互动') + '数据'}</b>}
-      </Cover>
-      <strong>{title}</strong>
-    </button>
-    <div className="hb-attribution">
-      <button className="hb-byline" title={author ? '查看作者与关联作品' : undefined}
-        disabled={!author} onClick={() => openAuthor(author)}>
-        <Avatar item={item}/><span>{authorName(item)}</span>
+  const status = item.day > data.asOf ? shortDay(item.day) + ' 补录'
+    : !item.publishedDay ? '发布日期待核' : !isNewWork(item, data) ? '往期发布' : '缺少' + (METRICS[metric] || '互动') + '数据'
+  return <article className="hb-work-row">
+    <b className="hb-number">{rank ? rankText(rank) : '—'}</b>
+    <div className="hb-work-main" data-platform={item.platform}>
+      <button className="hb-work-title" title={title} onClick={() => openWork(item)}>
+        <Cover work={item}/>
+        <strong>{listTitle(title)}</strong>
       </button>
-      {isNumber(item.followers) && <span>{count(item.followers)} 粉丝</span>}
+      <div className="hb-attribution">
+        <button className="hb-byline" title={author ? '查看作者与关联作品' : undefined}
+          disabled={!author} onClick={() => openAuthor(author)}>
+          <Avatar item={item}/><span>{authorName(item)}</span>
+        </button>
+        {isNumber(item.followers) && <span>{count(item.followers)} 粉丝</span>}
+        {item.publishedDay && <span title={item.publishedDay}>{shortDay(item.publishedDay)} 发布</span>}
+        {!rank && <span className="hb-supplement">{status}</span>}
+      </div>
     </div>
-    <div className="hb-observation">
-      <Metrics work={item} metric={metric}/>
-      {item.publishedDay && <span title={item.publishedDay}>{shortDay(item.publishedDay)} 发布</span>}
-    </div>
-    {item.day > data.asOf && <span className="hb-supplement">{shortDay(item.day)} 补录</span>}
     <SourceLine work={item}/>
-    <WorkActions work={item}/>
+    <div className="hb-work-stats">
+      {isNumber(item[metric]) ? <Metrics work={item} metric={metric}/> : '—'}
+    </div>
+    <WorkActions work={item} small/>
   </article>
+}
+
+function WorkList({ rows, metric }) {
+  return <div className="hb-works">
+    <div className="hb-work-head">
+      <span>排名</span><span>作品 / 作者</span><span>数据来源</span>
+      <span>{METRICS[metric] || '互动'}{metric && <ArrowDown size={13}/>}</span><span>操作</span>
+    </div>
+    {rows.map(row => <WorkRow key={row.item.key} {...row} metric={metric}/>)}
+  </div>
 }
 
 function WorkDialog({ work, close }) {
@@ -246,13 +250,14 @@ function WorkDialog({ work, close }) {
       <Cover work={work}/>
       <div>
         <h3>{title}</h3>
-        <p>{PLATFORMS[work.platform]} · {authorName(work)}{isNumber(work.followers) ? ' · ' + count(work.followers) + ' 粉丝' : ''}</p>
+        <p className="hb-detail-author"><Avatar item={work}/>{PLATFORMS[work.platform]} · {authorName(work)}{isNumber(work.followers) ? ' · ' + count(work.followers) + ' 粉丝' : ''}</p>
         <p>{work.publishedDay ? work.publishedDay + ' 发布' : '发布日期未核实'}</p>
       </div>
     </div>
     <div className="hb-record">
       <Metrics work={work} all/>
       {(work.observedAt || work.day) && <p>采样时间　{stamp(work.observedAt || work.day)}</p>}
+      {work.tags?.length > 0 && <p>分类{work.typeTags?.length ? '' : '（暂分）'}　{work.tags.join('、')}</p>}
       {work.topic && <p>话题　{work.topic}</p>}
       {work.evidence && work.evidence !== title && <p>{work.evidence}</p>}
     </div>
@@ -339,17 +344,17 @@ function Trend({ author }) {
 
 function Related({ item, topic }) {
   const [expanded, setExpanded] = useState(false)
-  const { openWork } = useContext(Board)
+  const { openWork, data } = useContext(Board)
   const reps = topic ? representatives(item.works) : item.works.slice(0, 3)
   const works = expanded ? item.works : reps
   return <div className="hb-related">
-    <h3>{topic ? (expanded ? '全部关联作品' : '各平台代表作') : '本期 AI 作品'}</h3>
+    <h3>{topic && !expanded ? '代表作' : '关联作品'}</h3>
     {works.map(work => <div key={work.key} className="hb-linked-work">
       <button className="hb-linked" title={workName(work)} onClick={() => openWork(work)}>
         <Cover work={work}/>
         <span className="hb-linked-body">
-          <strong>{workName(work)}</strong>
-          <span>{topic ? PLATFORMS[work.platform] + ' · ' + authorName(work) : shortDay(work.publishedDay) + ' 发布'}</span>
+          <strong>{listTitle(workName(work))}</strong>
+          <span className={topic ? 'hb-detail-author' : undefined}>{topic ? <><Avatar item={work}/>{PLATFORMS[work.platform]} · {authorName(work)}</> : work.day > data.asOf ? shortDay(work.day) + ' 补录' : work.publishedDay ? shortDay(work.publishedDay) + ' 发布' : '发布日期待核'}</span>
           <Metrics work={work}/>
         </span>
       </button>
@@ -363,7 +368,7 @@ function Related({ item, topic }) {
 
 function AuthorDetail({ author }) {
   const { data } = useContext(Board)
-  const complete = hasGain(author)
+  const complete = canRankAuthor(author, data)
   const first = author.trend[0]
   const last = author.trend[author.trend.length - 1]
   const partial = !complete && author.trend.length >= 2
@@ -380,7 +385,7 @@ function AuthorDetail({ author }) {
     </div>
     {complete && <p className="hb-muted">{shortDay(prevDay(data.week))} 日终 {author.startFollowers.toLocaleString('zh-CN')} 人　→　{shortDay(data.asOf)} 日终 {author.endFollowers.toLocaleString('zh-CN')} 人</p>}
     {author.inferred ? <p className="hb-muted">同一期同名且粉丝数相同，暂合并展示。</p> :
-      !complete && partial && <p className="hb-muted">缺少{!isNumber(author.startFollowers) && !isNumber(author.endFollowers) ? '期初和期末' : !isNumber(author.startFollowers) ? '期初' : '期末'}日终粉丝数，暂不计算周涨粉。</p>}
+      !complete && partial && !hasGain(author) && <p className="hb-muted">缺少{!isNumber(author.startFollowers) && !isNumber(author.endFollowers) ? '期初和期末' : !isNumber(author.startFollowers) ? '期初' : '期末'}日终粉丝数，暂不计算周涨粉。</p>}
     <Trend author={author}/>
     <Related item={author}/>
   </>
@@ -412,8 +417,9 @@ function TopicDetail({ topic }) {
 }
 
 function AuthorRow({ item, rank }) {
+  const { data } = useContext(Board)
   const sample = item.trend[item.trend.length - 1]
-  const work = item.works.find(w => w.cover) || item.works[0]
+  const work = item.works.find(w => isNewWork(w, data)) || item.works[0]
   const delta = item.trend.length >= 2 ? sample.followers - item.trend[0].followers : null
   return <>
     {rank && <b className="hb-number">{rankText(rank)}</b>}
@@ -421,7 +427,7 @@ function AuthorRow({ item, rank }) {
       <Avatar item={item}/>
       <span><strong>{authorName(item)}</strong>
         <small>{isNumber(item.startFollowers) ? '期初 ' + count(item.startFollowers) + ' 粉丝' :
-          sample ? shortDay(sample.day) + ' 采样' : item.works.length + ' 件作品'}</small>
+          sample ? (item.trend.length > 1 ? shortDay(item.trend[0].day) + ' – ' : '') + shortDay(sample.day) : item.undated ? '发布日期待核' : work.day > data.asOf ? shortDay(work.day) + ' 补录' : item.works.length + ' 件作品'}</small>
       </span>
     </span>
     {rank ? <>
@@ -430,7 +436,9 @@ function AuthorRow({ item, rank }) {
       <span>{sample ? count(sample.followers) : '—'}</span>
       <span>{isNumber(delta) ? <Growth value={delta}/> : '—'}</span>
     </>}
-    <span className="hb-example" title={work && workName(work)}><Cover work={work}/></span>
+    <span className="hb-example" title={work && workName(work)}>
+      <Cover work={work}/><span>{listTitle(workName(work))}</span>
+    </span>
   </>
 }
 
@@ -485,9 +493,7 @@ function ResultList({ view, tab, state, change, compact }) {
   const close = () => change({ selected: null }, true)
   function section(list) {
     if (!list.length) return null
-    if (workTab) return <div className="hb-grid" data-wide={view.platform === 'bilibili' || !list.some(row => row.item.cover)}>
-      {list.map(row => <WorkCard key={row.item.key} {...row} metric={metric}/>)}
-    </div>
+    if (workTab) return <WorkList rows={list} metric={metric}/>
     return <RankList rows={list} topic={topic} selected={selected} open={open} metric={metric} sort={sort => change({ sort })}/>
   }
   const divided = !compact && !workTab && selected
@@ -496,9 +502,9 @@ function ResultList({ view, tab, state, change, compact }) {
       {section(ranked)}
       {partial.length > 0 && <>
         <div className="hb-unranked">
-          <strong>{workTab ? '仅收录，未排名' : '未参与排名'}</strong>
-          <span>{workTab ? '缺少当周发布日期或' + (METRICS[metric] || '互动') + '数据' :
-            metric === 'rate' ? '缺少日终记录或期初粉丝为零' : '日终粉丝数不全，仅展示已有记录'}</span>
+          <strong>{workTab ? '未排名作品' : '作者观察'}</strong>
+          <span>{workTab ? '补录或数据不全' :
+            metric === 'rate' ? '缺少日终记录或期初粉丝为零' : '实测变化不计入周涨粉'}</span>
           {metric === 'rate' && !ranked.length && <button onClick={() => change({ sort: 'gain' })}>改看净增</button>}
         </div>
         {section(partial)}
@@ -515,7 +521,7 @@ function ResultList({ view, tab, state, change, compact }) {
 }
 
 function NoResults({ data, view, state, reset, previous }) {
-  if (state.query || view.low || view.onlyOfficial) {
+  if (state.category || state.query || view.low || view.onlyOfficial) {
     return <EmptyState title="没有符合条件的结果" action={<Button variant="outline" size="sm" onClick={reset}>清空筛选</Button>}/>
   }
   if (data.refreshing) return <EmptyState title="正在更新本期数据…"/>
@@ -524,6 +530,9 @@ function NoResults({ data, view, state, reset, previous }) {
       周四开始新的一周，周五起可查看本周数据。
     </EmptyState>
   }
+  if (view.undated) return <EmptyState title="暂无可排名的话题">
+    {view.undated} 条作品的发布日期待核，暂不计入本周话题。
+  </EmptyState>
   return <EmptyState title={(PLATFORMS[view.platform] || '') + '本期暂无符合条件的记录'}>
     {view.platform ? '可以切换平台或统计周查看。' : '可以切换统计周查看。'}
   </EmptyState>
@@ -544,7 +553,7 @@ export default function HotBoard({ request, canAdd, onAdd, canImport, onImport }
   const [importError, setImportError] = useState('')
   const [imported, setImported] = useState(false)
   const [importing, setImporting] = useState(false)
-  const index = useMemo(() => data ? indexBoard(data) : null, [data])
+  const index = useMemo(() => data ? indexBoard(data, localImages) : null, [data])
   const tab = choice || index?.defaultTab || 'works'
   const state = filters[tab] || {}
   const view = useMemo(() => data ? boardView(data, index, tab, state) : null, [data, index, tab, state])
@@ -628,7 +637,7 @@ export default function HotBoard({ request, canAdd, onAdd, canImport, onImport }
         <Scope board={data} view={view} tab={tab} showRules={() => setRules(true)}/>
         {view.rows.length ? <ResultList tab={tab} view={view} state={state} change={change} compact={compact}/> :
           <NoResults data={data} view={view} state={state} previous={previous && (() => changeWeek(previous))}
-            reset={() => change({ query: '', low: false, official: false })}/>}
+            reset={() => change({ query: '', category: '', low: false, official: false })}/>}
         {rules && <Rules board={data} close={() => setRules(false)}/>}
         {mobileDetail && <Modal open title={mobileDetail.works && mobileDetail.topic ? '话题详情' : '作者详情'}
           className="hb-dialog hb-detail" onOpenChange={() => setMobileDetail(null)} onOpenAutoFocus={e => e.preventDefault()}>

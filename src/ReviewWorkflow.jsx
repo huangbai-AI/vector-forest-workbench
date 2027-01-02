@@ -71,6 +71,7 @@ export default function ReviewWorkflow({
   onAction,
   onRefresh,
   readOnlyArchived = false,
+  hasVersionHistory = false,
 }) {
   const ask = useConfirm(video?.id)
   const [form, setForm] = useState(null)
@@ -207,12 +208,16 @@ export default function ReviewWorkflow({
     run(() => onAction('review.decide', input))
   }
 
+  // 中台的版本记录已有未提审状态，仅在有操作或额外审核信息时单列。
+  if (hasVersionHistory && !review && !canSelfReview && !canSubmit &&
+      !selfReviews.length && !previousReturn && !cleanupHint) return null
+
   return <section className="review-workflow" aria-label="版本审核">
     <div className="review-workflow-bar">
       <div className="review-workflow-status" aria-live="polite">
         <ReviewBadge review={review} selfReviews={selfReviews} openCommentCount={openCommentCount}/>
         {!latest && !readOnlyArchived && !review && <span className="review-bar-chip">历史版本</span>}
-        {draft && !isAuthor && (
+        {!hasVersionHistory && draft && !isAuthor && (
           <span className="review-bar-meta">等待作者{selfReviews.length >= 2 ? '提审' : '完成自审'}</span>
         )}
         {review?.status === 'submitted' && submittedAt && (

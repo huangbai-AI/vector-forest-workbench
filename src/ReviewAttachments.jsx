@@ -14,7 +14,7 @@ export function ReviewAttachmentPicker({ disabled, onPick, onFiles, compact = fa
         if (files.length) onFiles(files)
       }}/>
     <button type="button" className="review-attach-button" disabled={disabled}
-      aria-label="添加图片或视频" title="添加图片或视频，也可在输入框粘贴图片。最多 6 个，共 64 MB"
+      aria-label="添加图片或视频" title="点击选择或拖入图片、视频，也可在输入框粘贴图片。最多 6 个，共 64 MB"
       onClick={() => { onPick(); picker.current.click() }}>
       <Plus size={16} aria-hidden="true"/>{!compact && '图片或视频'}
     </button>
