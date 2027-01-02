@@ -47,6 +47,7 @@ const labels = {
   'ops.sendWorkerCommand': '下发 Mac mini 远程控制指令', 'ops.clearQrSnapshot': '销毁远程扫码临时截图',
   'ops.backupDatabase': '手动备份数据库快照', 'ops.cleanupExpiredMedia': '清理到期媒体文件',
   'ops.workerClaim': 'Mac mini 领单执行', 'ops.workerTaskDone': 'Mac mini 完成队列任务',
+  'skills.createPR': '提交 Skill PR',
   'skills.package': '上传 Skill 文件', 'skills.save': '上传 Skill', 'skills.update': '更新 Skill', 'skills.delete': '删除 Skill',
   'feedback.add': '提交问题反馈', 'feedback.reply': '回复问题反馈', 'feedback.status': '更新问题反馈状态', 'feedback.delete': '删除问题反馈',
 }

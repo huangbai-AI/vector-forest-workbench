@@ -2,24 +2,29 @@ import { pageResult } from './page-data.js'
 import { hasFiles } from './FileDrop.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { copyPlainText } from './clipboard.js'
-import { usePageState } from './Account.jsx'
+import { isUserSuperAdmin } from './modules.js'
+import { ReviewTag, SkillContribution } from './SkillContribution.jsx'
+import { changePanels, useSkillSummaries } from './skill-change-summary.js'
+import { useAccount, usePageState } from './Account.jsx'
 import { watchRefresh } from './background-refresh.js'
 import { DropdownMenu } from 'radix-ui'
 import * as Dialog from '@radix-ui/react-dialog'
 import {
   AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Bell, Check, Copy, Download, ExternalLink, Eye,
-  FolderUp, GitBranch, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X,
+  ChevronDown, FolderUp, GitBranch, GitPullRequest, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X,
 } from 'lucide-react'
 import {
   SKILL_CATEGORY_OPTIONS, SKILL_CATEGORY_TABS,
   skillCategoryLabel, skillDisplayName, skillSummary, skillUpdateDate, sortSkillsByCategory,
 } from './skill-summary.js'
 import { Button } from './components/ui/button.jsx'
+import { Switch } from './components/ui/controls.jsx'
+import { useSkillAutoSync } from './use-skill-auto-sync.jsx'
 import { hasNativeCliBridge, runLocalCliChat } from './local-cli-bridge.js'
 import {
   compareSkillWithLocal, downloadSkillPackage, getLocalSkillsSnapshot,
   isMobileClient, markLocalSkillSynced, packLocalSkillAsBlob, refreshLocalSkills,
-  setSkillLibraryVisible, subscribeLocalSkills, syncSkillToLocal,
+  setSkillLibraryVisible, subscribeLocalSkills, syncSkillToLocal, skillPackageUrl,
 } from './local-skills-bridge.js'
 import {
   checkGithubRepoMismatch, defaultGithubRepoUrl, nextUploadGithubDraftOnFileChange,
@@ -235,8 +240,11 @@ function matchReasonForSkill(skill, lowerQuery) {
 export default function SkillLibrary({ refreshAuth }) {
   const [records, setItems, refreshOnShow] = usePageState('skills', null)
   const [meta, setMeta] = usePageState('skills.meta', null)
-  const items = records ?? []
-  const canManage = meta ? Boolean(meta.canManage) : true
+  const { user } = useAccount()
+  const canManage = isUserSuperAdmin(user) && meta?.canManage === true
+  const [expanded, setExpanded] = useState({})
+  const [contribution, setContribution] = useState(null)
+  const [replaceLocal, setReplaceLocal] = useState(null)
   const deletedBuiltinCount = meta?.deletedBuiltinCount || 0
 
   const [loading, setLoading] = useState(!records)
@@ -248,6 +256,8 @@ export default function SkillLibrary({ refreshAuth }) {
   const [filter, setFilter] = useState('all')
 
   const [localSnap, setLocalSnap] = useState(getLocalSkillsSnapshot)
+  const { enabled: autoSync, setEnabled, progress, targets: items } = useSkillAutoSync(user?.id, records ?? [], localSnap)
+  const changes = useSkillSummaries(user?.id, items, localSnap)
   const [dismissedSyncSig, setDismissedSyncSig] = useState('')
   const [syncingSlugs, setSyncingSlugs] = useState({})
   const [uploadingSlugs, setUploadingSlugs] = useState({})
@@ -308,6 +318,31 @@ export default function SkillLibrary({ refreshAuth }) {
   const fileInputRef = useRef(null)
   const folderInputRef = useRef(null)
   const workspaceRef = useRef(null)
+  // 菜单项会随菜单一起卸载，记住列表里仍然存在的按钮。
+  const lastTrigger = useRef(null)
+  const dialogOrigins = useRef(new WeakMap())
+  function rememberTrigger(event) {
+    const target = event.target
+    if (!event.currentTarget.contains(target)) return
+    const trigger = target.closest('button, input') || target.closest('.skill-row')?.querySelector('.skill-more')
+    if (trigger) lastTrigger.current = trigger
+  }
+  const dialogFocus = {
+    onOpenAutoFocus(event) {
+      const active = document.activeElement
+      const parent = active?.closest('[role="dialog"]')
+      dialogOrigins.current.set(event.currentTarget, parent ? active : lastTrigger.current)
+    },
+    onCloseAutoFocus(event) {
+      event.preventDefault()
+      const trigger = dialogOrigins.current.get(event.currentTarget) || lastTrigger.current
+      // 关闭二次确认时回到下层弹窗，切换弹窗时不能抢走新弹窗的焦点。
+      const open = document.querySelector('[role="dialog"][data-state="open"]:not([aria-hidden="true"])')
+      if (open && !open.contains(trigger)) return
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true })
+      else if (!open) workspaceRef.current?.querySelector('.skills-search input')?.focus()
+    },
+  }
   const mobileMode = useMemo(isMobileClient, [])
 
   useEffect(() => {
@@ -358,7 +393,7 @@ export default function SkillLibrary({ refreshAuth }) {
       if (!res.ok) throw new Error(json.error || '暂时无法读取 Skill 列表')
       setMeta(prev => ({
         revision: json.revision || 0,
-        canManage: json.canManage !== false,
+        canManage: json.canManage === true,
         deletedBuiltinCount: json.deletedBuiltinCount || 0,
         githubAuth: json.githubAuth || prev?.githubAuth || null,
       }))
@@ -429,7 +464,7 @@ export default function SkillLibrary({ refreshAuth }) {
       .join('|')
   }, [pendingSyncSkills])
 
-  const hasPendingSync = localSnap.supported && pendingSyncSkills.length > 0
+  const hasPendingSync = !autoSync && localSnap.supported && pendingSyncSkills.length > 0
   const showSyncBanner = hasPendingSync && syncBannerSignature !== dismissedSyncSig
 
   const filteredItems = useMemo(() => {
@@ -456,11 +491,12 @@ export default function SkillLibrary({ refreshAuth }) {
 
   async function ensureFullSkillDetail(skill) {
     if (skill.skillMarkdown && Array.isArray(skill.files) && skill.files.length > 0) return skill
-    const res = await fetch(`/api/workbench?skillDetail=${encodeURIComponent(skill.id)}`)
+    const res = await fetch(skillPackageUrl(skill, 'skillDetail'))
     const json = await res.json().catch(() => ({}))
     if (res.status === 401) await refreshAuth?.()
     if (!res.ok) throw new Error(json.error || '读取 Skill 详情失败')
     if (json.item) {
+      if (skill.githubVersion) return { ...json.item, githubVersion: skill.githubVersion }
       setItems(curr => Array.isArray(curr) ? curr.map(row => row.id === json.item.id ? json.item : row) : curr)
       return json.item
     }
@@ -582,7 +618,7 @@ export default function SkillLibrary({ refreshAuth }) {
       const json = await res.json().catch(() => ({}))
       if (res.status === 401) await refreshAuth?.()
       if (!res.ok) throw new Error(json.error || '验证并保存 GitHub 令牌失败')
-      setMeta(m => ({ ...(m || { canManage: true }), githubAuth: json.githubAuth }))
+      setMeta(m => ({ ...(m || { canManage: false }), githubAuth: json.githubAuth }))
       let refreshedAutoUrl = ''
       if (modal?.kind === 'create' && !githubTouched && staged?.detectedSlug && json.githubAuth?.owner) {
         refreshedAutoUrl = defaultGithubRepoUrlForUpload(staged.detectedSlug, staged.detectedName, json.githubAuth.owner)
@@ -1046,7 +1082,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setLoading(false)
       if (finalItems) setItems(finalItems)
       else await loadSkills()
-      if (finalRevision) setMeta(m => ({ ...(m || { canManage: true }), revision: finalRevision }))
+      if (finalRevision) setMeta(m => ({ ...(m || { canManage: false }), revision: finalRevision }))
 
       const savedSlug = json.saved?.slug || targetSkill?.slug || ''
       const savedHash = json.saved?.contentHash || ''
@@ -1106,6 +1142,7 @@ export default function SkillLibrary({ refreshAuth }) {
 
   async function handlePushLocalToCloud(skill, { confirmedPush = false } = {}) {
     if (!skill?.slug || !skill?.id || uploadingSlugs[skill.slug] || syncingSlugs[skill.slug]) return
+    if (!canManage) return
     if (skill.githubUrl && !confirmedPush) {
       const localEntry = localSnap.skills?.[skill.slug]
       const mismatch = checkGithubRepoMismatch({
@@ -1206,7 +1243,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setLoading(false)
       if (Array.isArray(saveJson.items)) setItems(saveJson.items)
       else await loadSkills()
-      if (saveJson.revision) setMeta(m => ({ ...(m || { canManage: true }), revision: saveJson.revision }))
+      if (saveJson.revision) setMeta(m => ({ ...(m || { canManage: false }), revision: saveJson.revision }))
       await markLocalSkillSynced(skill.slug, savedHash)
       if (saveJson.saved) {
         setDetailSkill(curr => (curr?.id === skill.id ? saveJson.saved : curr))
@@ -1295,7 +1332,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setLoading(false)
       if (Array.isArray(saveJson.items)) setItems(saveJson.items)
       else await loadSkills()
-      if (saveJson.revision) setMeta(m => ({ ...(m || { canManage: true }), revision: saveJson.revision }))
+      if (saveJson.revision) setMeta(m => ({ ...(m || { canManage: false }), revision: saveJson.revision }))
       if (saveJson.saved) {
         setDetailSkill(curr => (curr?.id === skill.id ? saveJson.saved : curr))
       }
@@ -1316,14 +1353,24 @@ export default function SkillLibrary({ refreshAuth }) {
     }
   }
 
-  async function handleSyncOne(skill) {
+  async function handleSyncOne(skill, allowOverwrite = false) {
     if (!skill?.slug || syncingSlugs[skill.slug] || uploadingSlugs[skill.slug]) return
+    const info = localStatusMap.get(skill.id)
+    const current = items.find(row => row.id === skill.id)
+    if (!current || current.githubPending || current.githubVersion !== skill.githubVersion || current.contentHash !== skill.contentHash) {
+      showToast('版本正在核对或已变化，请稍后重新打开', true)
+      return
+    }
+    if (!allowOverwrite && !info?.needsSync) {
+      setReplaceLocal(skill)
+      return
+    }
     const startedAt = Date.now()
     setSyncingSlugs(prev => ({ ...prev, [skill.slug]: true }))
     try {
-      await syncSkillToLocal(skill)
+      const result = await syncSkillToLocal(skill, { allowOverwrite })
       await waitMinVisualFeedback(startedAt, 380)
-      showToast(`已将「${skill.name}」同步到本机`)
+      showToast(`已将「${skill.name}」同步到本机` + (result?.backupDir ? `，原文件保存在 ${result.backupDir}` : ''))
     } catch (err) {
       showToast(err.message || '同步到本机失败', true)
     } finally {
@@ -1371,7 +1418,7 @@ export default function SkillLibrary({ refreshAuth }) {
       if (res.status === 401) await refreshAuth?.()
       if (!res.ok) throw new Error(json.error || '检查 GitHub 更新失败')
       if (Array.isArray(json.items)) setItems(json.items)
-      if (json.revision) setMeta(m => ({ ...(m || { canManage: true }), revision: json.revision }))
+      if (json.revision) setMeta(m => ({ ...(m || { canManage: false }), revision: json.revision }))
       const total = Number(json.total ?? 0)
       const checked = Number(json.checked ?? 0)
       const failedCount = Number(json.failedCount ?? 0)
@@ -1418,7 +1465,7 @@ export default function SkillLibrary({ refreshAuth }) {
     if (!diff?.id || applyingDiffIds[diff.id]) return { ok: false }
     setApplyingDiffIds(prev => ({ ...prev, [diff.id]: true }))
     try {
-      const currentSkill = items.find(s => s.id === diff.id)
+      const currentSkill = records?.find(s => s.id === diff.id)
       const payload = actionDirection === 'pull'
         ? {
             id: diff.id,
@@ -1457,7 +1504,7 @@ export default function SkillLibrary({ refreshAuth }) {
       setLoading(false)
       if (Array.isArray(json.items)) setItems(json.items)
       else await loadSkills()
-      if (json.revision) setMeta(m => ({ ...(m || { canManage: true }), revision: json.revision }))
+      if (json.revision) setMeta(m => ({ ...(m || { canManage: false }), revision: json.revision }))
       if (json.saved) {
         setDetailSkill(curr => (curr?.id === diff.id ? json.saved : curr))
       }
@@ -1542,7 +1589,7 @@ export default function SkillLibrary({ refreshAuth }) {
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json.error || '恢复内置 Skill 失败')
       if (Array.isArray(json.items)) setItems(json.items)
-      setMeta(m => ({ ...(m || { canManage: true }), revision: json.revision || 0, deletedBuiltinCount: 0 }))
+      setMeta(m => ({ ...(m || { canManage: false }), revision: json.revision || 0, deletedBuiltinCount: 0 }))
       showToast(`已恢复 ${json.restored || 0} 个内置 Skill`)
     } catch (err) {
       showToast(err.message, true)
@@ -1570,7 +1617,7 @@ export default function SkillLibrary({ refreshAuth }) {
       if (Array.isArray(json.items)) setItems(json.items)
       else setItems(current => current.filter(item => item.id !== deleteTarget.id))
       if (json.deletedBuiltinCount !== undefined) {
-        setMeta(m => ({ ...(m || { canManage: true }), revision: json.revision || 0, deletedBuiltinCount: json.deletedBuiltinCount }))
+        setMeta(m => ({ ...(m || { canManage: false }), revision: json.revision || 0, deletedBuiltinCount: json.deletedBuiltinCount }))
       }
       if (detailSkill?.id === deleteTarget.id) setDetailSkill(null)
       showToast(`已删除「${deleteTarget.name}」`)
@@ -1681,7 +1728,8 @@ export default function SkillLibrary({ refreshAuth }) {
   )
 
   return (
-    <div className="skills-workspace" ref={workspaceRef}>
+    <div className="skills-workspace" ref={workspaceRef}
+      onPointerDownCapture={rememberTrigger} onFocusCapture={rememberTrigger} onClickCapture={rememberTrigger}>
       <div className="skills-toolbar">
         <div className="skills-filters" role="group" aria-label="Skill 阶段分类">
           {SKILL_CATEGORY_TABS.map(([value, label]) => {
@@ -1696,19 +1744,34 @@ export default function SkillLibrary({ refreshAuth }) {
         </div>
 
         <div className="skills-toolbar-actions">
-          <div className="skills-search">
-            <Search size={16} aria-hidden="true"/>
-            <input
-              aria-label="搜索 Skill"
-              placeholder="搜索名称或用途"
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-            />
-            {query && (
-              <button type="button" className="icon-button small" aria-label="清空搜索" onClick={() => setQuery('')}>
-                <X size={14}/>
-              </button>
+          <div className="skills-sync-search">
+            {(localSnap.supported || autoSync) && (
+              <div className="skills-auto" title="自动拉取已关联的 GitHub 版本，未关联时使用团队版。本机改过的会跳过。">
+                <Switch label="自动同步" checked={autoSync} disabled={syncingAll}
+                  onCheckedChange={next => {
+                    try {
+                      setEnabled(next)
+                      showToast(next ? '已开启自动同步，本机改过的 Skill 会保留' : '已关闭自动同步')
+                    } catch {
+                      showToast('无法保存自动同步设置，请检查本机存储权限', true)
+                    }
+                  }}/>
+              </div>
             )}
+            <div className="skills-search">
+              <Search size={16} aria-hidden="true"/>
+              <input
+                aria-label="搜索 Skill"
+                placeholder="搜索名称或用途"
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+              />
+              {query && (
+                <button type="button" className="icon-button small" aria-label="清空搜索" onClick={() => setQuery('')}>
+                  <X size={14}/>
+                </button>
+              )}
+            </div>
           </div>
 
           {hasPendingSync && !showSyncBanner && (
@@ -1718,14 +1781,12 @@ export default function SkillLibrary({ refreshAuth }) {
               className="skills-sync-all-btn"
               disabled={syncingAll}
               onClick={handleSyncAll}
-              title={`将云端不一致或未安装的 Skill 同步至本机 ${localSnap.baseDir}`}
+              title={`同步云端更新和未安装的 Skill 至本机 ${localSnap.baseDir}`}
             >
               {syncingAll ? <RefreshCw size={14} className="is-spinning"/> : <ArrowDownToLine size={15}/>}
               {syncingAll
                 ? '正在同步…'
-                : outdatedSyncCount > 0
-                  ? `同步更新 (${pendingSyncSkills.length})`
-                  : `同步到本地 (${pendingSyncSkills.length})`}
+                : `立即同步 (${pendingSyncSkills.length})`}
             </Button>
           )}
 
@@ -1763,14 +1824,20 @@ export default function SkillLibrary({ refreshAuth }) {
         </div>
       </div>
 
+      {autoSync && (progress.error || progress.failures?.length > 0) && (
+        <p className="skills-auto-warning" role="status">
+          {progress.error || (progress.failures.length > 2
+            ? `${progress.failures.length} 个 Skill 暂未同步，稍后会自动重试`
+            : `「${progress.failures.join('」「')}」暂未同步，稍后会自动重试`)}
+        </p>
+      )}
+
       {showSyncBanner && (
         <div className="skills-sync-banner" role="status">
           <div className="skills-sync-banner-text">
             <Bell size={15}/>
             <span>
-              {outdatedSyncCount > 0
-                ? `「${pendingSyncSkills.find(s => localStatusMap.get(s.id)?.isUpdate)?.name}」${pendingSyncSkills.length > 1 ? `等 ${pendingSyncSkills.length} 个 Skill` : ''}云端已更新，与本机不一致，是否同步到本地？`
-                : `本机还有 ${pendingSyncSkills.length} 个团队 Skill 未安装（${pendingSyncSkills.slice(0, 2).map(s => `「${s.name}」`).join('、')}${pendingSyncSkills.length > 2 ? ' 等' : ''}），是否一键同步？`}
+              有 {pendingSyncSkills.length} 个 Skill 可同步到本机。自动跳过本机有改动的项目。
             </span>
           </div>
           <div className="skills-sync-banner-actions">
@@ -1817,24 +1884,32 @@ export default function SkillLibrary({ refreshAuth }) {
           {filteredItems.map(skill => {
             const updated = skillUpdateDate(skill)
             const localInfo = localStatusMap.get(skill.id)
-            const isSyncing = Boolean(syncingSlugs[skill.slug])
+            const isSyncing = Boolean(syncingSlugs[skill.slug] || (autoSync && progress.current === skill.slug))
             const isUploadingLocal = Boolean(uploadingSlugs[skill.slug])
             const matchHint = matchReasonForSkill(skill, trimmedLowerQuery)
             const hasLocalFolder = Boolean(localSnap.skills?.[skill.slug])
-            const needsGithubPush = Boolean(skill.githubUrl && skill.contentHash && !skill.githubCommit)
+            const teamSkill = skill.githubVersion ? records.find(row => row.id === skill.id) : skill
+            const needsGithubPush = Boolean(teamSkill.githubUrl && teamSkill.contentHash && !teamSkill.githubCommit)
 
+            const state = localInfo?.status
+            const summary = changes?.[skill.slug]
+            const panels = changePanels(state, summary)
+            const openPR = () => setContribution({ skill, info: localInfo, local: localSnap.skills?.[skill.slug], summary })
+            const panelId = side => 'change-' + skill.id + '-' + side
+            const busy = isSyncing || isUploadingLocal || syncingAll || skill.githubPending
             return (
               <li
                 className="skill-row"
                 key={skill.id}
                 onClick={event => {
-                  if (event.target.closest('button, a, [role="menuitem"]')) return
+                  if (event.target.closest('button, a, .skill-changes, [role="menuitem"]')) return
                   void openDetailModal(skill)
                 }}
               >
                 <div className="skill-title-cell">
                   <div className="skill-title-line">
                     <h2>{skill.name}</h2>
+                    <ReviewTag pr={skill.openPr}/>
                     {filter === 'all' && (
                       <span className={`skill-cat-badge is-${skill.category || 'general'}`}>
                         {skillCategoryLabel(skill.category)}
@@ -1847,91 +1922,35 @@ export default function SkillLibrary({ refreshAuth }) {
                 <p className="skill-summary-text">{skillSummary(skill)}</p>
 
                 <div className="skill-meta-cell">
-                  {isUploadingLocal ? (
-                    <span className="skill-sync-pill is-busy" role="status">
-                      <RefreshCw size={12} className="is-spinning"/>
-                      正在同步 GitHub…
+                  {isUploadingLocal || isSyncing ? (
+                    <span className="skill-sync-state" role="status">
+                      <RefreshCw size={12} className="is-spinning"/>{isUploadingLocal ? '正在上云…' : '同步中…'}
                     </span>
-                  ) : localSnap.supported && localInfo?.status === 'local_modified' ? (
-                    canManage ? (
-                      <button
-                        type="button"
-                        className="skill-sync-pill is-local-push"
-                        disabled={isUploadingLocal || isSyncing || syncingAll}
-                        onClick={() => handlePushLocalToCloud(skill)}
-                        title="本机目录有未上传到云端与 GitHub 的改动，点击打包更新上云并推送"
-                      >
-                        <ArrowUpFromLine size={12}/>
-                        本机有改动 · 更新上云
-                      </button>
-                    ) : (
-                      <span className="skill-sync-state is-modified" title="本机目录有未上传到云端的改动">
-                        本机有改动
-                      </span>
-                    )
-                  ) : localSnap.supported && localInfo?.status === 'conflict' ? (
-                    <>
-                      {canManage && (
-                        <button
-                          type="button"
-                          className="skill-sync-pill is-local-push"
-                          disabled={isUploadingLocal || isSyncing || syncingAll}
-                          onClick={() => handlePushLocalToCloud(skill)}
-                          title="将本机最新目录上传覆盖云端并推送到 GitHub"
-                        >
-                          <ArrowUpFromLine size={12}/>
-                          更新上云
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="skill-sync-pill is-update"
-                        disabled={isSyncing || syncingAll}
-                        onClick={() => handleSyncOne(skill)}
-                        title={localInfo.label}
-                      >
-                        {isSyncing ? <RefreshCw size={12} className="is-spinning"/> : <ArrowDownToLine size={12}/>}
-                        {isSyncing ? '同步中…' : '拉取云端'}
-                      </button>
-                    </>
-                  ) : needsGithubPush ? (
-                    canManage ? (
-                      <button
-                        type="button"
-                        className="skill-sync-pill is-local-push"
-                        disabled={isUploadingLocal || isSyncing || syncingAll}
-                        onClick={() => handlePushStoredToGithub(skill)}
-                        title="工作台已保存此版本，但尚未推送到关联的 GitHub 仓库，点击立即推送"
-                      >
-                        <GitBranch size={12}/>
-                        未推 GitHub · 立即推送
-                      </button>
-                    ) : (
-                      <span className="skill-sync-state is-modified" title="工作台版本尚未推送到 GitHub">
-                        未推 GitHub
-                      </span>
-                    )
-                  ) : localSnap.supported && localInfo && localInfo.status !== 'unsupported' ? (
-                    localInfo.needsSync ? (
-                      <button
-                        type="button"
-                        className={'skill-sync-pill' + (localInfo.isUpdate ? ' is-update' : ' is-missing')}
-                        disabled={isSyncing || syncingAll}
-                        onClick={() => handleSyncOne(skill)}
-                        title={localInfo.label}
-                      >
-                        {isSyncing ? <RefreshCw size={12} className="is-spinning"/> : <ArrowDownToLine size={12}/>}
-                        {isSyncing ? '同步中…' : localInfo.isUpdate ? '已更新 · 同步' : '同步到本地'}
-                      </button>
-                    ) : localInfo.status === 'synced' ? (
-                      <span
-                        className="skill-sync-state is-synced"
-                        title={`本机 ${localSnap.baseDir}/${skill.slug} 已与云端${skill.githubCommit ? `及 GitHub (${skill.githubCommit}) ` : ''}一致`}
-                      >
-                        <Check size={12}/>已同步
-                      </span>
-                    ) : null
+                  ) : panels.length ? (
+                    <div className="skill-change-tags">
+                      {panels.map(({ side, label }) => {
+                        const id = panelId(side)
+                        return (
+                          <button key={side} className={'skill-sync-pill' + (side === 'local' ? ' is-local-push' : '')}
+                            type="button" aria-expanded={!!expanded[id]} aria-controls={id}
+                            onClick={() => setExpanded(old => ({ ...old, [id]: !old[id] }))}>
+                            {label}<ChevronDown size={14}/>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ) : state === 'pending' ? (
+                    <span className="skill-sync-state">{progress.running ? '正在核对…' : '待核对'}</span>
+                  ) : state === 'missing' ? (
+                    <span className="skill-sync-state">待安装</span>
+                  ) : state === 'synced' ? (
+                    <span className="skill-sync-state"><Check size={13}/>已同步</span>
                   ) : null}
+                  {canManage && needsGithubPush && !['local_modified','conflict','unknown'].includes(state) && (
+                    <button className="skill-sync-pill" disabled={busy} onClick={() => handlePushStoredToGithub(teamSkill)}>
+                      <GitBranch size={12}/>推送到 GitHub
+                    </button>
+                  )}
                   {updated && <time dateTime={updated}>更新于 {updated}</time>}
                 </div>
 
@@ -1942,17 +1961,21 @@ export default function SkillLibrary({ refreshAuth }) {
                     </Button>
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Portal>
-                    <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={10} className="skill-menu">
+                    <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={10} className="skill-menu"
+                      onCloseAutoFocus={event => {
+                        if (document.querySelector('.skill-dialog-content[data-state="open"]')) event.preventDefault()
+                      }}>
                       <DropdownMenu.Item onSelect={() => openDetailModal(skill)}>
                         <Eye size={15}/>查看详情
                       </DropdownMenu.Item>
-                      {localSnap.supported && (
-                        <DropdownMenu.Item
-                          disabled={isSyncing || isUploadingLocal || syncingAll}
-                          onSelect={() => handleSyncOne(skill)}
-                        >
-                          <ArrowDownToLine size={15}/>
-                          {localInfo?.status === 'synced' ? '重新同步到本地' : '同步到本地'}
+                      {localSnap.supported && state !== 'synced' && (
+                        <DropdownMenu.Item disabled={busy} onSelect={() => handleSyncOne(skill)}>
+                          <ArrowDownToLine size={15}/>拉取到本机
+                        </DropdownMenu.Item>
+                      )}
+                      {!isUserSuperAdmin(user) && (
+                        <DropdownMenu.Item disabled={busy} onSelect={openPR}>
+                          <GitPullRequest size={15}/>提 PR
                         </DropdownMenu.Item>
                       )}
                       {(skill.skillMarkdown || skill.hasMarkdown !== false) && (
@@ -1968,7 +1991,7 @@ export default function SkillLibrary({ refreshAuth }) {
                           <DropdownMenu.Separator className="skill-menu-separator"/>
                           <DropdownMenu.Item
                             disabled={isUploadingLocal || isSyncing || syncingAll}
-                            onSelect={() => openUpdateModal(skill)}
+                            onSelect={() => openUpdateModal(teamSkill)}
                           >
                             <RefreshCw size={15}/>编辑与更新
                           </DropdownMenu.Item>
@@ -1976,7 +1999,7 @@ export default function SkillLibrary({ refreshAuth }) {
                             <DropdownMenu.Item
                               disabled={isUploadingLocal || isSyncing || syncingAll}
                               onSelect={() => {
-                                if (localInfo?.status === 'conflict' || localInfo?.status === 'outdated') {
+                                if (['conflict', 'outdated', 'unknown'].includes(state)) {
                                   const warn = localInfo.status === 'outdated'
                                     ? '注意：云端已有更新版本，提交后将用当前本机旧目录覆盖云端'
                                     : '注意：云端与本机均有改动，提交后将用本机目录覆盖云端'
@@ -1991,10 +2014,10 @@ export default function SkillLibrary({ refreshAuth }) {
                               {isUploadingLocal ? '正在更新上云…' : '从本机目录更新上云'}
                             </DropdownMenu.Item>
                           )}
-                          {skill.githubUrl && skill.contentHash && !skill.githubCommit && (
+                          {needsGithubPush && (
                             <DropdownMenu.Item
                               disabled={isUploadingLocal || isSyncing || syncingAll}
-                              onSelect={() => void handlePushStoredToGithub(skill)}
+                              onSelect={() => void handlePushStoredToGithub(teamSkill)}
                             >
                               <GitBranch size={15}/>
                               {isUploadingLocal ? '正在推送到 GitHub…' : '同步推送到 GitHub'}
@@ -2012,21 +2035,93 @@ export default function SkillLibrary({ refreshAuth }) {
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
+                {panels.map(({ side, label, ai, lines, files }) => {
+                  const id = panelId(side)
+                  if (!expanded[id]) return null
+                  return (
+                    <div key={id} id={id} role="region" aria-label={label} className="skill-changes">
+                      <div className="skill-change-heading">
+                        <strong>{side === 'unknown' ? label : side === 'local' ? '本机改动' : '线上改动'}{ai && ' · AI 摘要'}</strong>
+                        <div className="skill-change-actions">
+                          {side !== 'online' && canManage && (
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+                              if (state === 'local_modified') void handlePushLocalToCloud(skill)
+                              else {
+                                openUpdateModal(teamSkill, 'upload')
+                                void stageFromLocalCodexDir(skill.slug, '上云将用本机版替换团队版，请确认要保留的改动。')
+                              }
+                            }}><ArrowUpFromLine/>更新上云</Button>
+                          )}
+                          {side === 'local' && !isUserSuperAdmin(user) && skill.githubUrl && (
+                            <Button size="sm" variant="outline" disabled={busy} onClick={openPR}>
+                              <GitPullRequest/>提 PR
+                            </Button>
+                          )}
+                          {side !== 'local' && (
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => handleSyncOne(skill)}>
+                              <ArrowDownToLine/>拉取到本机
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <div>
+                        {lines.length ? (
+                          <ul>{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+                        ) : <p>{summary?.loading ? '正在比对文件…' : side === 'unknown' ? localInfo.label : '暂时无法读取变更说明'}</p>}
+                        {!!files.length && (
+                          <details>
+                            <summary>查看文件差异（{files.length}）</summary>
+                            <ul>{files.map((file, i) => <li key={i}>{file}</li>)}</ul>
+                          </details>
+                        )}
+                        {side === 'online' && state === 'conflict' && <p>拉取会替换本机修改，请先提 PR 或备份。</p>}
+                        {side === 'local' && !canManage && !skill.githubUrl && <p>还未关联 GitHub，请联系超级管理员。</p>}
+                      </div>
+                    </div>
+                  )
+                })}
               </li>
             )
           })}
         </ul>
       )}
 
+      {contribution && !canManage && (
+        <SkillContribution dialogFocus={dialogFocus} draft={contribution} onClose={() => setContribution(null)} onCreated={(id, openPr) => {
+          setContribution(null)
+          readVersion.current++
+          setItems(old => old?.map(s => s.id === id ? { ...s, openPr } : s))
+          showToast('PR 已提交，点击待审核标签可在 GitHub 查看')
+        }}/>
+      )}
+      <Dialog.Root open={!!replaceLocal} onOpenChange={open => { if (!open) setReplaceLocal(null) }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay skill-overlay skill-confirm-overlay"/>
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content skill-confirm-dialog">
+            <Dialog.Title>用{replaceLocal?.githubVersion ? 'GitHub 版' : '团队版'}替换「{replaceLocal?.name}」？</Dialog.Title>
+            <Dialog.Description className="skill-pr-note">
+              本机文件将被替换，尚未提交的修改可能丢失。{canManage ? '请先备份。' : '请先备份或提 PR。'}
+            </Dialog.Description>
+            <div className="skill-dialog-foot">
+              <Dialog.Close asChild><Button variant="outline">保留本机</Button></Dialog.Close>
+              <Button variant="destructive" onClick={() => {
+                setReplaceLocal(null)
+                void handleSyncOne(replaceLocal, true)
+              }}>确认替换本机版</Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
       {/* Detail Preview Dialog */}
       <Dialog.Root open={Boolean(detailSkill)} onOpenChange={open => { if (!open) setDetailSkill(null) }}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content skill-detail-dialog">
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content skill-detail-dialog">
             {detailSkill && (() => {
               const dLocal = localStatusMap.get(detailSkill.id)
               const dUpdated = skillUpdateDate(detailSkill)
-              const dSyncing = Boolean(syncingSlugs[detailSkill.slug])
+              const dSyncing = Boolean(syncingSlugs[detailSkill.slug] || (autoSync && progress.current === detailSkill.slug))
               const dUploading = Boolean(uploadingSlugs[detailSkill.slug])
               const maintainer = detailSkill.updatedBy?.name || detailSkill.uploadedBy?.name || '团队内置'
               return (
@@ -2064,8 +2159,13 @@ export default function SkillLibrary({ refreshAuth }) {
                     </div>
                     {localSnap.supported && dLocal && (
                       <div>
-                        <span>本机状态</span>
-                        <strong>{dLocal.label || '已检查'}</strong>
+                        <span>同步状态</span>
+                        {dLocal.status === 'conflict' ? (
+                          <div className="skill-change-tags">
+                            {changePanels(dLocal.status).map(({ side, label }) =>
+                              <span key={side} className="skill-detail-status">{label}</span>)}
+                          </div>
+                        ) : <strong>{dLocal.label || '已检查'}</strong>}
                       </div>
                     )}
                     {detailSkill.githubUrl && (
@@ -2143,14 +2243,14 @@ export default function SkillLibrary({ refreshAuth }) {
                         {dUploading ? '正在更新上云…' : '更新上云'}
                       </Button>
                     )}
-                    {localSnap.supported && (
+                    {localSnap.supported && dLocal?.status !== 'synced' && (
                       <Button
                         type="button"
                         disabled={dSyncing || dUploading || syncingAll}
                         onClick={() => handleSyncOne(detailSkill)}
                       >
                         {dSyncing ? <RefreshCw size={14} className="is-spinning"/> : <ArrowDownToLine size={14}/>}
-                        {dSyncing ? '同步中…' : dLocal?.status === 'synced' ? '重新同步到本地' : '同步到本地'}
+                        {dSyncing ? '同步中…' : '拉取到本机'}
                       </Button>
                     )}
                   </div>
@@ -2165,7 +2265,7 @@ export default function SkillLibrary({ refreshAuth }) {
       <Dialog.Root open={Boolean(modal)} onOpenChange={open => { if (!open) closeModal() }}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content">
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content">
             <div className="dialog-head">
               <Dialog.Title>
                 {modal?.kind === 'update' ? `编辑「${modal.skill?.name}」` : '上传 Skill'}
@@ -2540,7 +2640,7 @@ export default function SkillLibrary({ refreshAuth }) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content" style={{ width: 'min(430px, calc(100vw - 24px))' }}>
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content" style={{ width: 'min(430px, calc(100vw - 24px))' }}>
             <div className="dialog-head">
               <Dialog.Title>确认删除 Skill</Dialog.Title>
               <Dialog.Description>
@@ -2580,7 +2680,7 @@ export default function SkillLibrary({ refreshAuth }) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay skill-confirm-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content skill-confirm-dialog">
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content skill-confirm-dialog">
             {pushConfirmModal && (
               <>
                 <div className="dialog-head">
@@ -2665,7 +2765,7 @@ export default function SkillLibrary({ refreshAuth }) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content skill-gh-diff-dialog">
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content skill-gh-diff-dialog">
             {githubDiffModal && (() => {
               const diffs = githubDiffModal.diffs || []
               const selectedCount = diffs.filter(d => selectedDiffIds[d.id]).length
@@ -2819,7 +2919,7 @@ export default function SkillLibrary({ refreshAuth }) {
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay skill-overlay skill-token-overlay"/>
-          <Dialog.Content className="dialog-content skill-dialog-content skill-token-dialog" style={{ width: 'min(460px, calc(100vw - 24px))' }}>
+          <Dialog.Content {...dialogFocus} className="dialog-content skill-dialog-content skill-token-dialog" style={{ width: 'min(460px, calc(100vw - 24px))' }}>
             <div className="dialog-head">
               <Dialog.Title>配置团队 GitHub 访问令牌</Dialog.Title>
               <Dialog.Description className="skill-detail-desc">

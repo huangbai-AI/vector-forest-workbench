@@ -790,12 +790,12 @@
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSDictionary *res = nil;
             if ([op isEqualToString:@"list"]) {
-                res = vfListLocalSkills();
+                res = vfListLocalSkills([req[@"slug"] isKindOfClass:NSString.class] ? req[@"slug"] : nil);
             } else if ([op isEqualToString:@"sync"]) {
                 NSString *slug = [req[@"slug"] isKindOfClass:NSString.class] ? req[@"slug"] : @"";
                 NSString *vhash = [req[@"versionHash"] isKindOfClass:NSString.class] ? req[@"versionHash"] : @"";
                 NSString *b64 = [req[@"zipBase64"] isKindOfClass:NSString.class] ? req[@"zipBase64"] : @"";
-                res = vfSyncLocalSkill(slug, vhash, b64);
+                res = vfSyncLocalSkill(slug, vhash, b64, req);
             } else if ([op isEqualToString:@"packLocal"]) {
                 NSString *slug = [req[@"slug"] isKindOfClass:NSString.class] ? req[@"slug"] : @"";
                 res = vfPackLocalSkill(slug);

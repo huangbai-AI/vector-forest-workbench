@@ -110,7 +110,8 @@ test('本机更新上云后再次在本地修改，准确识别为“本机有�
   }
   const conflictCmp = compareSkillWithLocal({ slug: 'huangbai-script', contentHash: 'hash-v3' }, localRevertedSnap)
   assert.equal(conflictCmp.status, 'conflict')
-  assert.equal(conflictCmp.needsSync, true)
+  assert.equal(conflictCmp.needsSync, false)
+  assert.equal(conflictCmp.baseHash, 'hash-v2')
 
   // 5. T6B：先记住旧基线 v1，之后外部工具把本机同步到 v2（磁盘 .vf-sync.json 变成 v2），再遇云端回滚到 v1，应报 outdated 而非 local_modified
   resetRememberedSyncedHashes()
@@ -142,7 +143,7 @@ test('本机更新上云后再次在本地修改，准确识别为“本机有�
     { slug: 'n1-skill', contentHash: 'hash-v1' },
     { supported: true, skills: { 'n1-skill': { slug: 'n1-skill', contentHash: 'hash-v1', syncedHash: 'hash-v1', syncedAt: tMinus10s } } },
   )
-  // 7. 云端历史记录尚未回填 contentHash 时，本机目录相对 syncedHash 已有修改仍须识别为 local_modified 而非 present
+  // 7. 仅有旧版 seed 标识，不能当成上次同步的内容版本。
   resetRememberedSyncedHashes()
   const unhydratedCloudModifiedCmp = compareSkillWithLocal(
     { slug: 'short-video-cover-generator', contentHash: '', versionHash: 'seed-legacy' },
@@ -158,7 +159,9 @@ test('本机更新上云后再次在本地修改，准确识别为“本机有�
       },
     },
   )
-  assert.equal(unhydratedCloudModifiedCmp.status, 'local_modified')
+  assert.equal(unhydratedCloudModifiedCmp.status, 'unknown')
+  assert.equal(unhydratedCloudModifiedCmp.baseHash, '')
+  assert.equal(unhydratedCloudModifiedCmp.needsSync, false)
 
   // 8. 云端已回填真实 contentHash 后，即使旧同步记录 syncedHash 是 seed-* 格式，只要上次安装内容哈希一致，本机修改必须识别为 local_modified 而非双向冲突
   resetRememberedSyncedHashes()
@@ -179,6 +182,7 @@ test('本机更新上云后再次在本地修改，准确识别为“本机有�
   )
   assert.equal(seedSyncedLocalEditedCmp.status, 'local_modified')
   assert.equal(seedSyncedLocalEditedCmp.needsSync, false)
+  assert.equal(seedSyncedLocalEditedCmp.baseHash, 'f7a1486d9a176449')
 
   // 9. 若旧同步记录是 seed-* 且本机根本未修改（local.contentHash === localHash），而云端真正更新了新包，应报单向 outdated 而非误报 conflict
   resetRememberedSyncedHashes()

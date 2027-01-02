@@ -502,7 +502,7 @@ function commitPagePayload(store, key, raw, { markPrepared = true, versions } = 
     if (versions?.startMetaVersion === undefined || metaEntry.version === versions.startMetaVersion) {
       metaEntry.write({
         revision: raw.revision || 0,
-        canManage: raw.canManage !== false,
+        canManage: raw.canManage === true,
         deletedBuiltinCount: raw.deletedBuiltinCount || 0,
       })
     }

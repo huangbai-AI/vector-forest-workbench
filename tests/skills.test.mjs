@@ -14,6 +14,7 @@ import { join } from 'node:path'
 test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉取、本机同步与实时联动', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'workbench-skills-'))
   process.env.WORKBENCH_DATA = directory
+  process.env.VF_OPS_ADMIN_EMAILS = 'member1@example.org'
   process.env.WORKBENCH_SKIP_AI_CLI = '1'
   const localCodexDir = join(directory, 'local-codex-skills')
   const localGeminiDir = join(directory, 'local-gemini-skills')
@@ -60,7 +61,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     assert.equal((await post('skills.delete', { id: 'x' })).status, 401)
   })
 
-  // member1 是管理员（WORKBENCH_TEAM_ACCOUNTS 首位），member2 是普通成员
+  // member1 已明确设为超级管理员，member2 是普通成员
   const adminSignIn = await post('account.signIn', { email: 'member1@example.org', password: 'member-test-pass' })
   assert.equal(adminSignIn.status, 200)
   const adminCookie = adminSignIn.cookie
@@ -69,7 +70,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
   assert.equal(memberSignIn.status, 200)
   const memberCookie = memberSignIn.cookie
 
-  await t.test('四大阶段分类初始化与团队全员平级权限（G1）：所有登录成员平级可用', async () => {
+  await t.test('四大阶段分类初始化与管理权限：只有超级管理员可以直接管理', async () => {
     const visit = await post('activity.visit', { route: 'skills' }, adminCookie)
     assert.equal(visit.status, 200)
 
@@ -92,10 +93,11 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
     const unchangedRes = await get(`?skills=1&summary=1&sinceRevision=${adminView.data.revision}`, adminCookie)
     assert.equal(unchangedRes.data.unchanged, true)
 
-    // 普通团队成员登录同样平级拥有操作权限
+    // 普通成员仍能浏览和拉取，不能直接管理
     const memberView = await get('?skills=1&summary=1', memberCookie)
     assert.equal(memberView.status, 200)
-    assert.equal(memberView.data.canManage, true)
+    assert.equal(memberView.data.canManage, false)
+    assert.equal(memberView.data.githubAuth, null)
   })
 
   await t.test('YAML 与 GitHub 地址边界解析：支持换行缩进、空行多段、中文子目录与非代码页拦截', () => {
@@ -402,7 +404,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
       id: customSkillId,
       name: '字幕精修助手',
       clearGithub: true,
-    }, memberCookie)
+    }, adminCookie)
     assert.equal(clearRes.data.saved.githubUrl, '')
     assert.equal(clearRes.data.saved.githubCommit, '')
 
@@ -578,12 +580,12 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
 
     try {
       // 无效令牌保存被拦截
-      const badTok = await post('skills.setGithubToken', { token: 'ghp_wrong_token_000000' }, memberCookie)
+      const badTok = await post('skills.setGithubToken', { token: 'ghp_wrong_token_000000' }, adminCookie)
       assert.equal(badTok.status, 422)
       assert.equal(badTok.data.code, 'GITHUB_AUTH_FAILED')
 
       // 保存有效团队令牌（且读取接口绝不回传明文 token）
-      const okTok = await post('skills.setGithubToken', { token: 'ghp_valid_team_token_123456' }, memberCookie)
+      const okTok = await post('skills.setGithubToken', { token: 'ghp_valid_team_token_123456' }, adminCookie)
       assert.equal(okTok.status, 200)
       assert.equal(okTok.data.githubAuth.configured, true)
       assert.equal(okTok.data.githubAuth.owner, 'huangbai-AI')
@@ -777,7 +779,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         { path: 'brand-new-skill/scripts/helper.sh', data: Buffer.from('#!/bin/sh\necho ok\n') },
       ])
       const stNew = await realFetch(endpoint + '?skillPackage=1&name=new.zip', {
-        method: 'PUT', headers: { cookie: memberCookie, 'Content-Type': 'application/octet-stream' }, body: newPkgZip,
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: newPkgZip,
       })
       const newPkgToken = (await stNew.json()).packageToken
 
@@ -785,7 +787,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
       const notFoundRes = await post('skills.save', {
         packageToken: newPkgToken,
         githubUrl: 'https://github.com/huangbai-AI/brand-new-skill',
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(notFoundRes.status, 404)
       assert.equal(notFoundRes.data.code, 'GITHUB_REPO_NOT_FOUND')
 
@@ -794,7 +796,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         packageToken: newPkgToken,
         githubUrl: 'https://github.com/huangbai-AI/brand-new-skill',
         createGithubRepo: true,
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(createdRes.status, 200)
       assert.equal(createdRes.data.githubSync?.pushed, true)
       assert.equal(createdRes.data.saved.githubCommit, 'c3d4e5f')
@@ -804,7 +806,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
       const noopPush = await post('skills.save', {
         id: newSkillId,
         pushToGithub: true,
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(noopPush.status, 200)
       assert.equal(noopPush.data.githubSync?.pushed, false)
       assert.equal(noopPush.data.githubSync?.alreadyUpToDate, true)
@@ -816,18 +818,18 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         { path: 'brand-new-skill/scripts/helper.sh', data: Buffer.from('#!/bin/sh\necho v2\n') },
       ])
       const stV2 = await realFetch(endpoint + '?skillPackage=1&name=v2.zip', {
-        method: 'PUT', headers: { cookie: memberCookie, 'Content-Type': 'application/octet-stream' }, body: v2Zip,
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: v2Zip,
       })
       const v2Token = (await stV2.json()).packageToken
 
       forbidPush = true
-      const noPermRes = await post('skills.save', { id: newSkillId, packageToken: v2Token }, memberCookie)
+      const noPermRes = await post('skills.save', { id: newSkillId, packageToken: v2Token }, adminCookie)
       assert.equal(noPermRes.status, 422)
       assert.equal(noPermRes.data.code, 'GITHUB_NO_PUSH_PERMISSION')
       forbidPush = false
 
       failNextRefUpdate = true
-      const refErrRes = await post('skills.save', { id: newSkillId, packageToken: v2Token }, memberCookie)
+      const refErrRes = await post('skills.save', { id: newSkillId, packageToken: v2Token }, adminCookie)
       assert.equal(refErrRes.status, 502)
       assert.equal(refErrRes.data.code, 'GITHUB_PUSH_FAILED')
       failNextRefUpdate = false
@@ -838,7 +840,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
       assert.equal(checkStillV1.data.item.githubCommit, 'c3d4e5f')
 
       // 故障恢复后复用同一 v2Token 重试立即成功
-      const retryOk = await post('skills.save', { id: newSkillId, packageToken: v2Token }, memberCookie)
+      const retryOk = await post('skills.save', { id: newSkillId, packageToken: v2Token }, adminCookie)
       assert.equal(retryOk.status, 200)
       assert.equal(retryOk.data.githubSync?.pushed, true)
       assert.match(retryOk.data.saved.skillMarkdown, /故障测试版 v2/)
@@ -848,12 +850,12 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         { path: 'sub-skill/SKILL.md', data: Buffer.from('---\nname: sub-skill\ndescription: 子目录同步技能说明\n---\n# 子目录技能\n') },
       ])
       const stMono = await realFetch(endpoint + '?skillPackage=1&name=mono.zip', {
-        method: 'PUT', headers: { cookie: memberCookie, 'Content-Type': 'application/octet-stream' }, body: monoZip,
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: monoZip,
       })
       const monoSave = await post('skills.save', {
         packageToken: (await stMono.json()).packageToken,
         githubUrl: 'https://github.com/huangbai-AI/team-monorepo/tree/feat/v2/skills/sub-skill',
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(monoSave.status, 200)
       assert.equal(monoSave.data.githubSync?.pushed, true)
       assert.equal(monoSave.data.githubSync?.branch, 'feat/v2')
@@ -866,11 +868,11 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         { path: 'backfill-push/scripts/go.sh', data: Buffer.from('#!/bin/sh\necho backfill\n') },
       ])
       const stBackfill = await realFetch(endpoint + '?skillPackage=1&name=backfill.zip', {
-        method: 'PUT', headers: { cookie: memberCookie, 'Content-Type': 'application/octet-stream' }, body: backfillZip,
+        method: 'PUT', headers: { cookie: adminCookie, 'Content-Type': 'application/octet-stream' }, body: backfillZip,
       })
       const localOnlySave = await post('skills.save', {
         packageToken: (await stBackfill.json()).packageToken,
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(localOnlySave.status, 200)
       const backfillId = localOnlySave.data.saved.id
       const origBackfillHash = localOnlySave.data.saved.contentHash
@@ -891,7 +893,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         keepDescription: true,
         pushToGithub: true,
         githubUrl: 'https://github.com/huangbai-AI/brand-new-skill',
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(bind404.status, 404)
       assert.equal(bind404.data.code, 'GITHUB_REPO_NOT_FOUND')
 
@@ -908,7 +910,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
         pushToGithub: true,
         createGithubRepo: true,
         githubUrl: 'https://github.com/huangbai-AI/brand-new-skill',
-      }, memberCookie)
+      }, adminCookie)
       assert.equal(bindCreateOk.status, 200)
       assert.equal(bindCreateOk.data.githubSync?.pushed, true)
       assert.equal(bindCreateOk.data.saved.githubUrl, 'https://github.com/huangbai-AI/brand-new-skill')
@@ -1117,7 +1119,7 @@ test('内容工具 Skill 库：四大分类、仅管理员维护、完整包拉�
 
     try {
       // A. 后台非强制检查（force: false）：绝不能用远端旧包回滚未推送的工作台新版，且 0 提交空仓不应把本地已存包刷坏
-      await checkGithubSkillUpdates({ force: false })
+      await checkGithubSkillUpdates({ force: false, actor: adminSignIn.data.user })
       const afterBg = await get('?skills=1', adminCookie)
       const bgCover = afterBg.data.items.find(i => i.id === 'builtin-huangbai-cover-and-copy')
       const bgShort = afterBg.data.items.find(i => i.id === 'builtin-short-video-cover-generator')

@@ -74,7 +74,7 @@ const pages = [
   ['topics', '选题中台', BookOpen, '查看团队收集的选题灵感与对标参考视频。'],
   ['hotboard', '热点榜单', TrendingUp, '按周查看 AI 相关创作、作者涨粉与热门话题。'],
   ['cover', '封面与文案', WandSparkles, '用脚本生成封面和文案，或上传底图快速排版。'],
-  ['skills', 'Skill 库', Blocks, '查找、上传和更新团队共享 Skill。'],
+  ['skills', 'Skill 库', Blocks, '查看团队 Skill，同步到本机。'],
   ['analytics', '数据看板', BarChart3, '查看各平台的整体表现、账号增长和作品数据。'],
   ['expenses', '报销', Receipt, '提交有发票或无发票报销。'],
   ['attendance', '请假加班', Clock, '填报加班工时与休假申请。'],
@@ -1132,7 +1132,7 @@ function App() {
           )}
           {visibleModuleSet.has('skills') && (
             <WorkspacePage active={page === 'skills'}>
-              <SkillLibrary refreshAuth={refresh}/>
+              <SkillLibrary key={`${user?.id}:${user?.isSuperAdmin}`} refreshAuth={refresh}/>
             </WorkspacePage>
           )}
           {visibleModuleSet.has('analytics') && (
@@ -1413,6 +1413,7 @@ function App() {
 
     {user && !standaloneReview && canViewSkills && (
       <SkillSyncNotifier
+        key={user.id}
         user={user}
         onOpenSkills={() => navigate('skills')}
         onToast={notify}
