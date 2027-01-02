@@ -31,6 +31,7 @@ import { acknowledgeStudioUpstream, composeStudioAssistPrompt, findStudioProject
 import { appendProductionReturn } from './production-returns.mjs'
 import { finishLocalPlan, planForChange, readPlans, runPlan } from './project-plans.mjs'
 import { readSavedWechat, saveWechat, scanLocalWechat } from './wechat-business.mjs'
+import { projectTitleIcon } from './studio-feishu-title.mjs'
 import { applyCooperation, cooperationPreview, updateBoundTitle } from './studio-cooperation.mjs'
 import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
@@ -139,6 +140,20 @@ const blobPath = storagePrefix + 'workbench.json'
 const emptyData = () => ({ revision: 0, members: [], projects: [], stages: [] })
 const loadData = (forWrite = false) => readJson(blobPath,emptyData,forWrite)
 const persist = (data, etag) => writeJson(blobPath,data,etag)
+
+// 保存前只记下已绑定项目的图标，落库并释放写队列后再同步飞书。
+function watchTitle(data, project) {
+  if (!project?.syncTitleLink) return
+  const before = projectTitleIcon(project, data.stages)
+  const link = project.syncTitleLink
+  return updated => {
+    const current = updated.projects.find(item => item.id === project.id)
+    if (current?.syncTitleLink === link && projectTitleIcon(current, updated.stages) !== before) {
+      return updateBoundTitle(current, loadData, findDealById)
+    }
+  }
+}
+
 
 const persistWrite = fn => {
   const op = writes.then(fn)
@@ -1386,6 +1401,7 @@ export async function api(request, response) {
       return await success(result)
     }
     const mutateData = async change => {
+      let syncTitle
       const op = writes.then(async () => {
         const { data, etag } = await loadData(true)
         if (change.action === 'studio.delivery') {
@@ -1407,12 +1423,15 @@ export async function api(request, response) {
           }
           return { delivery, duplicate }
         }
+        syncTitle = watchTitle(data, data.projects.find(p => p.id === change.input.projectId))
         const updated = changeData(data, { ...change, revision: data.revision }, actor)
         await persist(updated, etag)
         return updated
       })
       writes = op.catch(() => {})
-      return op
+      const result = await op
+      await syncTitle?.(result)
+      return result
     }
     const agentSaveReviewComments = async (commentInput, agentActor) => {
       const { data } = await loadData()
@@ -1426,11 +1445,13 @@ export async function api(request, response) {
     }
     const agentUpdateCommentStatus = (statusInput, agentActor) => saveReviewComments(statusInput, agentActor || actor)
     const agentCommitLocalVideo = async ({ stageId, filePath, replaceVideoId }, uploadActor) => {
+      let syncTitle
       const staged = await stageLocalVideoFileForCommit(stageId, filePath)
       const op = writes.then(async () => {
         const { data, etag } = await loadData(true)
         const stage = data.stages.find(item => item.id === stageId)
         if (!stage) fail('找不到指定的审片阶段', 404)
+        syncTitle = watchTitle(data, data.projects.find(p => p.id === stage.projectId))
         const effectiveReplaceId = replaceVideoId || (stage.videos?.length >= 3 ? stage.videos[0]?.id : undefined)
         const change = await commitVideo(data, {
           stageId,
@@ -1462,7 +1483,9 @@ export async function api(request, response) {
         }
       })
       writes = op.catch(() => {})
-      return op
+      const result = await op
+      await syncTitle?.(result.data)
+      return result
     }
     if (body.action === 'agent.tool') {
       const scoped = resolveScopedToken(request)
@@ -2554,12 +2577,13 @@ export async function api(request, response) {
       assertModuleAccess(actor, 'studio')
     }
     let task
-    let titleProject
+    let syncTitle
     let deletedProjectSnapshot = null
     const operation = writes.then(async () => {
       const { data, etag } = await loadData(true)
       const stage = data.stages.find(item => item.id === (body.input.stageId || body.id))
       const project = data.projects.find(item => item.id === (body.input.projectId || stage?.projectId || body.id))
+      syncTitle = watchTitle(data, project)
       if (body.action === 'project.delete' && project) deletedProjectSnapshot = structuredClone(project)
       activityTarget = [project?.name, stage?.kind].filter(Boolean).join(' / ') || activityTarget
       if (['review.self', 'review.final', 'review.submit', 'review.decide', 'review.sync', 'review.withdraw'].includes(body.action)) {
@@ -2629,9 +2653,7 @@ export async function api(request, response) {
       if (body.action === 'workflow.step' && body.input.confirm && ['topic', 'cover', 'publish', 'retrospective'].includes(body.input.key)) {
         source = await studioProgress(data, findStudioProject(data, body.id))
       }
-      const previousStatus = project?.status
       const updated = changeData(data, body, actor, source)
-      if (project?.syncTitleLink && previousStatus !== project.status) titleProject = project
       if (body.action === 'project.delete') activityTarget = body.input.name
       if (body.action === 'workflow.sync' || (body.action === 'workflow.step' && !body.input.fromWriting && ['script', 'brief'].includes(body.input.key))) {
         task = planForChange(findStudioProject(updated, body.id), body.input.key, actor.id, body.action === 'workflow.sync')
@@ -2670,7 +2692,7 @@ export async function api(request, response) {
       }
     }
     const view = workspaceView(updated, actor)
-    if (titleProject) view.titleWarning = await updateBoundTitle(titleProject, loadData, findDealById)
+    if (syncTitle) view.titleWarning = await syncTitle(updated)
     if (task) {
       if (body.localPlan === true) return await success({ ...view, localPlan: task })
       void runPlan(findStudioProject(updated, task.projectId), task, actor.id, false)

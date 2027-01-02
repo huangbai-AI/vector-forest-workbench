@@ -4,7 +4,7 @@ import { readProjectDocument } from './content-sources.mjs'
 import { coverDocumentUrl } from './src/cover-draft.js'
 import { halfDate, nodeTime, shiftClock, halfPeriod, isProjectClosed, release, stagePoint, projectStates } from './src/model.js'
 import { isTimelineNode, milestoneKinds, timelineKinds, timelineLabel, workflowStatus, linkedStepKey } from './src/studio-model.js'
-import { statusEmoji, syncProjectTitle } from './studio-feishu-title.mjs'
+import { projectTitleIcon, syncProjectTitle } from './studio-feishu-title.mjs'
 
 import { readSchedule } from './src/schedule-text.js'
 export { readSchedule }
@@ -95,7 +95,8 @@ export async function cooperationPreview(project, stages, deal, read = readProje
       selected: !isProjectClosed(project) && status.status !== '已取消' && (!explicit.includes(status) || projectStates.indexOf(status.status) > projectStates.indexOf(project.status)) })
   }
   return { id: project.id, name: project.name, status: project.status, link, title, changes, warnings,
-    auto: Boolean(link && project.syncTitleLink === link), version: syncVersion(project, stages, deal), icons:statusEmoji }
+    auto: Boolean(link && project.syncTitleLink === link), version: syncVersion(project, stages, deal), icons:
+      Object.fromEntries(projectStates.map(status => [status, projectTitleIcon({ ...project, status }, stages)])) }
 }
 
 export function applyCooperation(data, input, deal, actor, changeData) {
@@ -169,7 +170,7 @@ export function updateBoundTitle(project, loadData, findDeal, write = syncProjec
     if (current?.syncTitleLink !== project.syncTitleLink || current.status !== project.status) return
     const deal = current.dealId ? await findDeal(current.dealId) : null
     if (internalDocument(current, deal) !== current.syncTitleLink) return '请检查内部飞书文档绑定'
-    try { await write({ ...current, dealBriefLink: deal?.briefLink }) } catch (error) { return error.message || '飞书标题未同步' }
+    try { await write({ ...current, dealBriefLink: deal?.briefLink }, data.stages) } catch (error) { return error.message || '飞书标题未同步' }
   }).catch(() => '飞书标题未同步，请重试').finally(() => { if (pending.get(id) === op) pending.delete(id) })
   pending.set(id, op)
   return op

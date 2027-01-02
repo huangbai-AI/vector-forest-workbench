@@ -54,7 +54,9 @@ test('合作同步读取、核对与回写', async t => {
     if (pathname.endsWith('raw_content')) return Response.json({ code:0, data:{ content:'1.9发布 1.8初稿' } })
     if (options.method === 'PATCH') {
       writes++
-      title = JSON.parse(options.body).update_text_elements.elements[0].text_run.content
+      assert.equal(pathname,'/open-apis/drive/v1/files/InternalDoc')
+      assert.equal(new URL(url).search,'?type=docx')
+      title = JSON.parse(options.body).new_title
     }
     return Response.json({ code:0, data:{ document:{ title, revision_id:writes+1 } } })
   })
@@ -90,7 +92,7 @@ test('合作同步读取、核对与回写', async t => {
     assert.deepEqual(row.changes.map(x => x.source), ['发布排期','最早节点推算','项目备注','商单','飞书','飞书'])
     const input = { projectId, version:row.version, changes:row.changes.filter(x => x.selected), auto:true }
     assert.deepEqual((await request('cooperation.apply', input)).warnings,[])
-    assert.equal(title,'📅 短视频项目')
+    assert.equal(title,'💡 短视频项目')
     await request('cooperation.apply', input, undefined,409)
     const ws = await request()
     assert.equal(project(ws).start,'2027-01-02')
@@ -101,8 +103,22 @@ test('合作同步读取、核对与回写', async t => {
     assert.equal(writes,1)
   })
 
+  await t.test('阶段推进时项目状态不变也同步标题，同阶段改日期不重复写入', async () => {
+    for (const [kind,icon] of [['大纲审核','📝'],['脚本审核','🎞️'],['视频初稿','📦']]) {
+      const ws = await request()
+      const stage = ws.stages.find(s => s.kind === kind)
+      await request('stage.save',{...stage, status:'已完成'},stage.id)
+      assert.equal(title,icon+' 短视频项目')
+      const row = await preview()
+      assert.equal(row.icons[row.status],icon)
+    }
+    const stage = (await request()).stages.find(s => s.kind === '视频初稿')
+    await request('stage.save',{...stage, endTime:'15:20'},stage.id)
+    assert.equal(writes,4)
+  })
+
   await t.test('已完成、已发布按状态替换图标，关闭联动后停止写入', async () => {
-    for (const [status,icon] of [['已完成','✅'],['已发布','🚀']]) {
+    for (const [status,icon] of [['已完成','📦'],['已发布','✅']]) {
       const ws = await request('project.save',{ ...project(await request()),status },projectId)
       assert.equal(ws.titleWarning,undefined)
       assert.equal(title,icon+' 短视频项目')
@@ -110,7 +126,11 @@ test('合作同步读取、核对与回写', async t => {
     const row = await preview()
     await request('cooperation.apply',{projectId, version:row.version, changes:[], auto:false})
     await request('project.save',{ ...project(await request()),status:'进行中' },projectId)
-    assert.equal(writes,3)
+    for (const kind of ['大纲审核','脚本审核','视频初稿']) {
+      const stage = (await request()).stages.find(s => s.kind === kind)
+      await request('stage.save',{...stage,status:'未开始'},stage.id)
+    }
+    assert.equal(writes,5)
   })
 
   await t.test('多个越界节点一次列出，未确认不落库', async () => {

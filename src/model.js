@@ -152,6 +152,11 @@ export function nodeLabel(stage) {
     : stage.name && stage.name !== stage.kind ? stage.name : timelineLabel(stage.kind)
 }
 
+export function currentTimelineNode(nodes) {
+  const unfinished = nodes.filter(n => n.status !== '已完成')
+  return unfinished.find(n => n.status !== '未开始') || unfinished[0]
+}
+
 // 排期点、展开列表和筛选使用完全相同的记录，隐藏或跳过不影响协作和审片。
 export function timelineRows(projects, stages) {
   const rows = new Map(projects.map(project => [project.id, { stages: [], nodes: [] }]))
@@ -166,10 +171,7 @@ export function timelineRows(projects, stages) {
       row.nodes.push({ stage, status, order: rank < 0 ? timelineKinds.length : rank })
     }
     row.nodes.sort((a,b) => a.order - b.order)
-    if (!isProjectClosed(project)) {
-      const unfinished = row.nodes.filter(n => n.status !== '已完成')
-      row.current = unfinished.find(n => n.status !== '未开始') || unfinished[0]
-    }
+    if (!isProjectClosed(project)) row.current = currentTimelineNode(row.nodes)
   }
   return rows
 }

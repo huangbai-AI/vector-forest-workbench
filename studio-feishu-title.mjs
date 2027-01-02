@@ -1,13 +1,32 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { isSupportedFeishuHost, projectDocumentTarget, requestFeishu } from './content-sources.mjs'
+import { currentTimelineNode, projectStates, timelineRows } from './src/model.js'
+import { workflowStatus } from './src/studio-model.js'
 import { cloud, fail } from './storage.mjs'
 
-export const statusEmoji = Object.freeze({
-  未排期: '⚪', 暂定: '🟡', 已排期: '📅', 进行中: '🟢', 已完成: '✅', 已发布: '🚀', 已取消: '🚫',
-})
+const stageIcons = { 大纲审核: '💡', 脚本审核: '📝', 视频初稿: '🎞️', '发布／发稿': '📦' }
+// 只替换标题开头的工作台图标，兼容旧版和带/不带变体选择符的胶片。
+const prefix = /^(\s*)(?:⚪|🟡|📅|🟢|🚀|🚫|💡|📝|🎞|📦|✅)\uFE0F?/u
 
-const prefix = new RegExp('^(\\s*)(' + Object.values(statusEmoji).join('|') + ')\\uFE0F?', 'u')
+export function projectTitleIcon(project, stages = []) {
+  if (project.status === '已取消') return '🚫'
+  const own = stages.filter(stage => stage.projectId === project.id)
+  if (project.status === '已发布' || workflowStatus(project, own, 'publish') === 'done' ||
+      Object.values(project.workflow?.workSnapshots || {}).some(item => item?.published)) return '✅'
+  if (project.status === '已完成') return '📦'
+  // 与甘特图使用相同的交接、跳过与审片进度，自定义节点不改变四个主阶段。
+  const { nodes } = timelineRows([project], own).get(project.id)
+  const main = nodes.filter(n => Object.hasOwn(stageIcons, n.stage.kind))
+  const current = currentTimelineNode(main)
+  if (current) return stageIcons[current.stage.kind]
+  return main.length ? '📦' : '💡'
+}
+
+export function titleWithIcon(title, emoji) {
+  return prefix.test(title) ? title.replace(prefix, '$1' + emoji) : emoji + (title ? ' ' + title : '')
+}
+
 const runFile = promisify(execFile)
 
 function documentLink(value) {
@@ -37,10 +56,9 @@ async function cli(args) {
   return result
 }
 
-async function localRequest(path, body, params) {
-  const args = ['api', body ? 'PATCH' : 'GET', '/open-apis' + path, '--as', 'user']
+async function localRequest(path, params) {
+  const args = ['api', 'GET', '/open-apis' + path, '--as', 'user']
   if (params) args.push('--params', JSON.stringify(params))
-  if (body) args.push('--data', JSON.stringify(body))
   return (await cli(args)).data
 }
 
@@ -53,59 +71,62 @@ async function target(link, parsed) {
     const { token, accessToken } = await projectDocumentTarget(link)
     return {
       token,
-      async request(path, body, params) {
+      async request(path, params) {
         if (params) path += '?' + new URLSearchParams(params)
-        return (await requestFeishu(path, accessToken, body, body ? 'PATCH' : 'GET')).data
+        return (await requestFeishu(path, accessToken)).data
       },
+      rename: title => requestFeishu('/drive/v1/files/' + parsed.token + '?type=' + parsed.type,
+        accessToken, { new_title: title }, 'PATCH'),
     }
   }
   const identity = await cli(['whoami', '--as', 'user'])
   if (!identity.available || identity.identity !== 'user') fail('请先登录本机飞书命令行', 403)
   let { token } = parsed
   if (parsed.type === 'wiki') {
-    const node = (await localRequest('/wiki/v2/spaces/get_node', null, { token }))?.node
+    const node = (await localRequest('/wiki/v2/spaces/get_node', { token }))?.node
     if (node?.obj_type !== 'docx' || typeof node.obj_token !== 'string' || !/^[A-Za-z0-9_-]{3,128}$/.test(node.obj_token)) {
       fail('请使用指向飞书云文档的知识库链接', 422)
     }
     token = node.obj_token
   }
-  return { token, request: localRequest }
+  return { token, request: localRequest,
+    rename: title => cli(['drive', '+update-title', '--url', link, '--title', title, '--as', 'user']) }
 }
 
 // Only the saved internal project document is a write target. Never use a step link as a fallback.
-export async function syncProjectTitle(project) {
+export async function syncProjectTitle(project, stages = []) {
   const parsed = documentLink(project?.link)
   if (!parsed) fail('请先绑定团队的飞书项目文档或知识库文档', 422)
-  if (!Object.hasOwn(statusEmoji, project.status)) fail('请先确认项目状态', 422)
+  if (!projectStates.includes(project.status)) fail('请先确认项目状态', 422)
   const brief = project.workflow?.steps?.brief
   const briefLinks = [project.briefLink, project.dealBriefLink, brief?.link, ...(brief?.links || [])]
   const briefTokens = briefLinks.map(link => documentLink(link)?.token)
   const refuseBrief = () => fail('客户需求文档不能用于同步状态，请单独绑定内部项目文档', 422)
   if (briefTokens.includes(parsed.token)) refuseBrief()
-  const { token, request } = await target(project.link, parsed)
+  const { token, request, rename } = await target(project.link, parsed)
   if (briefTokens.includes(token)) refuseBrief()
   for (const link of new Set(briefLinks)) {
     const ref = documentLink(link)
     if (ref?.type !== 'wiki') continue
-    const node = (await request('/wiki/v2/spaces/get_node', null, { token:ref.token }))?.node
+    const node = (await request('/wiki/v2/spaces/get_node', { token:ref.token }))?.node
     if (!node?.obj_token || node.obj_token === token) refuseBrief()
   }
   const path = '/docx/v1/documents/' + token
   const read = async () => (await request(path))?.document
   const before = await read()
   if (typeof before?.title !== 'string') fail('无法读取飞书文档标题，请核对链接和读取权限', 502)
-  const emoji = statusEmoji[project.status]
-  const match = before.title.match(prefix)
-  if (match?.[2] === emoji) return { title: before.title, changed: false }
-  const title = match ? before.title.replace(prefix, '$1' + emoji) : emoji + (before.title ? ' ' + before.title : '')
+  const title = titleWithIcon(before.title, projectTitleIcon(project, stages))
+  if (title === before.title) return { title, changed: false }
   if (!Number.isSafeInteger(before.revision_id) || before.revision_id < 1) {
     fail('无法确认飞书文档版本，未修改标题，请稍后重试', 502)
   }
-  // Feishu's page block has the same ID as the document. Its text elements are the title only.
+  // Drive 改名不接受文档版本参数，写入前再核对一次，避免覆盖同事刚改的标题。
+  const latest = await read()
+  if (latest?.revision_id !== before.revision_id || latest.title !== before.title) {
+    fail('飞书文档已更新，请重新读取后再同步', 409)
+  }
   try {
-    await request(path + '/blocks/' + token, {
-      update_text_elements: { elements: [{ text_run: { content: title } }] },
-    }, { document_revision_id: before.revision_id })
+    await rename(title)
   } catch (error) {
     if (error.status === 403) fail('请给工作台飞书应用授予此文档的编辑权限', 403)
     if (error.status === 429) throw error
