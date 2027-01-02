@@ -106,7 +106,7 @@ export default function CooperationSync({ projects, request, refresh, editProjec
             <a href={row.link} target="_blank" rel="noreferrer">{row.title || '打开内部飞书文档'} ↗</a>
             <label>
               <input type="checkbox" checked={row.auto} disabled={disabled} onChange={e => patch(row.id, { auto:e.target.checked, retry:false })}/>
-              <span>同步飞书标题图标 {row.icons[status]}，以后随状态更新</span>
+              <span>同步飞书标题图标 {row.icons[status]}，随项目阶段更新</span>
             </label>
             {row.auto && row.savedAuto && <label><input type="checkbox" checked={!!row.retry} disabled={disabled}
               onChange={e => patch(row.id, { retry:e.target.checked })}/>重新同步当前图标</label>}
