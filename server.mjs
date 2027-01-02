@@ -30,6 +30,7 @@ import {
 import { acknowledgeStudioUpstream, composeStudioAssistPrompt, findStudioProject, saveStudioCover, saveStudioStep, studioSources, toggleStudioStepSkip } from './studio.mjs'
 import { appendProductionReturn } from './production-returns.mjs'
 import { finishLocalPlan, planForChange, readPlans, runPlan } from './project-plans.mjs'
+import { readSavedWechat, saveWechat, scanLocalWechat } from './wechat-business.mjs'
 import { applyCooperation, cooperationPreview, updateBoundTitle } from './studio-cooperation.mjs'
 import { importWriting, syncWriting, writePrompt } from './studio-writing.mjs'
 import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjectFilesDetached, uploadStudioFile } from './studio-files.mjs'
@@ -1481,6 +1482,31 @@ export async function api(request, response) {
     actor = await currentAccount(request)
     activityAction = body.action
     activityTarget = [body.input.name, body.input.projectId, body.input.stageId, body.id, body.input.url, body.input.key].find(value => typeof value === 'string') || ''
+    if (typeof body.action === 'string' && body.action.startsWith('wechat.')) {
+      // 只认登录会话解析的超级管理员标志，不能使用客户端传来的角色或运维权限。
+      const authorize = account => {
+        if (account?.isSuperAdmin !== true) fail('仅超级管理员可读取或保存微信商务线索', 403)
+        if (account.id !== actor.id) fail('登录账号已变更，请重新登录', 403)
+      }
+      authorize(actor)
+      const actorId = actor.id
+      if (body.action === 'wechat.authorize') return json(response, 200, { ok:true, actorId })
+      if (body.action === 'wechat.saved') return json(response, 200, { actorId, saved:await readSavedWechat(actor) })
+      if (body.input.actorId !== actorId) fail('登录账号已变更，请刷新后重试', 403)
+      if (body.action === 'wechat.scan') {
+        const result = await scanLocalWechat(request)
+        authorize(await currentAccount(request))
+        return json(response, 200, { ok:true, ...result })
+      }
+      if (body.action === 'wechat.apply') {
+        const result = await persistWrite(async () => {
+          authorize(await currentAccount(request))
+          return saveWechat({ actor, input:body.input, loadData, blobPath, changeData })
+        })
+        return json(response, 200, result)
+      }
+      fail('找不到该操作', 404)
+    }
     if (body.action === 'cooperation.preview' || body.action === 'cooperation.apply') {
       assertAnyModuleAccess(actor, ['timeline', 'overview', 'studio'])
       const { input } = body

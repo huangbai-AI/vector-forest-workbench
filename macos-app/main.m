@@ -8,6 +8,7 @@
 #import "CoverCodex.h"
 #import "StatusBar.h"
 #import "LocalSkills.h"
+#import "WechatBusinessReader.h"
 #ifdef WORKBENCH_SPARKLE
 #import <Sparkle/Sparkle.h>
 #endif
@@ -324,7 +325,11 @@
     [config.userContentController addScriptMessageHandler:self name:@"localCli"];
     [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"coverCodex"];
     [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"localSkills"];
+    WechatBusinessReader *wechat = [WechatBusinessReader new];
+    wechat.origin = self.targetURL;
+    [config.userContentController addScriptMessageHandlerWithReply:wechat contentWorld:WKContentWorld.pageWorld name:@"wechatBusiness"];
     self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
+    wechat.webView = self.webView;
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.UIDelegate = self;
     self.webView.navigationDelegate = self;

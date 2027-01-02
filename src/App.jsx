@@ -17,6 +17,7 @@ import { categories, colors, dateRange, kinds, monthLabel, projectCategories, pr
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
 import CooperationSync from './CooperationSync.jsx'
+import WechatBusiness from './WechatBusiness.jsx'
 import Timeline from './Timeline.jsx'
 import VideoReview, { VideoDropButton } from './VideoReview.jsx'
 import { CoverWorkspace } from './Creation.jsx'
@@ -1200,6 +1201,9 @@ function App() {
           {visibleModuleSet.has('timeline') && (
             <WorkspacePage active={page === 'timeline'}>
               <Timeline data={data} filters={filters}
+                syncControl={page === 'timeline' && user?.isSuperAdmin === true
+                  ? <WechatBusiness key={user.id} user={user} projects={data.projects} stages={data.stages} request={request} refresh={refresh}/>
+                  : null}
                 owner={owner} editProject={editProject} editStage={editStage} save={save} notify={notify}/>
             </WorkspacePage>
           )}

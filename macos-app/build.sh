@@ -72,6 +72,7 @@ sed 's/^export //' "$PROJECT_DIR/src/favorite-rules.js" "$SCRIPT_DIR/favorite-re
 
 sed '/^import /d; s/^export //' "$PROJECT_DIR/src/favorite-rules.js" "$PROJECT_DIR/src/topic-playback.js" "$SCRIPT_DIR/topic-reader.js" > "$APP_BUNDLE/Contents/Resources/topic-reader.js"
 cp "$SCRIPT_DIR/instagram-reader.js" "$APP_BUNDLE/Contents/Resources/"
+cp "$PROJECT_DIR/wechat-business-reader.mjs" "$APP_BUNDLE/Contents/Resources/"
 
 UPDATE_ARGS=()
 if [ "$STANDALONE" = "--remote" ]; then
@@ -122,7 +123,7 @@ if [ "$STANDALONE" = "--standalone" ]; then
   fi
   cp "$PROJECT_DIR/package.json" "$APP_RES/package.json"
   cp "$PROJECT_DIR/"*.mjs "$APP_RES/"
-  cp "$PROJECT_DIR/src/favorite-rules.js" "$PROJECT_DIR/src/model.js" "$PROJECT_DIR/src/studio-model.js" "$PROJECT_DIR/src/topic-week.js" "$APP_RES/src/"
+  cp "$PROJECT_DIR/src/"*.js "$APP_RES/src/"
 
   # Production node_modules (only runtime deps needed by server.mjs)
   cp -R "$PROJECT_DIR/node_modules" "$APP_RES/node_modules"
