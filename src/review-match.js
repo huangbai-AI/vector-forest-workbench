@@ -1,4 +1,4 @@
-import { maxVideosPerStage, reviewKinds } from './model.js'
+import { reviewKinds } from './model.js'
 import { roughKind } from './studio-model.js'
 
 const GENERIC_STOP_TOKENS = new Set([
@@ -423,7 +423,6 @@ export function matchReviewUploadTarget(data, input = {}) {
       contextStageId: input.contextStageId || '',
     })
     const activeCount = stagePlan.stage?.videos?.length || 0
-    const oldest = activeCount >= maxVideosPerStage ? stagePlan.stage.videos[0] : null
     return {
       matched: true,
       confidence: 'explicit',
@@ -447,7 +446,7 @@ export function matchReviewUploadTarget(data, input = {}) {
       stageMatchReason: stagePlan.reason,
       needCreateStage: !stagePlan.stage,
       nextVersion: stagePlan.nextVersion,
-      willReplaceOldest: oldest ? { id: oldest.id, name: oldest.name, version: oldest.version || 1 } : null,
+      willReplaceOldest: null,
       candidates: formatCandidates(scored.filter(s => s.score > 0)),
     }
   }
@@ -480,7 +479,6 @@ export function matchReviewUploadTarget(data, input = {}) {
     contextStageId: input.contextStageId || '',
   })
   const activeCount = stagePlan.stage?.videos?.length || 0
-  const oldest = activeCount >= maxVideosPerStage ? stagePlan.stage.videos[0] : null
 
   return {
     matched: true,
@@ -505,7 +503,7 @@ export function matchReviewUploadTarget(data, input = {}) {
     stageMatchReason: stagePlan.reason,
     needCreateStage: !stagePlan.stage,
     nextVersion: stagePlan.nextVersion,
-    willReplaceOldest: oldest ? { id: oldest.id, name: oldest.name, version: oldest.version || 1 } : null,
+    willReplaceOldest: null,
     candidates: formatCandidates(scored.filter(s => s.score > 0)),
   }
 }

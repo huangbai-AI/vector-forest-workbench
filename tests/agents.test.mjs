@@ -112,14 +112,14 @@ test('外接 Agent 配置、密钥脱敏与中台 Tool 执行', async () => {
   assert.equal(toolList.json.result.count, 1)
 })
 
-test('审片超出 3 版时必须确认当前最早版本，重复提交不删除下一版', async () => {
+test('审片解除 3 版限制后可连续上传多版且不自动顶掉旧版，过审后所有版本仍按 3 天到期清理', async () => {
   const wb = await call('/api/workbench')
   const stage = wb.json.stages.find(s => s.kind === '口播粗剪')
   assert.ok(stage)
 
   const sample = Buffer.from('00000018667479706d703432', 'hex')
   const ids = []
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 5; i++) {
     const name = `demo-v${i}.mp4`
     const begin = await call('/api/workbench', {
       method: 'POST',
@@ -132,35 +132,22 @@ test('审片超出 3 版时必须确认当前最早版本，重复提交不删�
       body: sample,
     })
     assert.equal(putRes.status, 201)
-    const commitUpload = replaceVideoId => call('/api/workbench', {
+    const commitUpload = () => call('/api/workbench', {
       method: 'POST',
-      body: { action: 'video.commit', input: { stageId: stage.id, videoId: begin.json.id, name, size: sample.length, replaceVideoId } },
+      body: { action: 'video.commit', input: { stageId: stage.id, videoId: begin.json.id, name, size: sample.length } },
     })
-    if (i === 4) {
-      // Another editor may have filled the last slot while this upload was in flight.
-      for (const stale of [undefined, ids[1]]) {
-        const conflict = await commitUpload(stale)
-        assert.equal(conflict.status, 409)
-        assert.equal(conflict.json.code, 'VIDEO_REPLACEMENT_REQUIRED')
-        assert.equal(conflict.json.replaceVideoId, ids[0])
-        assert.match(conflict.json.error, /demo-v1\.mp4/)
-      }
-      const unchanged = (await call('/api/workbench')).json.stages.find(item => item.id === stage.id)
-      assert.deepEqual(unchanged.videos.map(item => item.id), ids)
-      assert.equal(unchanged.archivedVideos?.length || 0, 0)
-    }
-    const commit = await commitUpload(i === 4 ? ids[0] : undefined)
+    const commit = await commitUpload()
     assert.equal(commit.status, 200)
-    if (i === 4) assert.equal((await commitUpload(ids[0])).status, 200)
+    if (i >= 4) assert.equal((await commitUpload()).status, 200)
     ids.push(begin.json.id)
   }
 
-  const afterFour = await call('/api/workbench')
-  const updatedStage = afterFour.json.stages.find(s => s.id === stage.id)
-  assert.equal(updatedStage.videos.length, 3)
-  assert.deepEqual(updatedStage.videos.map(v => v.id), ids.slice(1))
-  assert.equal(updatedStage.archivedVideos.length, 1)
-  assert.equal(updatedStage.archivedVideos[0].id, ids[0])
+  const afterFive = await call('/api/workbench')
+  const updatedStage = afterFive.json.stages.find(s => s.id === stage.id)
+  assert.equal(updatedStage.videos.length, 5)
+  assert.deepEqual(updatedStage.videos.map(v => v.id), ids)
+  assert.deepEqual(updatedStage.videos.map(v => v.version), [1, 2, 3, 4, 5])
+  assert.equal(updatedStage.archivedVideos?.length || 0, 0)
 
   const deleted = await call('/api/workbench', {
     method: 'POST',
@@ -168,8 +155,9 @@ test('审片超出 3 版时必须确认当前最早版本，重复提交不删�
   })
   assert.equal(deleted.status, 200)
   const stageAfterDelete = deleted.json.stages.find(s => s.id === stage.id)
-  assert.equal(stageAfterDelete.videos.length, 2)
-  assert.equal(stageAfterDelete.archivedVideos.length, 2)
+  assert.equal(stageAfterDelete.videos.length, 4)
+  assert.deepEqual(stageAfterDelete.videos.map(v => v.version), [1, 2, 4, 5])
+  assert.equal(stageAfterDelete.archivedVideos.length, 1)
 
   // G2 & C2：Agent 写批注统一先进入待确认草稿，人工确认后写入正式批注；仅在审核通过后才启动 3 天自动清理倒计时，新增未解决意见则暂停清理。
   const latestVideo = stageAfterDelete.videos.at(-1)
@@ -224,7 +212,9 @@ test('审片超出 3 版时必须确认当前最早版本，重复提交不删�
     method: 'POST', body: { action: 'review.decide', input: { ...target, decision: 'approved' } },
   })
   assert.equal(approved.status, 200)
-  assert.ok((await getLatest()).cleanupAt)
+  const approvedStage = (await call('/api/workbench')).json.stages.find(s => s.id === stage.id)
+  assert.equal(approvedStage.videos.length, 4)
+  assert.ok(approvedStage.videos.every(v => Boolean(v.cleanupAt)), '超过 3 版时，审核通过后本阶段全部在用版本都应进入 3 天自动清理倒计时')
   const manualAdd = await call('/api/workbench', {
     method: 'POST', body: { action: 'comments.update', input: { ...target, operation: 'add', id: 'late-open-note-1', time: 6, text: '补充核对片尾', revision: 0 } },
   })

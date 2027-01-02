@@ -1452,13 +1452,12 @@ export async function api(request, response) {
         const stage = data.stages.find(item => item.id === stageId)
         if (!stage) fail('找不到指定的审片阶段', 404)
         syncTitle = watchTitle(data, data.projects.find(p => p.id === stage.projectId))
-        const effectiveReplaceId = replaceVideoId || (stage.videos?.length >= 3 ? stage.videos[0]?.id : undefined)
         const change = await commitVideo(data, {
           stageId,
           videoId: staged.videoId,
           name: staged.name,
           size: staged.size,
-          replaceVideoId: effectiveReplaceId,
+          replaceVideoId,
         }, uploadActor || actor)
         if (change) {
           const committed = stage.videos.find(item => item.id === staged.videoId)

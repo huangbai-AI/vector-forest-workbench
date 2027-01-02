@@ -224,7 +224,7 @@ async function main() {
       stageId = ws.stages?.filter(s => s.projectId === matched.project.id && s.kind === (matched.inferredStageKind || '视频初稿')).at(-1)?.id
     }
     const stageKind = matched.stage?.kind || matched.inferredStageKind || '视频初稿'
-    const uploaded = await uploadVideoToStage(stageId, abs, matched.willReplaceOldest?.id)
+    const uploaded = await uploadVideoToStage(stageId, abs)
     console.log(JSON.stringify({
       ok: true,
       project: matched.project,

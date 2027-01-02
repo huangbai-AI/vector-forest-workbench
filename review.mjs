@@ -28,7 +28,7 @@ import {
   tosConfig,
   uploadFileToObject,
 } from './volc-tos.mjs'
-import { reviewKinds, videoTypes, videoLimit, maxVideosPerStage, videoReplacementPrompt } from './src/model.js'
+import { reviewKinds, videoTypes, videoLimit } from './src/model.js'
 import { matchReviewUploadTarget } from './src/review-match.js'
 import { removeVideoProposalsAndTokens } from './orca-review.mjs'
 import { commentFileKey, downloadDisposition, storeCommentFile } from './review-attachments.mjs'
@@ -309,7 +309,6 @@ async function resumeCandidates(actor, stageId, file, checkpoint) {
   return matches.sort((a, b) => b.offset - a.offset)
 }
 
-export { maxVideosPerStage }
 export const reviewCleanupMs = () => {
   const raw = Number(process.env.WORKBENCH_REVIEW_CLEANUP_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : 3 * 24 * 60 * 60 * 1000
@@ -816,13 +815,6 @@ export async function commitVideo(data, input, actor) {
     throw error
   }
   if (uploaded.size !== file.size || (cloud && uploaded.contentType !== file.type)) fail('视频信息不匹配，请重新上传')
-  if (stage.videos?.length > maxVideosPerStage) fail('历史版本数量超出限制，请先手动整理版本', 422)
-  const replaced = stage.videos?.length === maxVideosPerStage ? stage.videos[0] : null
-  if (replaced && replaced.id !== input.replaceVideoId) {
-    throw Object.assign(new Error('版本列表已更新。' + videoReplacementPrompt(replaced)), {
-      status: 409, code: 'VIDEO_REPLACEMENT_REQUIRED', replaceVideoId: replaced.id,
-    })
-  }
   if (fromPartial) {
     await mkdir(dirname(finalTarget), { recursive: true, mode: 0o700 })
     await rename(partial, finalTarget)
@@ -879,14 +871,8 @@ export async function commitVideo(data, input, actor) {
     ...(useTos ? { storageDriver: 'volc-tos', rawKey, smoothKey } : {}),
     ...(!cloud ? { playbackState: 'processing' } : {}),
   }]
-  if (replaced) {
-    stage.videos.shift()
-    reopenLinkedRework(data, stage, replaced, { force: true })
-    archiveVideoRecord(stage, replaced, 'exceeded_limit', actor)
-  }
   invalidateStorageStatsCache()
-  // 调用方在 workbench.json 持久化成功后再清理被顶掉的旧视频大文件
-  return { replaced }
+  return { replaced: null }
 }
 
 export async function deleteVideo(data, input, actor, { deferFileRemoval = false } = {}) {

@@ -10,7 +10,7 @@ const directory = await mkdtemp(join(tmpdir(), 'workbench-review-workflow-'))
 process.env.WORKBENCH_DATA = directory
 process.env.WORKBENCH_REVIEW_CLEANUP_MS = '1000'
 process.env.VERCEL = '0'
-const { cleanupExpiredReviewVideos, deleteVideo, syncVideoCompletion, updateComments } = await import('../review.mjs')
+const { cleanupExpiredReviewVideos, deleteVideo, syncApprovedStageCleanups, syncVideoCompletion, updateComments } = await import('../review.mjs')
 const { updateReview } = await import('../review-workflow.mjs')
 test.after(() => rm(directory, { recursive: true, force: true }))
 
@@ -164,4 +164,25 @@ test('粗剪清理后仍锁定审核归属和状态，可改排期但不能把�
   } }, cookie)
   assert.equal(tool.status, 200)
   assert.equal((await tool.json()).result.status, '已完成')
+})
+
+test('解除 3 版限制后，单阶段超过 3 个版本在终审通过到期时仍全部自动清理并保留通过状态', async () => {
+  const { project, data, next, act } = fixture()
+  next.videos = [1, 2, 3, 4, 5].map(v => ({
+    ...video(`mv${v}`, v * 100),
+    version: v,
+  }))
+  act(next, 'submit', {}, 600)
+  act(next, 'decide', { decision: 'approved' }, 700)
+  const approved = next.videos.at(-1)
+  syncApprovedStageCleanups(data, next, approved, start + 700)
+  assert.equal(next.videos.length, 5)
+  assert.ok(next.videos.every(item => Boolean(item.cleanupAt)), '全部 5 个版本都应设置到期清理时间')
+  assert.equal((await cleanupExpiredReviewVideos(data, start + 1200)).cleanedCount, 0)
+  const cleaned = await cleanupExpiredReviewVideos(data, start + 1800)
+  assert.equal(cleaned.cleanedCount, 5)
+  assert.equal(next.videos.length, 0)
+  assert.equal(next.archivedVideos.length, 5)
+  assert.ok(next.archivedVideos.every(item => item.reason === 'auto_cleanup_3d'))
+  assert.equal(workflowStatus(project, data.stages, 'fine'), 'done')
 })

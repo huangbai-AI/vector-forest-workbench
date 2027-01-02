@@ -145,7 +145,7 @@ export const workbenchToolSpecs = [
         projectId: { type: 'string', description: '可选，明确指定的已有项目 ID' },
         stageId: { type: 'string', description: '可选，明确指定的已有阶段 ID' },
         forceExplicit: { type: 'boolean', description: '可选，用户已二次确认指定 projectId/stageId 时设为 true' },
-        replaceOldest: { type: 'boolean', description: '可选，当该阶段已满 3 版时是否允许自动淘汰最早版本，默认 true' },
+        replaceOldest: { type: 'boolean', description: '兼容保留参数；现已解除每阶段 3 版数量上限，上传新版不会自动淘汰旧版' },
       },
       required: ['filePath'],
     },
@@ -762,19 +762,6 @@ export async function executeWorkbenchTool(name, args = {}, {
         dataChanged: false,
       }
     }
-    if (matched.willReplaceOldest && args.replaceOldest === false) {
-      return {
-        result: {
-          ok: false,
-          requiresReplaceConfirm: true,
-          project: matched.project,
-          stage: matched.stage,
-          willReplaceOldest: matched.willReplaceOldest,
-          message: `该阶段已满 3 版视频，上传新版将自动清理最早的第 ${matched.willReplaceOldest.version} 版「${matched.willReplaceOldest.name}」，确认后可将 replaceOldest 设为 true。`,
-        },
-        dataChanged: false,
-      }
-    }
     let targetStageId = matched.stage?.id || ''
     let targetStageKind = matched.stage?.kind || matched.inferredStageKind || '视频初稿'
     if (!targetStageId) {
@@ -801,7 +788,6 @@ export async function executeWorkbenchTool(name, args = {}, {
     const committed = await commitLocalReviewVideo({
       stageId: targetStageId,
       filePath,
-      replaceVideoId: matched.willReplaceOldest?.id,
     }, actor)
     const video = committed.video
     const baseOrigin = origin ? origin.replace(/\/$/, '') : ''

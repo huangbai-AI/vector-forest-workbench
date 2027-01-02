@@ -9,7 +9,7 @@ import './review-focus.css'
 import VideoReview, { OriginalDownload, VideoDropButton, useVideoUpload, VideoUpload } from './VideoReview.jsx'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
 import { useAccount } from './Account.jsx'
-import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKinds, todayDate } from './model.js'
+import { categories, projectOwnerIds, projectStates, reviewKinds, todayDate } from './model.js'
 import { fineKinds, roughKind, workflowStatus } from './studio-model.js'
 import {
   formatCleanupCountdown, reviewDate,
@@ -391,7 +391,7 @@ export default function ReviewWorkspace({
         <summary>
           版本与审片记录
           <span>
-            当前文件 {versions.length} / {maxVideosPerStage} 版
+            当前文件 {versions.length} 版
             {archivedVersions.length > 0 ? ` · 已清理历史版本 ${archivedVersions.length} 版` : ' · 过审只存 3 天，到期自动清理视频与批注'}
           </span>
         </summary>

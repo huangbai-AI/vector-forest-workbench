@@ -12,7 +12,7 @@ import {
 import { Button } from './components/ui/button.jsx'
 import { MemberAvatar } from './components/MemberAvatar.jsx'
 import { Card } from './components/ui/card.jsx'
-import { maxVideosPerStage, projectOwnerIds, videoLimit, videoReplacementPrompt, videoReviewLink, videoTypes } from './model.js'
+import { projectOwnerIds, videoLimit, videoReviewLink, videoTypes } from './model.js'
 import { runVideoUpload } from './review-transfer.js'
 import { formatStorageBytes, reviewDate, stageDisplayLabel, videoVersion } from './review-list.js'
 import ReviewWorkflow, { ReviewBadge } from './ReviewWorkflow.jsx'
@@ -205,12 +205,7 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
       setProblem('请选择 1 GB 以内的 MP4、MOV、M4V、WebM、MKV 或 AVI 视频')
       return
     }
-    let replaceVideoId = retry?.descriptor.replaceVideoId
-    if (!retry && stage?.videos?.length >= maxVideosPerStage) {
-      const oldest = stage.videos[0]
-      if (!await confirmReplacement(videoReplacementPrompt(oldest))) return
-      replaceVideoId = oldest.id
-    }
+    const replaceVideoId = retry?.descriptor.replaceVideoId
     const control = new AbortController()
     controller.current = control
     const bridge = window.webkit?.messageHandlers?.reviewUpload
