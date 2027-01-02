@@ -2,7 +2,7 @@ import { Tooltip } from './components/ui/controls.jsx'
 import { Card } from './components/ui/card.jsx'
 import { Button } from './components/ui/button.jsx'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, FolderKanban, Circle, CircleCheck, CircleDashed, CircleAlert, CirclePause, CircleX, Clock3, Link2, Link2Off, Plus } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, CalendarRange, Check, ChevronRight, Circle, CircleCheck, CircleDashed, CircleAlert, CirclePause, CircleX, Clock3, Link2, Link2Off, Pencil, Plus } from 'lucide-react'
 import { addDays, timelineProjects, timelineRows, nodeLabel, nodeTime, shiftClock, shiftStageSlots, halfDate, halfLabel, halfNumber, halfPeriod, isProjectClosed, isProjectFinished, isProjectOverdue, isStageOverdue, monthLabel, projectFirst, projectLast, projectOwnerIds, release, stageColors, kinds, stagePoint, stageSlotRange, todayDate } from './model.js'
 import { CollabBadge } from './CollabViews.jsx'
 import './studio.css'
@@ -425,10 +425,11 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
                     </span>
                     {dragLabel ? <output>{dragLabel}</output> : <small><CollabBadge value={project.status}/>{current && <span className="timeline-current-node" title={nodeLabel(current.stage) + ' · ' + current.status}>{nodeLabel(current.stage)}</span>}<span>{projectOwnerIds(project).map(id => owner(id)?.name).filter(Boolean).join('、') || '待分配'}</span></small>}
                   </button>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
-                    <a className="icon-button timeline-studio-jump" href={'#studio/' + project.id} title={'打开「' + project.name + '」项目协作'} aria-label={'打开「' + project.name + '」项目协作'}>
-                      <ArrowUpRight size={14}/>
-                    </a>
+                  <div className="timeline-row-actions">
+                    <Button asChild variant="ghost" size="icon-sm" className="icon-button timeline-studio-jump">
+                      <a href={'#studio/' + project.id} title="项目协作" aria-label={'打开「' + project.name + '」项目协作'}><ArrowUpRight size={15}/></a>
+                    </Button>
+                    <Button variant="ghost" size="icon-sm" className="icon-button timeline-edit" title="编辑项目" aria-label={'编辑项目「' + project.name + '」'} onClick={() => editProject(project)}><Pencil size={15}/></Button>
                     <Button variant="ghost" size="icon-sm" className="icon-button" title="排期或添加节点" aria-label={'为 ' + project.name + ' 添加节点'} onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/></Button>
                   </div>
                 </div>
@@ -474,15 +475,7 @@ export default function Timeline({ data, filters, owner, editProject, editStage,
               </div>
               {show === project.id && <section className="timeline-nodes" aria-label={project.name + ' 项目节点'} id={'timeline-nodes-' + project.id}>
                 <div className="panel-head">
-                  <div>
-                    <h2>项目节点<span className="count-tag">{nodes.length}</span></h2>
-                    <p>{project.name}</p>
-                  </div>
-                  <div className="panel-actions">
-                    <Button asChild variant="outline" size="sm"><a href={'#studio/' + project.id}><FolderKanban size={14}/>项目协作</a></Button>
-                    <Button variant="outline" size="sm" onClick={() => editProject(project)}>编辑项目</Button>
-                    <Button size="sm" onClick={() => openAddOrScheduleStage(project)}><Plus size={15}/>添加节点</Button>
-                  </div>
+                  <h2>项目节点<span className="count-tag">{nodes.length}</span></h2>
                 </div>
                 {nodes.length ? <div className="stage-chips">{nodes.map(({ stage, status }) => {
                   const done = complete || status === '已完成'
