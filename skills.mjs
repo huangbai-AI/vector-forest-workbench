@@ -17,6 +17,7 @@ import {
   putObject as ossPut,
 } from './volc-tos.mjs'
 import { cloud, directory, fail, readJson, storagePrefix, writeJson } from './storage.mjs'
+import { assertModuleAccess, assertSuperAdmin, isSuperAdmin } from './accounts.mjs'
 import { cleanSkillDisplayName, skillDisplayName, sortSkillsByCategory } from './src/skill-summary.js'
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url))
@@ -885,7 +886,7 @@ async function githubApiRequest(method, apiPath, { token = '', body = undefined,
 }
 
 export async function saveGithubToken(input, actor) {
-  await assertSkillAdmin(actor)
+  assertSkillAdmin(actor)
   if (input?.clear) {
     await queueWrite(async () => {
       const { etag } = await readJson(skillsGithubAuthFile, emptyGithubAuth, true)
@@ -951,6 +952,7 @@ export async function pushSkillPackageToGithub({
   repoPrivate = true,
   commitMessage = '',
 }) {
+  assertSkillAdmin(actor)
   const parsed = parseGithubRepoUrl(githubUrl)
   if (!Array.isArray(entries) || !entries.length) {
     fail('待推送到 GitHub 的 Skill 文件内容为空')
@@ -1612,7 +1614,7 @@ async function fetchGithubLatestCommitInfo(rawUrl) {
   return { branch: targetBranch, subpath: parsed.subpath, canonicalUrl: parsed.canonicalUrl, commit }
 }
 
-async function fetchGithubSkillPackage(rawUrl) {
+async function fetchGithubSkillPackage(rawUrl, pin = null) {
   const parsed = parseGithubRepoUrl(rawUrl)
   const testOrigin = getTestLoopbackGithubOrigin()
   const codeloadBase = testOrigin ? `${testOrigin}/codeload` : 'https://codeload.github.com'
@@ -1624,13 +1626,13 @@ async function fetchGithubSkillPackage(rawUrl) {
     ...(activeGhToken ? { Authorization: `Bearer ${activeGhToken}` } : {}),
   }
 
-  let branch = parsed.branch
-  let subpath = parsed.subpath
+  let branch = pin?.sha || parsed.branch
+  let subpath = pin?.subpath ?? parsed.subpath
   let canonicalUrl = parsed.canonicalUrl
-  let githubCommit = ''
+  let githubCommit = pin?.sha?.slice(0, 7) || ''
   let apiReachable = false
 
-  const smart = await fetchGithubSmartRefs(parsed.owner, parsed.repo)
+  const smart = pin ? null : await fetchGithubSmartRefs(parsed.owner, parsed.repo)
   if (smart?.notFound && !activeGhToken) {
     try {
       const probe = await fetch(`${apiBase}/repos/${parsed.owner}/${parsed.repo}`, {
@@ -1718,7 +1720,7 @@ async function fetchGithubSkillPackage(rawUrl) {
     // 真实运行环境下若 Node 内置 fetch 连接失败或下载中途断网，自动走系统 curl 与无密钥镜像加速兜底
     if (githubDownloadTransport.allowFallback() && (!res || res.status >= 500 || streamErr)) {
       const proxy = await githubDownloadTransport.detectProxy()
-      const fallbackUrls = [
+      const fallbackUrls = pin ? [codeloadUrl] : [
         codeloadUrl,
         `https://ghfast.top/https://github.com/${parsed.owner}/${parsed.repo}/archive/refs/heads/${encodeURIComponent(candidate)}.zip`,
       ]
@@ -1772,15 +1774,117 @@ async function fetchGithubSkillPackage(rawUrl) {
   }
 }
 
-// G1: Flat team permissions — all signed-in team members have equal read/write access.
-export async function canManageSkills(actor) {
-  return Boolean(actor?.id || actor?.username)
+// 自动同步只读已绑定的分支。按完整提交下载，避免检查与下载之间更新分支而装错版本。
+async function resolveBoundGithubCommit(githubUrl) {
+  const parsed = parseGithubRepoUrl(githubUrl)
+  const root = `/repos/${parsed.owner}/${parsed.repo}`
+  const smart = await fetchGithubSmartRefs(parsed.owner, parsed.repo)
+  let { branch, subpath } = resolveBranchAndSubpathFromRefs(parsed, smart)
+  let sha = smart?.branches?.get(branch)
+  if (!sha) {
+    const { token } = await getEffectiveGithubToken()
+    async function lookup(path) {
+      const res = await githubApiRequest('GET', root + path, { token, timeoutMs: 6000 })
+      if (!res.ok) fail('无法读取已关联的 GitHub 分支，请稍后重试或联系超级管理员检查权限', res.status === 404 ? 404 : 502)
+      return res.data
+    }
+    if (parsed.refAndPath) {
+      const refs = await lookup('/git/matching-refs/heads/')
+      const branches = new Map()
+      for (const ref of refs || []) {
+        if (ref.ref?.startsWith('refs/heads/')) branches.set(ref.ref.slice(11), ref.object?.sha)
+      }
+      const resolved = resolveBranchAndSubpathFromRefs(parsed, { branches })
+      branch = resolved.branch
+      subpath = resolved.subpath
+      sha = branches.get(branch)
+    } else {
+      branch = (await lookup(''))?.default_branch
+      if (branch) sha = (await lookup('/git/ref/heads/' + encodeGitPathSegments(branch)))?.object?.sha
+    }
+  }
+  if (!branch || /^(?:vf-skill|refs\/pull)\//i.test(branch) || !/^[a-f0-9]{40}$/i.test(sha || '')) {
+    fail('未找到可同步的 GitHub 正式分支，请联系超级管理员检查仓库地址', 409)
+  }
+  return { sha, subpath }
 }
 
-async function assertSkillAdmin(actor) {
-  if (!(await canManageSkills(actor))) {
-    fail('请先登录账号', 401)
+const githubSnapshots = new Map()
+const githubReads = new Map()
+const githubVersionTtl = 30_000
+
+async function loadGithubSnapshot(skill, requirePackage) {
+  const key = JSON.stringify([skill.githubUrl, skill.slug])
+  const cached = githubSnapshots.get(key)
+  if (!requirePackage && cached && Date.now() - cached.checkedAt < githubVersionTtl) return cached
+  if (githubReads.has(key)) {
+    const pending = await githubReads.get(key)
+    if (!requirePackage || pending.zipBuffer) return pending
   }
+  const job = (async () => {
+    const pin = await resolveBoundGithubCommit(skill.githubUrl)
+    let snapshot = cached
+    if (pin.sha !== cached?.sha || pin.subpath !== cached?.subpath || (requirePackage && !cached.zipBuffer)) {
+      const pkg = await fetchGithubSkillPackage(skill.githubUrl, pin)
+      const zipBuffer = skill.slug === pkg.detectedSlug ? pkg.zipBuffer : wrapEntriesWithSlug(pkg.entries, skill.slug)
+      snapshot = { ...pin, contentHash: pkg.contentHash, fileCount: pkg.fileCount, zipBuffer }
+    }
+    const result = { ...snapshot, checkedAt: Date.now() }
+    githubSnapshots.delete(key)
+    githubSnapshots.set(key, result)
+    // 保留轻量版本信息，按最近使用顺序限制压缩包占用。大包被淘汰后仅在实际安装时重取。
+    let bytes = 0
+    let count = 0
+    for (const [id, entry] of [...githubSnapshots].reverse()) {
+      if (++count > 256) githubSnapshots.delete(id)
+      else if (entry.zipBuffer) {
+        if (bytes + entry.zipBuffer.length > 128 * 1024 * 1024) {
+          githubSnapshots.set(id, { ...entry, zipBuffer: null })
+        } else bytes += entry.zipBuffer.length
+      }
+    }
+    return result
+  })()
+  githubReads.set(key, job)
+  try {
+    return await job
+  } catch (err) {
+    githubSnapshots.delete(key)
+    throw err
+  } finally {
+    githubReads.delete(key)
+  }
+}
+
+async function readBoundGithubSkill(id, githubVersion = undefined) {
+  const cleanId = clean(id, 72)
+  const findSkill = async () => (await readJson(skillsFile, emptySkills)).data.items.find(row => row.id === cleanId)
+  const skill = await findSkill()
+  if (!skill) fail('找不到该 Skill', 404)
+  if (!skill.githubUrl) fail('该 Skill 没有关联 GitHub 仓库', 409)
+  const requirePackage = githubVersion !== undefined
+  if (requirePackage && !/^[0-9a-f]{16}$/.test(githubVersion)) fail('请刷新后选择有效的 GitHub 版本', 409)
+  const snapshot = await loadGithubSnapshot(skill, requirePackage)
+  const latest = await findSkill()
+  if (!sameSkillSyncBaseline(latest, skill) || latest?.slug !== skill.slug) fail('团队版或关联仓库已变化，请刷新后重新同步', 409)
+  if (requirePackage && snapshot.contentHash !== githubVersion) fail('GitHub 版本已变化，请刷新后重新同步', 409)
+  return { skill: latest, snapshot }
+}
+
+export async function readSkillGithubVersion(id) {
+  const { skill, snapshot } = await readBoundGithubSkill(id)
+  return {
+    id: skill.id, githubUrl: skill.githubUrl, teamHash: skill.contentHash || '',
+    contentHash: snapshot.contentHash, githubCommit: snapshot.sha.slice(0, 7), fileCount: snapshot.fileCount,
+  }
+}
+
+export async function canManageSkills(actor) {
+  return isSuperAdmin(actor)
+}
+
+function assertSkillAdmin(actor) {
+  assertSuperAdmin(actor, '仅超级管理员可直接管理 Skill 和同步 GitHub，请通过 PR 提交改动')
 }
 
 function assertBinaryStorageSupported() {
@@ -1880,7 +1984,7 @@ async function cleanupStaging() {
 }
 
 export async function acceptSkillPackage(request, rawHintName = '', actor = null) {
-  if (actor) await assertSkillAdmin(actor)
+  assertModuleAccess(actor, 'skills')
   assertBinaryStorageSupported()
 
   const declared = Number(request.headers['content-length'] || 0)
@@ -2056,6 +2160,7 @@ function decorateRecord(item) {
       : '')
   return {
     ...item,
+    openPr: item.openPr || null,
     name,
     category,
     versionHash,
@@ -2197,7 +2302,7 @@ async function ensureSkillsInitialized() {
 }
 
 export async function restoreBuiltinSkills(actor) {
-  await assertSkillAdmin(actor)
+  assertSkillAdmin(actor)
   const builtins = await loadBuiltinCatalog()
   return queueWrite(async () => {
     const { data, etag } = await readJson(skillsFile, emptySkills, true)
@@ -2233,15 +2338,278 @@ function summarizeItem(item) {
   }
 }
 
-export async function readSkills(actor = null, options = {}) {
-  const [data, githubAuth] = await Promise.all([
-    ensureSkillsInitialized(),
-    getGithubAuthStatus(),
-  ])
-  if (options.checkRemote && process.env.WORKBENCH_SKIP_AI_CLI !== '1') {
-    void checkGithubSkillUpdates({ force: false }).catch(() => {})
+const prCheckIntervalMs = 60_000
+let lastPrCheckAt = 0
+let checkingPrs = null
+const pendingPrs = new Set()
+
+function pullRequestBadge(skill, numbers) {
+  if (!numbers.length) return null
+  const { owner, repo } = parseGithubRepoUrl(skill.githubUrl)
+  return { number: numbers[0], url: `https://github.com/${owner}/${repo}/pull/${numbers[0]}`, count: numbers.length }
+}
+
+// 只记录工作台提交的 PR，避免把同一仓库中其他目录的改动标到本 Skill。
+// 在最新记录上增删编号，检查期间刚刚提交的其他 PR 不会被旧结果覆盖。
+function updatePullRequests(changes) {
+  return queueWrite(async () => {
+    const { data, etag } = await readJson(skillsFile, emptySkills, true)
+    let changed = false
+    data.pullRequests ||= {}
+    for (const { skill, add, closed } of changes) {
+      const current = data.items.find(row => row.id === skill.id)
+      if (!current || current.githubUrl !== skill.githubUrl) continue
+      const before = data.pullRequests[skill.id] || []
+      const numbers = add ? [add, ...before.filter(n => n !== add)] : before.filter(n => !closed.has(n))
+      if (!add && numbers.length === before.length) continue
+      if (numbers.length) data.pullRequests[skill.id] = numbers
+      else delete data.pullRequests[skill.id]
+      current.openPr = pullRequestBadge(current, numbers)
+      changed = true
+    }
+    if (changed) {
+      data.revision = (data.revision || 0) + 1
+      await writeJson(skillsFile, data, etag)
+    }
+    return data
+  })
+}
+
+async function refreshSkillPullRequests(data, force) {
+  const tracked = data.items.filter(row => row.githubUrl && data.pullRequests?.[row.id]?.length)
+  if (!tracked.length) return data
+  if (!force && Date.now() - lastPrCheckAt < prCheckIntervalMs) return data
+  if (!checkingPrs) {
+    checkingPrs = (async () => {
+      const { token } = await getEffectiveGithubToken()
+      if (!token) return
+      const changes = tracked.map(skill => ({ skill, closed: new Set() }))
+      const checks = changes.flatMap(({ skill, closed }) => {
+        const { owner, repo } = parseGithubRepoUrl(skill.githubUrl)
+        return data.pullRequests[skill.id].map(number => async () => {
+          const result = await githubApiRequest('GET', `/repos/${owner}/${repo}/pulls/${number}`, { token, timeoutMs: 5000 })
+          // 合并后的 state 也是 closed。网络异常或临时无权限时保留上次确认的状态。
+          if (result.ok && result.data?.state === 'closed') closed.add(number)
+        })
+      })
+      for (let i = 0; i < checks.length; i += 5) {
+        await Promise.allSettled(checks.slice(i, i + 5).map(check => check()))
+      }
+      const changed = changes.filter(c => c.closed.size)
+      if (changed.length) await updatePullRequests(changed)
+    })().finally(() => {
+      lastPrCheckAt = Date.now()
+      checkingPrs = null
+    })
   }
-  const canManage = actor ? await canManageSkills(actor) : false
+  // 普通轮询不等外部网络，下一轮按 revision 更新。手动刷新等到状态确认。
+  if (!force) {
+    void checkingPrs.catch(() => {})
+    return data
+  }
+  await checkingPrs.catch(() => {})
+  return ensureSkillsInitialized()
+}
+
+function assertPrPath(path) {
+  if (!path || sanitizeRelPath(path) !== path || /[\x00-\x1f\x7f]/.test(path) ||
+    path.split('/').some(part => !part || /^\.{1,2}$/.test(part) ||
+      /^(?:\.git(?:hub|modules|config|attributes)?|\.ssh|\.aws|\.gnupg|\.netrc|\.docker|\.kube|\.env(?:\..*)?|\.circleci|\.gitlab-ci\.yml|\.travis\.yml|jenkinsfile|codeowners|credentials?|secrets?(?:\..*)?|tokens?\.(?:json|txt|ya?ml))$/i.test(part))) {
+    fail(`PR 不能更改仓库配置、工作流或敏感文件，请检查「${path}」`, 422)
+  }
+}
+
+function skillPackageChanges(baseline, staged) {
+  const original = new Map(baseline.entries.map(item => [item.path, item]))
+  const local = new Map(staged.entries.map(item => [item.path, item]))
+  const changes = []
+  for (const path of new Set([...original.keys(), ...local.keys()])) {
+    const before = original.get(path)
+    const after = local.get(path)
+    if (before && after && before.data.equals(after.data)) continue
+    assertPrPath(path)
+    if (after && /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,})\b/.test(after.data.toString('latin1'))) {
+      fail(`「${path}」中可能包含密钥，请移除后再提交`, 422)
+    }
+    changes.push({ path, before, after })
+  }
+  if (!changes.length) fail('本机没有可提交的改动', 409)
+  return changes
+}
+
+async function findSkillPrBase({ request, githubUrl, head, subpath, localBaseHash, knownHead }) {
+  // 从已核实的分支顶端向前查，客户端只提供包哈希，不能指定提交或目录。
+  const limit = 6
+  const query = new URLSearchParams({ sha: head, per_page: String(limit) })
+  if (subpath) query.set('path', subpath)
+  const history = await request('/commits?' + query)
+  if (!Array.isArray(history)) fail('未能读取 GitHub 提交记录，请稍后重试', 502)
+  const checked = new Set(knownHead ? [head] : [])
+  for (const item of history.slice(0, limit)) {
+    const sha = item?.sha
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40}$/i.test(sha) || checked.has(sha)) continue
+    checked.add(sha)
+    try {
+      const snapshot = await fetchGithubSkillPackage(githubUrl, { sha, subpath })
+      if (snapshot.contentHash === localBaseHash) return { sha, snapshot }
+    } catch (error) {
+      // 早期提交可能还没有该 Skill 或曾移除目录。网络、权限和限流错误保留原提示。
+      if (![400, 404, 413].includes(error.status)) throw error
+    }
+  }
+  failWithCode('在 GitHub 近期记录中找不到本机上次同步的版本，请核对完整文件后再提交', 409, 'SKILL_BASE_UNAVAILABLE')
+}
+
+async function submitSkillPullRequest(input, actor) {
+  const id = clean(input?.id, 72)
+  const packageToken = clean(input?.packageToken, 72)
+  const skill = (await ensureSkillsInitialized()).items.find(row => row.id === id)
+  if (!skill) fail('找不到该 Skill，可能已被删除', 404)
+  if (!skill.githubUrl) fail('该 Skill 还没有关联 GitHub 仓库，请联系超级管理员', 422)
+  const sourceHash = input?.githubVersion || skill.contentHash
+  if (!sourceHash || sourceHash !== input?.baseHash || (skill.updatedAt || '') !== (input?.expectedUpdatedAt || '')) {
+    fail('本机安装的版本和云端不一致，请先备份本机改动，拉取最新版后再合并提交', 409)
+  }
+  const { localBaseHash } = input
+  if (localBaseHash !== undefined && (typeof localBaseHash !== 'string' || !/^[0-9a-f]{16}$/.test(localBaseHash))) {
+    fail('本机同步版本无效，请刷新后重试', 400)
+  }
+  const pkg = await readStagedPackage(packageToken, actor)
+  if (pkg.actorId !== actor.id) fail('请使用自己上传的 Skill 包', 403)
+  if (pkg.singleFileUpload) fail('请提交本机完整的 Skill 文件夹，避免误删其他文件', 422)
+  const githubBase = input.githubVersion ? await readBoundGithubSkill(id, input.githubVersion) : null
+  const zip = githubBase ? githubBase.snapshot.zipBuffer : await readPackageBuffer(skill.id)
+  if (!zip) fail('暂时找不到云端安装包，请重新拉取后再提交', 409)
+  const baseline = inspectSkillEntries(parseZipBuffer(zip))
+  if (baseline.contentHash !== sourceHash) fail('云端安装包已变化，请刷新后再提交', 409)
+  const staged = inspectSkillEntries(parseZipBuffer(pkg.zipBuffer))
+  const diverged = localBaseHash && localBaseHash !== sourceHash
+  if (staged.contentHash === sourceHash) fail('本机文件和云端相同，没有可提交的改动', 409)
+  let changes = diverged ? null : skillPackageChanges(baseline, staged)
+
+  // 目标仓库、分支和子目录全部取自管理员已绑定的记录，成员只能提交文件差异。
+  const parsed = parseGithubRepoUrl(skill.githubUrl)
+  const root = `/repos/${parsed.owner}/${parsed.repo}`
+  const { token } = await getEffectiveGithubToken()
+  if (!token) fail('请联系超级管理员配置团队 GitHub 令牌后再提交 PR', 422)
+  async function request(path, body) {
+    const res = await githubApiRequest(body ? 'POST' : 'GET', root + path, { token, body })
+    if (!res.ok || !res.data) {
+      if (path === '/pulls' && [400, 401, 403, 404, 422].includes(res.status)) {
+        // 仅清理本次新建且明确被 GitHub 拒绝创建 PR 的分支。网络超时可能已创建成功，不能删。
+        const cleanup = await githubApiRequest('DELETE', root + '/git/refs/heads/' + encodeGitPathSegments(body.head), { token })
+          .catch(() => null)
+        const hint = cleanup?.ok ? '' : `，请核对临时分支 ${body.head}`
+        fail(`GitHub 拒绝了 PR（HTTP ${res.status}），请联系超级管理员检查团队令牌的 PR 读写权限${hint}`, 422)
+      }
+      if ([401, 403, 404].includes(res.status)) fail('无法访问关联仓库，请联系超级管理员检查团队令牌的仓库内容和 PR 读写权限', 422)
+      fail(`GitHub 未能完成 PR 提交（HTTP ${res.status}），请检查关联仓库后重试`, 502)
+    }
+    return res.data
+  }
+  const repo = await request('')
+  if (repo.permissions?.push === false || repo.archived) fail('团队账号无法写入该仓库，请联系超级管理员', 422)
+  const branches = new Map()
+  if (parsed.refAndPath) {
+    const refs = await request('/git/matching-refs/heads/')
+    for (const ref of refs) {
+      if (ref.ref?.startsWith('refs/heads/')) branches.set(ref.ref.slice(11), ref.object?.sha)
+    }
+  }
+  const { branch, subpath } = resolveBranchAndSubpathFromRefs(parsed, { branches, defaultBranch: repo.default_branch })
+  if (!branch || (parsed.refAndPath && !branches.has(branch))) fail('未找到关联分支，请联系超级管理员核对仓库地址', 409)
+  if (subpath) assertPrPath(subpath)
+  const branchRef = '/git/ref/heads/' + encodeGitPathSegments(branch)
+  const tip = (await request(branchRef)).object?.sha
+  if (!tip) fail('未找到仓库当前版本，请联系超级管理员', 409)
+  if (githubBase && (tip !== githubBase.snapshot.sha || subpath !== githubBase.snapshot.subpath)) {
+    fail('GitHub 版本已变化，请刷新后重新核对改动', 409)
+  }
+  let parent = tip
+  if (diverged) {
+    if (/^(?:vf-skill|refs\/pull)\//i.test(branch) || !/^[a-f0-9]{40}$/i.test(tip)) {
+      fail('未找到关联的 GitHub 正式分支，请联系超级管理员核对仓库地址', 409)
+    }
+    // 分支和文件树都以同一个祖先为准，线上后来新增或修改的文件不进入本机差异。
+    const base = await findSkillPrBase({
+      request, githubUrl: skill.githubUrl, head: tip, subpath, localBaseHash, knownHead: Boolean(githubBase),
+    })
+    parent = base.sha
+    changes = skillPackageChanges(base.snapshot, staged)
+    if ((await request(branchRef)).object?.sha !== tip) fail('GitHub 版本已变化，请刷新后重新核对改动', 409)
+  }
+  const baseTree = (await request('/git/commits/' + encodeURIComponent(parent))).tree?.sha
+  if (!baseTree) fail('未能读取仓库当前文件，请稍后重试', 502)
+  const tree = await request('/git/trees/' + encodeURIComponent(baseTree) + '?recursive=1')
+  if (tree.truncated || !Array.isArray(tree.tree)) fail('无法完整核对仓库文件，请联系超级管理员', 409)
+  const nodes = new Map(tree.tree.map(node => [node.path, node]))
+  const prefix = subpath ? subpath + '/' : ''
+  if (nodes.get(prefix + 'SKILL.md')?.type !== 'blob') fail('仓库目录下未找到 SKILL.md，请联系超级管理员检查关联目录', 409)
+  const patch = []
+  for (const { path, before, after } of changes) {
+    const target = prefix + path
+    const remote = nodes.get(target)
+    if (remote && (remote.type !== 'blob' || !['100644', '100755'].includes(remote.mode))) {
+      fail(`「${path}」在仓库中不是普通文件，请联系超级管理员`, 409)
+    }
+    if ((after && remote?.sha === computeGitBlobSha1(after.data)) || (!after && !remote)) continue
+    if ((before ? computeGitBlobSha1(before.data) : undefined) !== remote?.sha) {
+      fail(`GitHub 上的「${path}」已经变化，请联系超级管理员同步后再提交`, 409)
+    }
+    patch.push({ path: target, mode: remote?.mode || gitModeForEntry(path, after.data, after.mode), type: 'blob', after })
+  }
+  if (!patch.length) fail('GitHub 已包含这些改动，无需重复提交', 409)
+
+  const entries = []
+  for (const { after, ...entry } of patch) {
+    const blob = after ? await request('/git/blobs', { encoding: 'base64', content: after.data.toString('base64') }) : null
+    if (after && !blob.sha) fail('GitHub 未能保存文件，请重试', 502)
+    entries.push({ ...entry, sha: blob?.sha || null })
+  }
+  const title = (clean(input.title, 160) || `更新「${skill.name}」`).replace(/[\r\n]+/g, ' ')
+  const who = `${clean(actor.name, 60).replace(/[\r\n`]/g, '')}（工作台 ID ${actor.id}）`
+  const newTree = await request('/git/trees', { base_tree: baseTree, tree: entries })
+  if (!newTree.sha) fail('GitHub 未能保存文件列表，请重试', 502)
+  const commit = await request('/git/commits', { tree: newTree.sha, parents: [parent], message: `${title}\n\n工作台提交者：${who}` })
+  if (!commit.sha) fail('GitHub 未能生成提交，请重试', 502)
+  const current = (await readJson(skillsFile, emptySkills)).data.items.find(item => item.id === id)
+  if (!sameSkillSyncBaseline(current, skill)) fail('提交期间云端版本已变化，请刷新后重新核对', 409)
+  const head = 'vf-skill/' + randomUUID()
+  // 只创建新分支，不更新任何已有引用；禁止走管理员的建库、空仓初始化或直接推送路径。
+  await request('/git/refs', { ref: 'refs/heads/' + head, sha: commit.sha })
+  const pr = await request('/pulls', {
+    head, base: branch, title,
+    body: `工作台提交者：\`${who}\`\n\nSkill：${skill.name}\n\n${clean(input.body, 10000)}`.trim(),
+  })
+  if (!Number.isSafeInteger(pr.number) || pr.number < 1) fail('未收到 PR 编号，请先查看仓库确认结果', 502)
+  const saved = await updatePullRequests([{ skill, add: pr.number }])
+  const badge = saved.items.find(item => item.id === id && item.githubUrl === skill.githubUrl)?.openPr
+  await removeStagedPackage(packageToken)
+  return { openPr: badge || pullRequestBadge(skill, [pr.number]) }
+}
+
+export async function createSkillPullRequest(input, actor) {
+  assertModuleAccess(actor, 'skills')
+  const key = `${actor.id}:${clean(input?.id, 72)}`
+  if (pendingPrs.has(key)) fail('正在提交该 Skill 的 PR，请稍候', 409)
+  pendingPrs.add(key)
+  try {
+    return await submitSkillPullRequest(input, actor)
+  } finally {
+    pendingPrs.delete(key)
+  }
+}
+
+export async function readSkills(actor = null, options = {}) {
+  const canManage = await canManageSkills(actor)
+  let [data, githubAuth] = await Promise.all([
+    ensureSkillsInitialized(),
+    canManage ? getGithubAuthStatus() : null,
+  ])
+  if (canManage && options.checkRemote && process.env.WORKBENCH_SKIP_AI_CLI !== '1') {
+    void checkGithubSkillUpdates({ force: false, actor }).catch(() => {})
+  }
+  data = await refreshSkillPullRequests(data, options.refreshPr)
   const revision = data.revision || 0
   const deletedBuiltinCount = Array.isArray(data.deletedBuiltinIds) ? data.deletedBuiltinIds.length : 0
 
@@ -2263,7 +2631,12 @@ export async function readSkills(actor = null, options = {}) {
   }
 }
 
-export async function readSkillDetail(id) {
+export async function readSkillDetail(id, githubVersion = undefined) {
+  if (githubVersion !== undefined) {
+    const { skill, zipBuffer } = await getCompleteSkillPackageBuffer(id, githubVersion)
+    const { skillMarkdown, files } = inspectSkillEntries(parseZipBuffer(zipBuffer))
+    return { item: { ...skill, skillMarkdown, files, packageSize: zipBuffer.length } }
+  }
   const cleanId = clean(id, 72)
   if (!cleanId) fail('缺少 Skill ID')
   const data = await ensureSkillsInitialized()
@@ -2302,7 +2675,7 @@ function sameSkillSyncBaseline(record, snap) {
 }
 
 export async function checkGithubSkillUpdates({ force = false, actor = null } = {}) {
-  if (force && actor) await assertSkillAdmin(actor)
+  assertSkillAdmin(actor)
   const nowMs = Date.now()
   if (!force && nowMs - lastGithubCheckAt < githubCheckCooldownMs) {
     const current = await ensureSkillsInitialized()
@@ -2618,7 +2991,7 @@ async function mergeSingleDocIntoExistingSkill(singleDocPkg, targetExisting) {
 }
 
 export async function saveSkill(input, actor) {
-  await assertSkillAdmin(actor)
+  assertSkillAdmin(actor)
   await ensureSkillsInitialized()
 
   const id = clean(input?.id, 72)
@@ -2952,6 +3325,7 @@ export async function saveSkill(input, actor) {
       builtin: Boolean(existing?.builtin),
       githubUrl,
       githubCommit,
+      openPr: githubUrl === existing?.githubUrl ? existing?.openPr : null,
       ...(keepLegacySeed ? { legacyVersionHash: existing.legacyVersionHash } : {}),
       // 内置技能尚未下载完整包时，版本标识默认包含修改时间。单改资料沿用原文件版本。
       ...(!pkg && existing && githubUrl === existing.githubUrl && !clearGithub ? { versionHash: existing.versionHash } : {}),
@@ -2975,6 +3349,7 @@ export async function saveSkill(input, actor) {
 
     try {
       const idx = items.findIndex(item => item.id === targetId)
+      if (existing?.githubUrl !== githubUrl) delete data.pullRequests?.[targetId]
       if (idx >= 0) items[idx] = record
       else items.unshift(record)
       data.items = sortSkillsByCategory(items.map(decorateRecord))
@@ -3007,7 +3382,7 @@ export async function saveSkill(input, actor) {
 }
 
 export async function deleteSkill(input, actor) {
-  if (actor) await assertSkillAdmin(actor)
+  assertSkillAdmin(actor)
   await ensureSkillsInitialized()
   const id = clean(input?.id, 72)
   if (!id) fail('缺少 Skill ID')
@@ -3017,6 +3392,7 @@ export async function deleteSkill(input, actor) {
     const idx = items.findIndex(item => item.id === id)
     if (idx < 0) fail('找不到该 Skill', 404)
     const [removed] = items.splice(idx, 1)
+    delete data.pullRequests?.[id]
     if (removed?.builtin) {
       const deleted = new Set(Array.isArray(data.deletedBuiltinIds) ? data.deletedBuiltinIds : [])
       deleted.add(removed.id)
@@ -3086,8 +3462,26 @@ async function ensureCompleteSkillPackage(skill, depth = 0) {
   }
 }
 
-export async function sendSkillPackage(response, id, method) {
-  await ensureSkillsInitialized()
+function skillAttachment(skill) {
+  const rawSlug = (skill.slug || skill.name || 'skill').trim()
+  const asciiFallback = rawSlug.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'skill'
+  return `attachment; filename="${asciiFallback}.zip"; filename*=UTF-8''${encodeURIComponent(rawSlug + '.zip')}`
+}
+
+export async function sendSkillPackage(response, id, method, githubVersion = undefined) {
+  if (githubVersion !== undefined) {
+    const { zipBuffer, skill } = await getCompleteSkillPackageBuffer(id, githubVersion)
+    response.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': zipBuffer.length,
+      'Content-Disposition': skillAttachment(skill),
+      'X-Skill-Version': skill.contentHash,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    response.end(method === 'HEAD' ? undefined : zipBuffer)
+    return
+  }
   const cleanId = clean(id, 72)
   if (!/^[a-zA-Z0-9_-]{4,72}$/.test(cleanId)) fail('找不到该 Skill 安装包', 404)
   const data = await ensureSkillsInitialized()
@@ -3098,10 +3492,7 @@ export async function sendSkillPackage(response, id, method) {
   const latestData = await ensureSkillsInitialized()
   const activeSkill = (latestData.items || []).find(item => item.id === skill.id) || skill
 
-  const rawSlug = (activeSkill.slug || activeSkill.name || 'skill').trim()
-  const asciiFallback = rawSlug.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'skill'
-  const utf8Filename = encodeURIComponent(`${rawSlug}.zip`)
-  const disposition = `attachment; filename="${asciiFallback}.zip"; filename*=UTF-8''${utf8Filename}`
+  const disposition = skillAttachment(activeSkill)
 
   if (cloud) {
     const headInfo = await ossHead(ossPkgKey(activeSkill.id))
@@ -3141,7 +3532,17 @@ export async function sendSkillPackage(response, id, method) {
   await pipeline(createReadStream(filePath), response)
 }
 
-export async function getCompleteSkillPackageBuffer(idOrSlug) {
+export async function getCompleteSkillPackageBuffer(idOrSlug, githubVersion = undefined) {
+  if (githubVersion !== undefined) {
+    const { skill, snapshot } = await readBoundGithubSkill(idOrSlug, githubVersion)
+    return {
+      zipBuffer: snapshot.zipBuffer,
+      skill: decorateRecord({
+        ...skill, contentHash: snapshot.contentHash, githubVersion: snapshot.contentHash, teamHash: skill.contentHash || '',
+        githubCommit: snapshot.sha.slice(0, 7), fileCount: snapshot.fileCount,
+      }),
+    }
+  }
   const cleanId = clean(idOrSlug, 72)
   if (!cleanId) fail('缺少 Skill ID')
   const data = await ensureSkillsInitialized()

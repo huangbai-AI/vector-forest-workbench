@@ -9,6 +9,9 @@ import {
   subscribeLocalSkills, syncSkillToLocal,
 } from './local-skills-bridge.js'
 import { skillDisplayName, sortSkillsByCategory } from './skill-summary.js'
+import { scheduleSkillSummaries } from './skill-change-summary.js'
+import { useSkillAutoSync } from './use-skill-auto-sync.jsx'
+import { runAutoSync } from './skill-auto-sync.js'
 import './skills.css'
 
 const DISMISSED_KEY = 'vf-dismissed-skill-sync-sig'
@@ -30,7 +33,14 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
   const [dismissedSig, setDismissedSig] = useState(readDismissedSig)
   const [syncing, setSyncing] = useState(false)
   const revRef = useRef(null)
-  const busyRef = useRef(false)
+  const teamItems = useMemo(() => {
+    if (Array.isArray(sharedItems) && (sharedMeta?.revision ?? 0) >= fetchedState.revision) {
+      return sharedItems
+    }
+    return fetchedState.items
+  }, [sharedItems, sharedMeta?.revision, fetchedState])
+
+  const { enabled, targets: cloudItems, setProgress } = useSkillAutoSync(user?.id, teamItems, localSnap)
   const notifiedDesktopSigRef = useRef('')
 
   useEffect(() => subscribeLocalSkills(setLocalSnap), [])
@@ -49,42 +59,60 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
       return
     }
 
+    const controller = new AbortController()
+    const { signal } = controller
+    let busy = false
     async function checkCloudAndLocal(isInitial = false) {
-      if (busyRef.current) return
-      busyRef.current = true
+      if (busy || signal.aborted) return
+      busy = true
+      if (enabled) setProgress(prev => ({ ...prev, running: true }))
       try {
-        const knownRev = Math.max(revRef.current ?? -1, sharedMeta?.revision ?? -1)
+        // 工作台版本号不变时，GitHub 上也可能刚合入了新的修改。
+        const knownRev = revRef.current ?? -1
         const since = !isInitial && knownRev >= 0 ? `&sinceRevision=${knownRev}` : ''
-        const [res] = await Promise.all([
-          fetch(`/api/workbench?skills=1&summary=1&checkGithub=1${since}`),
+        const query = enabled ? '&autoSync=1' : '&checkGithub=1' + since
+        const [res, snapshot] = await Promise.all([
+          fetch('/api/workbench?skills=1&summary=1' + query, { signal, cache: 'no-store' }),
           refreshLocalSkills(),
         ])
-        if (!res.ok) return
-        const json = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error('读取团队版失败')
+        const json = await res.json()
+        if (signal.aborted) return
+        if (enabled && (json.accountId !== user.id || !Array.isArray(json.items))) throw new Error('登录状态已变化')
         if (typeof json.revision === 'number') revRef.current = json.revision
         if (!json.unchanged && Array.isArray(json.items)) {
-          setFetchedState({ revision: typeof json.revision === 'number' ? json.revision : 0, items: json.items })
+          setFetchedState({ revision: json.revision ?? 0, items: json.items })
+        }
+        if (enabled) {
+          if (!snapshot?.supported || !snapshot.skills || snapshot.error) throw new Error('读取本机失败')
+          await runAutoSync(json.items, signal, status => setProgress(prev =>
+            status.running ? { ...status, sources: { ...prev.sources, ...status.sources } } : status))
         }
       } catch {
+        if (enabled && !signal.aborted) setProgress({ error: '自动同步暂时不可用，稍后会重试' })
       } finally {
-        busyRef.current = false
+        busy = false
       }
     }
 
     void checkCloudAndLocal(true)
-    const stop = watchRefresh(() => void checkCloudAndLocal(false), 35000)
-    return () => stop()
-  }, [user?.id])
-
-  const cloudItems = useMemo(() => {
-    if (Array.isArray(sharedItems) && (sharedMeta?.revision ?? 0) >= fetchedState.revision) {
-      return sharedItems
+    const refresh = () => void checkCloudAndLocal(false)
+    const stop = watchRefresh(refresh, enabled ? 0 : 35000)
+    const timer = enabled ? setInterval(refresh, 60000) : null
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      stop()
     }
-    return fetchedState.items
-  }, [sharedItems, sharedMeta?.revision, fetchedState])
+  }, [user?.id, enabled, setProgress])
+
+  useEffect(() => {
+    if (!user?.id || !localSnap.ready || !localSnap.supported || !cloudItems.length) return
+    return scheduleSkillSummaries({ userId: user.id, items: cloudItems, snapshot: localSnap })
+  }, [user?.id, cloudItems, localSnap])
 
   const diffReport = useMemo(() => {
-    if (!user?.id || !localSnap.supported || !localSnap.ready || !cloudItems.length) return null
+    if (enabled || !user?.id || !localSnap.supported || !localSnap.ready || !cloudItems.length) return null
     const updated = []
     const missing = []
     const ordered = sortSkillsByCategory(cloudItems).map(s => {
@@ -93,7 +121,7 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
     })
     for (const skill of ordered) {
       const cmp = compareSkillWithLocal(skill, localSnap)
-      if (!cmp.needsSync) continue
+      if (!['outdated', 'missing'].includes(cmp.status)) continue
       if (cmp.isUpdate) updated.push(skill)
       else if (cmp.status === 'missing') missing.push(skill)
     }
@@ -104,7 +132,7 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
       .sort()
       .join('|')
     return { updated, missing, targets, signature }
-  }, [user?.id, localSnap, cloudItems])
+  }, [user?.id, localSnap, cloudItems, enabled])
 
   useEffect(() => {
     if (!diffReport || diffReport.signature === dismissedSig || libraryVisible) return
@@ -114,8 +142,8 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
     if (diffReport.updated.length > 0) {
       const first = diffReport.updated[0].name
       const title = diffReport.updated.length === 1
-        ? `「${first}」已更新`
-        : `「${first}」等 ${diffReport.updated.length} 个 Skill 已更新`
+        ? `「${first}」有云端更新`
+        : `「${first}」等 ${diffReport.updated.length} 个 Skill 有云端更新`
       sendDesktopSkillNotification(title, '云端 Skill 版本已更新，可在工作台一键同步到本地。')
     }
   }, [diffReport, dismissedSig, libraryVisible])
@@ -123,10 +151,10 @@ export default function SkillSyncNotifier({ user, onOpenSkills, onToast }) {
   if (libraryVisible || !diffReport || diffReport.signature === dismissedSig) return null
 
   const { updated, missing, targets, signature } = diffReport
-  const title = updated.length === 1 && missing.length === 0
-    ? `「${updated[0].name}」已更新`
+  const title = updated.length === 1
+    ? `「${updated[0].name}」有云端更新`
     : updated.length > 0
-      ? `「${updated[0].name}」等 ${updated.length} 个 Skill 已更新`
+      ? `「${updated[0].name}」等 ${updated.length} 个 Skill 有云端更新`
       : missing.length === 1
         ? `「${missing[0].name}」尚未同步到本地`
         : `发现 ${missing.length} 个团队 Skill 待同步`

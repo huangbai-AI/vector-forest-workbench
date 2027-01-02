@@ -115,8 +115,8 @@ import {
   sendFeedbackFile, updateFeedbackStatus,
 } from './feedback.mjs'
 import {
-  acceptSkillPackage, checkGithubSkillUpdates, deleteSkill, discardStagedPackage,
-  readSkillDetail, readSkills, restoreBuiltinSkills, saveGithubToken, saveSkill, sendSkillPackage,
+  acceptSkillPackage, checkGithubSkillUpdates, createSkillPullRequest, deleteSkill, discardStagedPackage,
+  readSkillDetail, readSkillGithubVersion, readSkills, restoreBuiltinSkills, saveGithubToken, saveSkill, sendSkillPackage,
 } from './skills.mjs'
 import { handleLoopbackLocalSkills } from './local-skills.mjs'
 import {
@@ -737,19 +737,26 @@ export async function api(request, response) {
       if (query.has('activity')) return json(response, 200, await readActivity(query, actor))
       if (query.has('skills')) {
         assertModuleAccess(actor, 'skills')
-        return json(response, 200, await readSkills(actor, {
+        const result = await readSkills(actor, {
           summary: query.get('summary') === '1',
           sinceRevision: query.get('sinceRevision'),
           checkRemote: query.get('checkGithub') === '1',
-        }))
+          refreshPr: query.get('refreshPr') === '1',
+        })
+        if (query.get('autoSync') === '1' && query.get('summary') === '1') result.accountId = actor.id
+        return json(response, 200, result)
+      }
+      if (query.has('skillGithubVersion')) {
+        assertModuleAccess(actor, 'skills')
+        return json(response, 200, await readSkillGithubVersion(query.get('skillGithubVersion')))
       }
       if (query.has('skillDetail')) {
         assertModuleAccess(actor, 'skills')
-        return json(response, 200, await readSkillDetail(query.get('skillDetail')))
+        return json(response, 200, await readSkillDetail(query.get('skillDetail'), query.get('githubVersion') ?? undefined))
       }
       if (query.has('skillDownload')) {
         assertModuleAccess(actor, 'skills')
-        return await sendSkillPackage(response, query.get('skillDownload'), request.method)
+        return await sendSkillPackage(response, query.get('skillDownload'), request.method, query.get('githubVersion') ?? undefined)
       }
       if (query.has('ops')) {
         assertAnyModuleAccess(actor, ['expenses', 'attendance'])
@@ -2222,6 +2229,12 @@ export async function api(request, response) {
         ...result,
         monitor: await readOpsMonitor({ actorId: actor.id, actor }),
       })
+    }
+    if (body.action === 'skills.createPR') {
+      assertModuleAccess(actor, 'skills')
+      const result = await createSkillPullRequest(body.input, actor)
+      await recordActivity(actor, 'skills.createPR', `${body.input.id} #${result.openPr.number}`).catch(() => {})
+      return json(response, 200, result)
     }
     if (body.action === 'skills.save') {
       assertModuleAccess(actor, 'skills')

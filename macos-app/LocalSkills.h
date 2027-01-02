@@ -53,25 +53,26 @@ static BOOL vfIsIgnoredOrSensitiveSkillPath(NSString *relPath) {
     return NO;
 }
 
-static void vfCollectSkillFiles(NSString *rootDir, NSString *curDir, NSString *prefix, NSMutableArray<NSDictionary *> *outEntries) {
+static BOOL vfCollectSkillFiles(NSString *curDir, NSString *prefix, NSMutableArray<NSDictionary *> *outEntries, NSMutableArray<NSString *> *privatePaths) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:curDir error:nil];
-    if (!names) return;
+    if (!names) return NO;
     for (NSString *name in names) {
         NSString *rel = prefix.length ? [NSString stringWithFormat:@"%@/%@", prefix, name] : name;
-        if (vfIsIgnoredOrSensitiveSkillPath(rel)) continue;
+        if ([rel isEqualToString:@".vf-sync.json"]) continue;
+        if (vfIsIgnoredOrSensitiveSkillPath(rel)) {
+            [privatePaths addObject:rel];
+            continue;
+        }
         NSString *full = [curDir stringByAppendingPathComponent:name];
         NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
-        if (!attrs) continue;
+        if (!attrs) return NO;
         NSString *fileType = attrs[NSFileType];
-        if ([fileType isEqualToString:NSFileTypeSymbolicLink]) continue;
         if ([fileType isEqualToString:NSFileTypeDirectory]) {
-            vfCollectSkillFiles(rootDir, full, rel, outEntries);
-        } else if ([fileType isEqualToString:NSFileTypeRegular]) {
-            unsigned long long fsize = [attrs[NSFileSize] unsignedLongLongValue];
-            if (fsize > 80ULL * 1024ULL * 1024ULL) continue;
+            if (!vfCollectSkillFiles(full, rel, outEntries, privatePaths)) return NO;
+        } else if ([fileType isEqualToString:NSFileTypeRegular] && [attrs[NSFileSize] unsignedLongLongValue] <= 80ULL * 1024ULL * 1024ULL) {
             NSData *data = [NSData dataWithContentsOfFile:full];
-            if (!data) continue;
+            if (!data) return NO;
             NSString *normRel = (!prefix.length && [rel.lowercaseString isEqualToString:@"skill.md"]) ? @"SKILL.md" : rel;
             [outEntries addObject:@{
                 @"path": normRel,
@@ -79,8 +80,11 @@ static void vfCollectSkillFiles(NSString *rootDir, NSString *curDir, NSString *p
                 @"size": @(data.length),
                 @"sha": vfSha256Hex(data),
             }];
+        } else {
+            [privatePaths addObject:rel];
         }
     }
+    return YES;
 }
 
 static NSString *vfComputeEntriesContentHash(NSArray<NSDictionary *> *entries) {
@@ -103,7 +107,7 @@ static NSString *vfComputeEntriesContentHash(NSArray<NSDictionary *> *entries) {
     return fullHex.length >= 16 ? [fullHex substringToIndex:16] : fullHex;
 }
 
-static NSDictionary *vfListLocalSkills(void) {
+static NSDictionary *vfListLocalSkills(NSString *onlySlug) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *customRoot = NSProcessInfo.processInfo.environment[@"WORKBENCH_LOCAL_SKILLS_DIR"];
     NSString *codexDir = customRoot.length ? customRoot : [NSHomeDirectory() stringByAppendingPathComponent:@".codex/skills"];
@@ -111,20 +115,32 @@ static NSDictionary *vfListLocalSkills(void) {
     if (![fm fileExistsAtPath:codexDir isDirectory:&isDir] || !isDir) {
         return @{ @"ok": @YES, @"baseDir": @"~/.codex/skills", @"skills": @{} };
     }
-    NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:codexDir error:nil] ?: @[];
+    NSArray<NSString *> *names = onlySlug.length ? @[onlySlug] : [fm contentsOfDirectoryAtPath:codexDir error:nil];
+    if (!names) return @{ @"ok": @NO, @"error": @"无法读取本机 Skill 目录" };
     NSMutableDictionary *skills = [NSMutableDictionary dictionary];
     for (NSString *name in names) {
         if (!vfIsValidSkillSlug(name)) continue;
         NSString *skillDir = [codexDir stringByAppendingPathComponent:name];
         BOOL subDir = NO;
-        if (![fm fileExistsAtPath:skillDir isDirectory:&subDir] || !subDir) continue;
+        if (![fm fileExistsAtPath:skillDir isDirectory:&subDir] || !subDir) {
+            if ([fm attributesOfItemAtPath:skillDir error:nil]) {
+                skills[name] = @{ @"slug": name, @"contentHash": @"" };
+            }
+            continue;
+        }
         NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-        vfCollectSkillFiles(skillDir, skillDir, @"", entries);
+        if (!vfCollectSkillFiles(skillDir, @"", entries, nil)) {
+            skills[name] = @{ @"slug": name, @"contentHash": @"" };
+            continue;
+        }
         BOOL hasSkillMd = NO;
         for (NSDictionary *e in entries) {
             if ([e[@"path"] isEqualToString:@"SKILL.md"]) { hasSkillMd = YES; break; }
         }
-        if (!hasSkillMd) continue;
+        if (!hasSkillMd) {
+            skills[name] = @{ @"slug": name, @"contentHash": @"" };
+            continue;
+        }
         NSString *contentHash = vfComputeEntriesContentHash(entries);
         NSString *syncedHash = @"";
         NSString *localHash = @"";
@@ -168,7 +184,17 @@ static void vfSanitizeExtractedTree(NSString *dirPath, NSString *prefix) {
     }
 }
 
-static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSString *zipBase64) {
+// 旧客户端没有下载前快照时，只信任磁盘上的同步记录。
+static NSString *vfDiskSkillBase(NSString *dir) {
+    NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@".vf-sync.json"]];
+    NSDictionary *meta = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![meta isKindOfClass:NSDictionary.class]) return @"";
+    NSString *version = [meta[@"syncedHash"] isKindOfClass:NSString.class] ? meta[@"syncedHash"] : @"";
+    if (version.length && ![version.lowercaseString hasPrefix:@"seed-"]) return version;
+    return [meta[@"localHash"] isKindOfClass:NSString.class] ? meta[@"localHash"] : @"";
+}
+
+static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSString *zipBase64, NSDictionary *request) {
     if (!vfIsValidSkillSlug(slug)) return @{ @"ok": @NO, @"error": @"Skill 本地目录名称无效" };
     NSData *zipData = [[NSData alloc] initWithBase64EncodedString:(zipBase64 ?: @"") options:0];
     if (!zipData.length) return @{ @"ok": @NO, @"error": @"安装包内容为空" };
@@ -249,8 +275,13 @@ static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSS
     }
 
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-    vfCollectSkillFiles(stageDir, stageDir, @"", entries);
+    BOOL readable = vfCollectSkillFiles(stageDir, @"", entries, nil);
     NSString *actualHash = vfComputeEntriesContentHash(entries);
+    if (!readable || (versionHash.length && ![versionHash.lowercaseString hasPrefix:@"seed-"] && ![actualHash isEqualToString:versionHash])) {
+        [fm removeItemAtPath:stageDir error:nil];
+        [fm removeItemAtPath:workRoot error:nil];
+        return @{ @"ok": @NO, @"error": @"云端安装包与所选版本不一致，请刷新后重新同步" };
+    }
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
     NSString *nowStr = [iso stringFromDate:[NSDate date]];
     NSString *effectiveSyncedHash = versionHash.length ? versionHash : actualHash;
@@ -261,25 +292,58 @@ static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSS
         @"syncedAt": nowStr,
     };
     NSData *metaJson = [NSJSONSerialization dataWithJSONObject:syncMeta options:NSJSONWritingPrettyPrinted error:nil];
-    [metaJson writeToFile:[stageDir stringByAppendingPathComponent:@".vf-sync.json"] atomically:YES];
+    BOOL wroteMeta = [metaJson writeToFile:[stageDir stringByAppendingPathComponent:@".vf-sync.json"] atomically:YES];
+    [fm removeItemAtPath:workRoot error:nil];
 
-    BOOL hadExisting = [fm fileExistsAtPath:targetDir];
+    NSString *expected = [request[@"expectedLocalHash"] isKindOfClass:NSString.class] ? request[@"expectedLocalHash"] : nil;
+    BOOL overwrite = [request[@"allowOverwrite"] isEqual:@YES];
+    NSDictionary *targetAttrs = [fm attributesOfItemAtPath:targetDir error:nil];
+    BOOL hadExisting = targetAttrs != nil;
+    NSString *changed = @"本机文件已变化或没有同步记录，请检查后再同步";
+    if (!wroteMeta || (expected && (expected.length > 0) != hadExisting) ||
+        (hadExisting && (![targetAttrs[NSFileType] isEqualToString:NSFileTypeDirectory] ||
+                         ![fm moveItemAtPath:targetDir toPath:backupDir error:&moveErr]))) {
+        [fm removeItemAtPath:stageDir error:nil];
+        return @{ @"ok": @NO, @"error": !wroteMeta ? @"无法保存同步记录" : (moveErr.localizedDescription ?: changed) };
+    }
+
+    NSMutableArray<NSString *> *moved = [NSMutableArray array];
+    NSString *failure = nil;
     if (hadExisting) {
-        [fm moveItemAtPath:targetDir toPath:backupDir error:nil];
-        NSString *oldGit = [backupDir stringByAppendingPathComponent:@".git"];
-        if ([fm fileExistsAtPath:oldGit]) {
-            [fm moveItemAtPath:oldGit toPath:[stageDir stringByAppendingPathComponent:@".git"] error:nil];
+        NSMutableArray *oldEntries = [NSMutableArray array];
+        NSMutableArray<NSString *> *privatePaths = [NSMutableArray array];
+        NSString *base = [request[@"baseHash"] isKindOfClass:NSString.class] ? request[@"baseHash"] : vfDiskSkillBase(backupDir);
+        BOOL valid = vfCollectSkillFiles(backupDir, @"", oldEntries, privatePaths);
+        NSString *previous = vfComputeEntriesContentHash(oldEntries);
+        if (!valid || ![[oldEntries valueForKey:@"path"] containsObject:@"SKILL.md"] ||
+            (expected && ![previous isEqualToString:expected]) || (!overwrite && ![previous isEqualToString:base])) {
+            failure = changed;
+        }
+        // 私有文件及依赖目录原样移入，既不上传也不复制。
+        for (NSString *rel in privatePaths) {
+            if (failure) break;
+            NSString *src = [backupDir stringByAppendingPathComponent:rel];
+            NSString *dst = [stageDir stringByAppendingPathComponent:rel];
+            if (![fm createDirectoryAtPath:dst.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&moveErr] ||
+                ![fm moveItemAtPath:src toPath:dst error:&moveErr]) {
+                failure = @"无法保留本机独有文件，已停止同步";
+                break;
+            }
+            [moved addObject:rel];
         }
     }
-
-    if (![fm moveItemAtPath:stageDir toPath:targetDir error:&moveErr]) {
-        if (hadExisting) [fm moveItemAtPath:backupDir toPath:targetDir error:nil];
-        [fm removeItemAtPath:stageDir error:nil];
-        [fm removeItemAtPath:workRoot error:nil];
-        return @{ @"ok": @NO, @"error": moveErr.localizedDescription ?: @"写入本地 Skill 目录失败" };
+    if (failure || ![fm moveItemAtPath:stageDir toPath:targetDir error:&moveErr]) {
+        BOOL restored = YES;
+        for (NSString *rel in moved.reverseObjectEnumerator) {
+            if (![fm moveItemAtPath:[stageDir stringByAppendingPathComponent:rel]
+                             toPath:[backupDir stringByAppendingPathComponent:rel] error:nil]) restored = NO;
+        }
+        if (restored) [fm removeItemAtPath:stageDir error:nil];
+        if (hadExisting && ![fm moveItemAtPath:backupDir toPath:targetDir error:nil]) restored = NO;
+        if (!restored) failure = [NSString stringWithFormat:@"未能完整恢复，请检查 %@ 和 %@", backupDir, stageDir];
+        return @{ @"ok": @NO, @"error": failure ?: moveErr.localizedDescription ?: @"写入本地 Skill 目录失败" };
     }
-    if (hadExisting) [fm removeItemAtPath:backupDir error:nil];
-    [fm removeItemAtPath:workRoot error:nil];
+    if (hadExisting && !overwrite) [fm removeItemAtPath:backupDir error:nil];
 
     // Maintain ~/.gemini/skills/<slug> symlink if ~/.gemini/skills exists
     BOOL geminiExists = NO;
@@ -298,6 +362,7 @@ static NSDictionary *vfSyncLocalSkill(NSString *slug, NSString *versionHash, NSS
     return @{
         @"ok": @YES,
         @"slug": slug,
+        @"backupDir": hadExisting && overwrite ? backupDir : @"",
         @"contentHash": actualHash,
         @"syncedHash": effectiveSyncedHash,
         @"localHash": actualHash,
@@ -317,7 +382,7 @@ static NSDictionary *vfPackLocalSkill(NSString *slug) {
         return @{ @"ok": @NO, @"error": @"本机未找到该 Skill 目录" };
     }
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-    vfCollectSkillFiles(sourceDir, sourceDir, @"", entries);
+    if (!vfCollectSkillFiles(sourceDir, @"", entries, nil)) return @{ @"ok": @NO, @"error": @"无法完整读取本机 Skill 文件" };
     BOOL hasSkillMd = NO;
     for (NSDictionary *e in entries) {
         if ([e[@"path"] isEqualToString:@"SKILL.md"]) { hasSkillMd = YES; break; }

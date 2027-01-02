@@ -46,49 +46,31 @@ function assertSafeLocalSlug(baseDir, rawSlug) {
   return { slug, full }
 }
 
-async function collectDirEntries(rootDir, currentDir = rootDir, prefix = '', collected = []) {
-  let names
-  try {
-    names = await readdir(currentDir)
-  } catch {
-    return collected
-  }
-  for (const name of names) {
+async function collectDirEntries(rootDir, privatePaths = [], prefix = '', collected = []) {
+  for (const name of await readdir(join(rootDir, prefix))) {
     const rel = prefix ? `${prefix}/${name}` : name
-    if (isIgnoredOrSensitivePath(rel)) continue
-    const full = join(currentDir, name)
-    let info
-    try {
-      info = await lstat(full)
-    } catch {
+    if (rel === '.vf-sync.json') continue
+    if (isIgnoredOrSensitivePath(rel)) {
+      privatePaths.push(rel)
       continue
     }
-    if (info.isSymbolicLink()) continue
+    const full = join(rootDir, rel)
+    const info = await lstat(full)
     if (info.isDirectory()) {
-      await collectDirEntries(rootDir, full, rel, collected)
-    } else if (info.isFile()) {
-      if (info.size > 80 * 1024 * 1024) continue
-      const data = await readFile(full)
-      collected.push({
-        path: rel,
-        data,
-        mode: info.mode & 0o777,
-      })
+      await collectDirEntries(rootDir, privatePaths, rel, collected)
+    } else if (!info.isFile() || info.size > 80 * 1024 * 1024) {
+      privatePaths.push(rel)
+    } else {
+      collected.push({ path: rel, data: await readFile(full), mode: info.mode & 0o777 })
     }
   }
   return collected
 }
 
-async function inspectLocalSkillFolder(skillDir, slug) {
-  let dirStat
-  try {
-    dirStat = await stat(skillDir)
-  } catch {
-    return null
-  }
-  if (!dirStat.isDirectory()) return null
-
-  const entries = await collectDirEntries(skillDir)
+async function inspectLocalSkillFolder(skillDir, slug, privatePaths) {
+  const dirStat = await existingPath(skillDir, stat)
+  if (!dirStat || !dirStat.isDirectory()) return null
+  const entries = await collectDirEntries(skillDir, privatePaths)
   if (!entries.some(e => e.path.toLowerCase() === 'skill.md')) return null
 
   // Normalize lowercase skill.md path name for consistent hashing
@@ -114,20 +96,26 @@ async function inspectLocalSkillFolder(skillDir, slug) {
   }
 }
 
-export async function listLocalInstalledSkills() {
+export async function listLocalInstalledSkills(onlySlug) {
   const { codexDir, isRealHome } = resolveLocalSkillRoots()
   let dirNames = []
   try {
-    dirNames = await readdir(codexDir)
-  } catch {
+    dirNames = onlySlug ? [assertSafeLocalSlug(codexDir, onlySlug).slug] : await readdir(codexDir)
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
     return { ok: true, baseDir: isRealHome ? '~/.codex/skills' : codexDir, skills: {} }
   }
 
   const skills = {}
   await Promise.all(dirNames.map(async name => {
     if (!name || name.startsWith('.') || !validSlugRe.test(name)) return
-    const info = await inspectLocalSkillFolder(join(codexDir, name), name)
-    if (info) skills[name] = info
+    try {
+      const info = await inspectLocalSkillFolder(join(codexDir, name), name)
+      if (info) skills[name] = info
+      else if (await existingPath(join(codexDir, name))) skills[name] = { slug: name, contentHash: '' }
+    } catch {
+      skills[name] = { slug: name, contentHash: '' }
+    }
   }))
 
   return {
@@ -163,18 +151,33 @@ async function ensureGeminiSymlink(codexTargetDir, geminiDir, slug) {
   }
 }
 
-export async function installSkillZipToLocal({ slug: rawSlug, versionHash = '', zipBuffer }) {
+async function existingPath(path, inspect = lstat) {
+  try {
+    return await inspect(path)
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+    return null
+  }
+}
+
+export async function installSkillZipToLocal({
+  slug: rawSlug, versionHash = '', zipBuffer, expectedLocalHash, baseHash, allowOverwrite = false,
+}) {
   const { codexDir, geminiDir } = resolveLocalSkillRoots()
   const { slug, full: targetDir } = assertSafeLocalSlug(codexDir, rawSlug)
   if (!Buffer.isBuffer(zipBuffer) || !zipBuffer.length) fail('安装包数据为空')
 
   const rawEntries = parseZipBuffer(zipBuffer)
   const inspected = inspectSkillEntries(rawEntries)
+  if (versionHash && !/^seed-/i.test(versionHash) && inspected.contentHash !== versionHash) {
+    fail('云端安装包与所选版本不一致，请刷新后重新同步', 409)
+  }
 
   await mkdir(codexDir, { recursive: true })
   const stageDir = join(codexDir, `.vf-stage-${slug}-${randomUUID().slice(0, 8)}`)
   const backupDir = join(codexDir, `.vf-backup-${slug}-${randomUUID().slice(0, 8)}`)
 
+  const moved = []
   await mkdir(stageDir, { recursive: true })
   try {
     for (const entry of inspected.entries) {
@@ -190,7 +193,7 @@ export async function installSkillZipToLocal({ slug: rawSlug, versionHash = '', 
       await writeFile(destFile, entry.data, { mode: isExec ? 0o755 : 0o644 })
     }
 
-    const actualHash = computeEntriesHash(inspected.entries)
+    const actualHash = inspected.contentHash
     const syncMeta = {
       slug,
       syncedHash: versionHash || actualHash,
@@ -199,53 +202,66 @@ export async function installSkillZipToLocal({ slug: rawSlug, versionHash = '', 
     }
     await writeFile(join(stageDir, '.vf-sync.json'), JSON.stringify(syncMeta, null, 2) + '\n', { mode: 0o644 })
 
-    let hadExisting = false
-    try {
-      const existingStat = await lstat(targetDir)
-      hadExisting = Boolean(existingStat)
-    } catch {}
+    const current = await existingPath(targetDir)
+    const changed = '本机文件已变化或没有同步记录，请检查后再同步'
+    if (current && !current.isDirectory()) fail('本机同名路径不是普通目录，已停止同步', 409)
+    if (expectedLocalHash !== undefined && Boolean(expectedLocalHash) !== Boolean(current)) fail(changed, 409)
 
-    if (hadExisting) {
-      await rename(targetDir, backupDir)
-      // Preserve existing .git repository metadata if present
-      try {
-        const gitStat = await lstat(join(backupDir, '.git'))
-        if (gitStat) {
-          await rename(join(backupDir, '.git'), join(stageDir, '.git'))
+    if (current) await rename(targetDir, backupDir)
+    try {
+      if (current) {
+        // 在移出的原目录上核对，避免下载和解压期间的编辑被覆盖。
+        const privatePaths = []
+        const before = await inspectLocalSkillFolder(backupDir, slug, privatePaths)
+        const diskBase = /^seed-/i.test(before?.syncedHash) ? before.localHash : before?.syncedHash || before?.localHash
+        if (!before || (expectedLocalHash !== undefined && before.contentHash !== expectedLocalHash)
+          || (allowOverwrite !== true && before.contentHash !== (baseHash ?? diskBase))) {
+          fail(changed, 409)
         }
-      } catch {}
-    }
-
-    try {
+        // 只移动不参与上传的文件。保留 .env、.git、链接和依赖目录，不复制也不打包。
+        for (const rel of privatePaths) {
+          const dest = join(stageDir, rel)
+          if (await existingPath(dest)) fail(`本机文件「${rel}」与云端路径重名，已停止同步`, 409)
+          await mkdir(dirname(dest), { recursive: true })
+          await rename(join(backupDir, rel), dest)
+          moved.push(rel)
+        }
+      }
       await rename(stageDir, targetDir)
     } catch (err) {
-      if (hadExisting) await rename(backupDir, targetDir).catch(() => {})
+      while (moved.length) {
+        const rel = moved.at(-1)
+        await rename(join(stageDir, rel), join(backupDir, rel))
+        moved.pop()
+      }
+      if (current) await rename(backupDir, targetDir)
       throw err
     }
 
-    if (hadExisting) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => {})
-    }
+    const keepBackup = current && allowOverwrite === true
+    if (current && !keepBackup) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     await ensureGeminiSymlink(targetDir, geminiDir, slug)
 
     return {
       ok: true,
       slug,
       contentHash: actualHash,
+      ...(keepBackup ? { backupDir } : {}),
       syncedHash: syncMeta.syncedHash,
       localHash: actualHash,
       syncedAt: syncMeta.syncedAt,
       fileCount: inspected.fileCount,
     }
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => {})
+    // 回滚失败时保留仍含本机文件的暂存目录。
+    if (!moved.length) await rm(stageDir, { recursive: true, force: true }).catch(() => {})
   }
 }
 
 export async function packLocalSkillFolder(rawSlug) {
   const { codexDir } = resolveLocalSkillRoots()
   const { slug, full: targetDir } = assertSafeLocalSlug(codexDir, rawSlug)
-  const entries = await collectDirEntries(targetDir)
+  const entries = (await existingPath(targetDir, stat))?.isDirectory() ? await collectDirEntries(targetDir) : []
   if (!entries.length || !entries.some(e => e.path.toLowerCase() === 'skill.md')) {
     fail(`本机目录「${slug}」不存在或缺少 SKILL.md`, 404)
   }
@@ -294,12 +310,21 @@ export async function markLocalSkillSyncedOnDisk(rawSlug, versionHash = '') {
 export async function handleLoopbackLocalSkills(input = {}) {
   const op = String(input?.op || 'list')
   if (op === 'list') {
-    return await listLocalInstalledSkills()
+    return await listLocalInstalledSkills(input.slug)
   }
   if (op === 'syncById') {
-    const { zipBuffer, skill } = await getCompleteSkillPackageBuffer(input.id || input.slug)
+    const { zipBuffer, skill } = await getCompleteSkillPackageBuffer(input.id || input.slug, input.githubVersion)
+    const expected = input.expectedVersionHash
+    const hydratingSeed = input.expectedLocalHash === '' && /^seed-/i.test(expected)
+    if ((input.slug && input.slug !== skill.slug)
+      || (expected && !hydratingSeed && expected !== (skill.contentHash || skill.versionHash))) {
+      fail('云端版本已变化，请刷新后重新同步', 409)
+    }
     return await installSkillZipToLocal({
-      slug: input.slug || skill.slug,
+      slug: skill.slug,
+      expectedLocalHash: input.expectedLocalHash,
+      baseHash: input.baseHash,
+      allowOverwrite: input.allowOverwrite,
       versionHash: skill.contentHash || skill.versionHash,
       zipBuffer,
     })
@@ -308,6 +333,9 @@ export async function handleLoopbackLocalSkills(input = {}) {
     const zipBuffer = Buffer.from(String(input.zipBase64 || ''), 'base64')
     return await installSkillZipToLocal({
       slug: input.slug,
+      expectedLocalHash: input.expectedLocalHash,
+      baseHash: input.baseHash,
+      allowOverwrite: input.allowOverwrite,
       versionHash: String(input.versionHash || ''),
       zipBuffer,
     })

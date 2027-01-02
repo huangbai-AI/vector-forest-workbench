@@ -316,70 +316,44 @@ export async function refreshLocalSkills(options = {}, depth = 0) {
 }
 
 export function compareSkillWithLocal(skill, snapshot = localState) {
-  if (!snapshot?.supported || !snapshot?.skills || !skill?.slug) {
-    return { status: 'unsupported', needsSync: false, isUpdate: false, label: '' }
+  let baseHash = ''
+  function result(status, label) {
+    const isUpdate = status === 'outdated'
+    return { status, needsSync: isUpdate || status === 'missing', isUpdate, label, baseHash }
   }
+  if (!snapshot?.supported || !snapshot?.skills || snapshot.error || !skill?.slug) {
+    return result('unsupported', '')
+  }
+  if (skill.githubPending) return result('pending', '尚未核对 GitHub 版本')
   const local = snapshot.skills[skill.slug]
-  if (!local) {
-    return { status: 'missing', needsSync: true, isUpdate: false, label: '本机未安装' }
-  }
-  const cloudContentHash = (skill.contentHash || '').trim()
-  const cloudVersion = cloudContentHash || (skill.versionHash || '').trim()
-  const rawDiskToken = extractDiskSyncedVersion(local)
-  const installedContentHash = extractInstalledContentHash(local)
-  const authoritativeSynced = resolveAuthoritativeSyncedHash(skill.slug, local)
+  if (!local) return result('missing', '本机未安装')
 
-  if (cloudContentHash) {
-    if (local.contentHash === cloudContentHash) {
-      const seenToken = rawDiskToken || installedContentHash
-      const syncAt = (seenToken === cloudContentHash || installedContentHash === cloudContentHash) &&
-        typeof local.syncedAt === 'string' && local.syncedAt
-        ? local.syncedAt
-        : ''
-      rememberSyncedRecord(skill.slug, cloudContentHash, { at: syncAt, diskSyncedSeen: seenToken })
-      return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }
-    }
-
-    let baselineContentHash = ''
-    if (authoritativeSynced && !isSeedVersionToken(authoritativeSynced)) {
-      baselineContentHash = authoritativeSynced
-    } else if (installedContentHash) {
-      baselineContentHash = installedContentHash
-    } else if (isSeedVersionToken(authoritativeSynced)) {
-      const legacySeed = typeof skill.legacyVersionHash === 'string' ? skill.legacyVersionHash.trim() : ''
-      if (legacySeed && legacySeed === authoritativeSynced) {
-        baselineContentHash = cloudContentHash
-      }
-    }
-
-    if (baselineContentHash) {
-      if (baselineContentHash === cloudContentHash) {
-        return { status: 'local_modified', needsSync: false, isUpdate: false, label: '本机有未上传改动' }
-      }
-      if (local.contentHash && local.contentHash !== baselineContentHash) {
-        return { status: 'conflict', needsSync: true, isUpdate: true, label: '云端已更新（本机也有改动）' }
-      }
-      return { status: 'outdated', needsSync: true, isUpdate: true, label: '云端已更新' }
-    }
-
-    if (authoritativeSynced && local.contentHash !== authoritativeSynced) {
-      return { status: 'conflict', needsSync: true, isUpdate: true, label: '云端已更新（本机也有改动）' }
-    }
-    return { status: 'outdated', needsSync: true, isUpdate: true, label: '云端已更新' }
+  const cloudHash = (skill.contentHash || '').trim()
+  const localHash = (local.contentHash || '').trim()
+  if (!localHash) return result('unknown', '无法读取本机版本')
+  const synced = resolveAuthoritativeSyncedHash(skill.slug, local)
+  if (!isSeedVersionToken(synced)) {
+    baseHash = synced
+  } else if (synced === skill.legacyVersionHash?.trim()) {
+    baseHash = cloudHash
+    if (baseHash) rememberSyncedRecord(skill.slug, baseHash, { diskSyncedSeen: synced, at: local.syncedAt })
   }
 
-  // Fallback before cloud package contentHash is hydrated
-  const fallbackBaseline = installedContentHash || authoritativeSynced
-  if (fallbackBaseline && local.contentHash && local.contentHash !== fallbackBaseline) {
-    return { status: 'local_modified', needsSync: false, isUpdate: false, label: '本机有未上传改动' }
+  if (cloudHash && localHash === cloudHash) {
+    const installedHash = extractInstalledContentHash(local)
+    const seenToken = extractDiskSyncedVersion(local) || installedHash
+    const syncAt = seenToken === cloudHash || installedHash === cloudHash ? local.syncedAt : ''
+    rememberSyncedRecord(skill.slug, cloudHash, { at: syncAt, diskSyncedSeen: seenToken })
+    baseHash = cloudHash
+    return result('synced', '已与本机一致')
   }
-  if (rawDiskToken && rawDiskToken === cloudVersion) {
-    return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }
+  if (!baseHash) return result('unknown', '无法确认上次同步版本')
+  if (localHash !== baseHash) {
+    if (!cloudHash || cloudHash === baseHash) return result('local_modified', '本机有改动')
+    return result('conflict', '本机有改动，请先核对线上版本')
   }
-  if (authoritativeSynced && authoritativeSynced === cloudVersion) {
-    return { status: 'synced', needsSync: false, isUpdate: false, label: '已与本机一致' }
-  }
-  return { status: 'present', needsSync: false, isUpdate: false, label: '本机已存在' }
+  if (cloudHash) return result('outdated', '线上有改动')
+  return result('present', '本机已存在')
 }
 
 export async function markLocalSkillSynced(slug, syncedHash = '', options = {}) {
@@ -433,32 +407,60 @@ export async function markLocalSkillSynced(slug, syncedHash = '', options = {}) 
   return true
 }
 
-export async function syncSkillToLocal(skill) {
+async function readSyncTarget(skill, allowOverwrite) {
+  // 新客户端只读取目标目录。旧客户端忽略 slug，仍然返回完整列表。
+  const snapshot = await invokeNativeOrLoopback({ op: 'list', slug: skill.slug })
+  if (!snapshot?.skills || snapshot.error) throw new Error('无法检查本机文件，已停止同步')
+  const local = snapshot.skills[skill.slug]
+  const comparison = compareSkillWithLocal(skill, { supported: true, skills: snapshot.skills })
+  if ((local && !local.contentHash) || (!allowOverwrite && !comparison.needsSync)) {
+    throw new Error(`「${skill.name || skill.slug}」${comparison.label}，已停止同步`)
+  }
+  return { expectedLocalHash: local?.contentHash || '', baseHash: comparison.baseHash }
+}
+
+export function skillPackageUrl(skill, action = 'skillDownload') {
+  return '/api/workbench?' + action + '=' + encodeURIComponent(skill.id) +
+    (skill.githubVersion ? '&githubVersion=' + encodeURIComponent(skill.githubVersion) : '')
+}
+
+export async function syncSkillToLocal(skill, { allowOverwrite = false, signal } = {}) {
+  signal?.throwIfAborted()
+  if (skill.githubPending) throw new Error('尚未核对 GitHub 版本，请稍后重试')
   const kind = detectLocalSkillsBridge()
   if (!kind) throw new Error('请在桌面客户端或 Orca 中同步到本地')
-
+  const overwrite = allowOverwrite === true
+  const expectedVersionHash = (skill.contentHash || skill.versionHash || '').trim()
+  const { expectedLocalHash, baseHash } = await readSyncTarget(skill, overwrite)
+  const guard = { slug: skill.slug, expectedVersionHash, expectedLocalHash, baseHash, allowOverwrite: overwrite }
   let res
+  signal?.throwIfAborted()
   if (kind === 'loopback') {
-    res = await invokeNativeOrLoopback({
-      op: 'syncById',
-      id: skill.id,
-      slug: skill.slug,
-    })
+    res = await invokeNativeOrLoopback({ op: 'syncById', id: skill.id, githubVersion: skill.githubVersion, ...guard })
   } else {
-    const dl = await fetch(`/api/workbench?skillDownload=${encodeURIComponent(skill.id)}`)
+    const url = skillPackageUrl(skill)
+    const dl = await fetch(url, { signal })
     if (!dl.ok) {
       const errJson = await dl.json().catch(() => ({}))
       throw new Error(errJson.error || `下载「${skill.name}」安装包失败`)
     }
-    const headerVer = dl.headers.get('x-skill-version') || ''
-    const buf = await dl.arrayBuffer()
-    const zipBase64 = arrayBufferToBase64(buf)
-    res = await invokeNativeOrLoopback({
-      op: 'sync',
-      slug: skill.slug,
-      versionHash: headerVer || skill.contentHash || skill.versionHash || '',
-      zipBase64,
-    })
+    const headerVer = (dl.headers.get('x-skill-version') || '').trim()
+    // 首次下载内置包时，服务端会将旧 seed 标识补全为实际内容版本。
+    const hydratingSeed = !expectedLocalHash && !skill.contentHash && isSeedVersionToken(expectedVersionHash)
+    const changedMessage = '云端版本已变化，请刷新后重新同步'
+    if (!headerVer || (!hydratingSeed && expectedVersionHash && expectedVersionHash !== headerVer)) {
+      throw new Error(changedMessage)
+    }
+    const zipBase64 = arrayBufferToBase64(await dl.arrayBuffer())
+    const latest = await fetch(url, { method: 'HEAD', cache: 'no-store', signal })
+    if (!latest.ok || latest.headers.get('x-skill-version') !== headerVer) throw new Error(changedMessage)
+    // 兼容尚未实现写入前检查的旧桌面端，下载完成后必须重新读盘。
+    const latestLocal = await readSyncTarget(skill, overwrite)
+    if (latestLocal.expectedLocalHash !== expectedLocalHash || latestLocal.baseHash !== baseHash) {
+      throw new Error('下载期间本机文件已变化，请检查后重新同步')
+    }
+    signal?.throwIfAborted()
+    res = await invokeNativeOrLoopback({ op: 'sync', ...guard, versionHash: headerVer, zipBase64 })
   }
 
   if (res?.ok) {
@@ -507,7 +509,7 @@ export async function packLocalSkillAsBlob(slug) {
 
 export async function downloadSkillPackage(skill) {
   const filename = `${skill.slug || 'skill'}.zip`
-  const dl = await fetch(`/api/workbench?skillDownload=${encodeURIComponent(skill.id)}`)
+  const dl = await fetch(skillPackageUrl(skill))
   if (!dl.ok) {
     const errJson = await dl.json().catch(() => ({}))
     throw new Error(errJson.error || '下载 Skill 安装包失败')
