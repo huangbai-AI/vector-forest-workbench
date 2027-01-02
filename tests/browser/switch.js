@@ -1,6 +1,9 @@
 // Executed as the body of an async function by WebKit.m.
 const find = selector => document.querySelector(selector)
-const frame = () => new Promise(requestAnimationFrame)
+const frame = () => new Promise(resolve => {
+  const timer = setTimeout(resolve, 50)
+  requestAnimationFrame(() => { clearTimeout(timer); resolve() })
+})
 const issues = []
 const active = () => find('.navitem.active')?.hash.split('/')[0].slice(1)
 async function click(page) {
@@ -22,7 +25,7 @@ async function until(ready) {
 await until(() => active() === 'overview' && find('.navitem[href^="#monitor"]'))
 const order = selector => Array.from(document.querySelectorAll(selector), link => link.hash.split('/')[0].slice(1)).join(',')
 for (const selector of ['.navitem', '.mobile-app-tile']) {
-  if (order(selector) !== 'overview,studio,timeline,review,topics,hotboard,cover,skills,analytics,expenses,attendance,feedback,monitor') issues.push(selector + ' order')
+  if (order(selector) !== 'overview,studio,timeline,review,topics,meetings,hotboard,cover,skills,analytics,expenses,attendance,feedback,monitor') issues.push(selector + ' order')
 }
 if (find('a[href^="#deals"]') || find('a[href^="#tasks"]')) issues.push('hidden modules still visible')
 if (order('.mobile-tab[href]') !== 'overview,studio,review,topics') issues.push('mobile tabs')
@@ -60,6 +63,8 @@ await frame()
 for (const page of ['skills', 'analytics', 'expenses', 'attendance', 'monitor', 'timeline', 'topics']) {
   await click(page)
   await until(() => active() === page)
+  if (find('.breadcrumbs h1[title], .breadcrumb-subtitle')) issues.push(page + ' explanatory subtitle')
+  if (Boolean(find('.topbar [aria-label="推荐流量标签"]')) !== (page === 'monitor')) issues.push(page + ' traffic tags entry')
   if (location.hash.split('/')[0] !== '#' + page) issues.push(page + ' URL')
 }
 if (scrollY !== 420) issues.push('scroll ' + scrollY)

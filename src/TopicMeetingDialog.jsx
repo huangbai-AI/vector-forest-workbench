@@ -71,115 +71,16 @@ function statusPillInfo(meeting) {
   return { label: '待关联妙记', tone: 'muted' }
 }
 
-export function TopicMeetingTopbarControl({ user, meetingState }) {
-  const { activeMeeting, latestMeeting, hasAnalyzing, openDialog, claimPresenter } = meetingState
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  const [claiming, setClaiming] = useState(false)
-
-  useEffect(() => {
-    if (!activeMeeting) return
-    setNowMs(Date.now())
-    const timer = setInterval(() => setNowMs(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [activeMeeting?.id, activeMeeting?.startedAt])
-
-  if (!user) return null
-
-  if (activeMeeting) {
-    const isMePresenting = activeMeeting.presenterId === user.id
-    const currentSeg = activeMeeting.currentTopicId
-      ? [...(activeMeeting.segments || [])].reverse().find(s => s.topicId === activeMeeting.currentTopicId && !s.endedAt)
-      : null
-    const timerText = formatElapsedTimer(activeMeeting.startedAt, nowMs)
-    const presenterShort = isMePresenting ? '我投屏' : `${activeMeeting.presenterName || '同事'}投屏`
-
-    async function handleQuickClaim(event) {
-      event.stopPropagation()
-      if (claiming) return
-      setClaiming(true)
-      try {
-        await claimPresenter(activeMeeting.id)
-      } catch {
-        openDialog(activeMeeting.id, event.currentTarget)
-      } finally {
-        setClaiming(false)
-      }
-    }
-
-    return (
-      <>
-        {/* 桌面端宽屏展示完整红点计时与投屏接力胶囊 */}
-        <div className="topbar-meeting-live-group" role="group" aria-label="进行中的选题会">
-          <button
-            type="button"
-            className="topbar-meeting-live-trigger"
-            onClick={e => openDialog(activeMeeting.id, e.currentTarget)}
-            title={currentSeg ? `${presenterShort} · 正在讲：${currentSeg.topicTitle}` : `${presenterShort} · 点击打开选题会记录`}
-          >
-            <span className="tm-live-dot" aria-hidden="true"/>
-            <span className="tm-live-clock">{timerText}</span>
-            <span className="tm-live-summary">
-              {presenterShort}
-              {currentSeg?.topicTitle ? ` · ${currentSeg.topicTitle}` : ''}
-            </span>
-          </button>
-          {!isMePresenting && (
-            <button
-              type="button"
-              className="topbar-meeting-claim-btn"
-              disabled={claiming}
-              onClick={handleQuickClaim}
-              title="接管电视投屏记录权，接下来你点开的视频将自动记入时间轴"
-            >
-              <Tv size={13}/>
-              <span>{claiming ? '切换中' : '切我投屏'}</span>
-            </button>
-          )}
-        </div>
-
-        {/* 手机窄屏顶栏仅保留 32×32 纯图标红点入口，避免挤压页面标题与左上角品牌图标；计时与「切我投屏」放在选题列表顶部的通栏条 */}
-        <button
-          type="button"
-          className="topbar-meeting-mobile-live-btn"
-          aria-label={`选题会进行中 ${timerText}`}
-          title={`${presenterShort} · 点击查看选题会记录`}
-          onClick={e => openDialog(activeMeeting.id, e.currentTarget)}
-        >
-          <Mic size={15}/>
-          <span className="tm-mobile-live-corner-dot" aria-hidden="true"/>
-        </button>
-      </>
-    )
-  }
-
-  const pendingReview = hasPendingUnappliedReviews(latestMeeting)
-  const pendingFeishu = latestMeeting?.status === 'ended' && (latestMeeting.segments?.length || 0) > 0
-
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="topbar-meeting-btn"
-      onClick={e => openDialog('', e.currentTarget)}
-      aria-label="会议记录"
-      title={hasAnalyzing ? '会议记录后台分析中' : pendingReview ? '选题会分析已完成，待确认写回结论' : '会议记录'}
-    >
-      {hasAnalyzing ? <RefreshCw size={15} className="spin"/> : <Mic size={15}/>}
-      <span className="topbar-meeting-label">
-        {hasAnalyzing ? '分析中' : '会议记录'}
-      </span>
-      {(pendingReview || pendingFeishu) && !hasAnalyzing && (
-        <i
-          className={'tm-topbar-dot' + (pendingReview ? ' is-ready' : '')}
-          aria-hidden="true"
-        />
-      )}
-    </Button>
-  )
+export function MeetingIndicator({ meetingState }) {
+  const { activeMeeting, latestMeeting, hasAnalyzing } = meetingState
+  const status = activeMeeting ? '会议进行中' : hasAnalyzing ? '分析中'
+    : hasPendingUnappliedReviews(latestMeeting) ? '待确认结论'
+    : latestMeeting?.status === 'ended' && latestMeeting.segments?.length ? '待关联妙记' : ''
+  if (!status) return null
+  return <i className={'tm-nav-dot' + (activeMeeting ? ' is-live' : '')} role="status" aria-label={status} title={status}/>
 }
 
-export function TopicMeetingMobileBanner({ user, meetingState }) {
+export function TopicMeetingBanner({ user, meetingState }) {
   const activeMeeting = meetingState?.activeMeeting
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [claiming, setClaiming] = useState(false)
@@ -200,7 +101,7 @@ export function TopicMeetingMobileBanner({ user, meetingState }) {
   const timerText = formatElapsedTimer(activeMeeting.startedAt, nowMs)
   const presenterShort = isMePresenting ? '我正在投屏' : `${activeMeeting.presenterName || '同事'}投屏`
 
-  async function handleMobileClaim() {
+  async function handleClaim() {
     if (claiming) return
     setClaiming(true)
     try {
@@ -213,27 +114,27 @@ export function TopicMeetingMobileBanner({ user, meetingState }) {
   }
 
   return (
-    <div className="tm-mobile-live-banner" role="region" aria-label="进行中的选题会状态栏">
+    <div className="tm-live-banner" role="region" aria-label="进行中的选题会状态栏">
       <button
         type="button"
-        className="tm-mobile-banner-info"
+        className="tm-banner-info"
         onClick={e => meetingState.openDialog(activeMeeting.id, e.currentTarget)}
       >
         <span className="tm-live-dot" aria-hidden="true"/>
         <span className="tm-live-clock">{timerText}</span>
-        <span className="tm-mobile-banner-text">
+        <span className="tm-banner-text">
           {presenterShort}
           {currentSeg?.topicTitle ? ` · ${currentSeg.topicTitle}` : ''}
         </span>
       </button>
-      <div className="tm-mobile-banner-actions">
+      <div className="tm-banner-actions">
         {!isMePresenting && (
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={claiming}
-            onClick={handleMobileClaim}
+            onClick={handleClaim}
           >
             <Tv size={13}/>{claiming ? '切换中' : '切我投屏'}
           </Button>
@@ -251,7 +152,7 @@ export function TopicMeetingMobileBanner({ user, meetingState }) {
   )
 }
 
-export default function TopicMeetingDialog({ user, meetingState }) {
+export default function TopicMeetingDialog({ user, meetingState, standalone }) {
   const {
     meetings,
     activeMeeting,
@@ -308,25 +209,22 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     return activeMeeting || meetings[0] || null
   }, [creatingNew, selectedMeetingId, meetings, activeMeeting])
 
+  const visible = standalone || dialogOpen
   useEffect(() => {
-    if (!dialogOpen) {
+    if (!visible) {
       setActionError('')
       setConfirmDeleteId('')
       setReanalyzeOpen(false)
       setDiscoverNotice('')
-      return
     }
-    if (!creatingNew && !currentMeeting && !meetings.length) {
-      setCreatingNew(true)
-    }
-  }, [dialogOpen, creatingNew, currentMeeting, meetings.length])
+  }, [visible])
 
   useEffect(() => {
-    if (!dialogOpen || currentMeeting?.status !== 'live') return
+    if (!visible || currentMeeting?.status !== 'live') return
     setNowMs(Date.now())
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [dialogOpen, currentMeeting?.id, currentMeeting?.status])
+  }, [visible, currentMeeting?.id, currentMeeting?.status])
 
   useEffect(() => {
     setActionError('')
@@ -372,7 +270,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
       return
     }
     const fallback = Array.from(
-      document.querySelectorAll('.topbar-meeting-mobile-live-btn, .topbar-meeting-live-trigger, .topbar-meeting-btn')
+      document.querySelectorAll('.tm-banner-info, .navitem[href="#meetings"], .mobile-tab[aria-expanded]')
     ).find(el => el.offsetWidth > 0 && el.offsetHeight > 0)
     fallback?.focus({ preventScroll: true })
   }
@@ -664,24 +562,14 @@ export default function TopicMeetingDialog({ user, meetingState }) {
     currentMeeting?.feishu?.fetchedVia === 'manual_transcript'
   const showFooter = Boolean(!creatingNew && currentMeeting)
 
-  return (
-    <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay"/>
-        <Dialog.Content
-          className="dialog-content dialog-page topic-meeting-dialog"
-          aria-describedby={undefined}
-          onCloseAutoFocus={handleDialogCloseAutoFocus}
-        >
-          <div className="dialog-head tm-dialog-head">
-            <Dialog.Title>选题会记录</Dialog.Title>
-            <Dialog.Close asChild>
-              <Button size="icon-sm" variant="ghost" className="dialog-close" aria-label="关闭选题会记录">
-                <X/>
-              </Button>
-            </Dialog.Close>
-          </div>
+  if (standalone && !meetings.length && meetingState.readStatus !== 'ready') {
+    return meetingState.readStatus === 'loading' ? <p role="status">正在读取会议记录…</p> : (
+      <Alert tone="error">会议记录读取失败 <Button variant="outline" size="sm" onClick={() => meetingState.fetchMeetings({ force: true })}>重试</Button></Alert>
+    )
+  }
 
+  const records = (
+    <>
           {meetings.length > 0 && (
             <div className="tm-session-bar" role="tablist" aria-label="选题会场次">
               <div className="tm-session-pills">
@@ -739,7 +627,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                   />
                 </Field>
                 <p className="tm-workflow-note">
-                  飞书会议开启录制收音；当前投屏人在工作台点开视频、详情或原帖自动记入时间轴，换人投屏点右上角「切我投屏」。
+                  在飞书开启录制后，投屏人打开选题视频、详情或原帖时会自动记入时间轴。换人时点「切我投屏」。
                 </p>
                 <div className="tm-start-actions">
                   {meetings.length > 0 && (
@@ -775,6 +663,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                         </div>
                       </div>
                       <div className="tm-live-controls">
+                        {standalone && <Button asChild variant="outline"><a href="#topics">去选题中台</a></Button>}
                         {!isMePresenter && (
                           <Button
                             type="button"
@@ -984,7 +873,7 @@ export default function TopicMeetingDialog({ user, meetingState }) {
                         ? '正在按时间轴对齐会议发言并提炼每条选题结论…'
                         : '正在读取飞书会议记录并按时间轴提炼每条选题结论…'}
                     </strong>
-                    <p>可先关闭此窗口继续看题，后台整理完成后会自动保存并在右上角提示确认回填。</p>
+                    <p>可以继续看选题。整理完成后，回到「会议记录」确认写回。</p>
                     <div className="tm-analyzing-actions">
                       {(currentMeeting.feishu?.minuteUrl || minuteUrlInput.trim() || manualTranscriptInput.trim() || lastSubmittedManualTx) && (
                         <Button
@@ -1262,6 +1151,29 @@ export default function TopicMeetingDialog({ user, meetingState }) {
               )}
             </div>
           )}
+    </>
+  )
+  if (standalone) return <section className="tm-records-page" aria-label="选题会记录">{records}</section>
+
+  return (
+    <Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay"/>
+        <Dialog.Content
+          className="dialog-content dialog-page topic-meeting-dialog"
+          aria-describedby={undefined}
+          onCloseAutoFocus={handleDialogCloseAutoFocus}
+        >
+          <div className="dialog-head tm-dialog-head">
+            <Dialog.Title>选题会记录</Dialog.Title>
+            <Dialog.Close asChild>
+              <Button size="icon-sm" variant="ghost" className="dialog-close" aria-label="关闭选题会记录">
+                <X/>
+              </Button>
+            </Dialog.Close>
+          </div>
+
+          {records}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

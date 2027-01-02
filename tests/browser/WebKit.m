@@ -33,6 +33,8 @@ int main(int argc, char **argv) {
         NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(10, 20, atoi(argv[3]), 710)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        // The test window stays behind the user's work. Keep timers running while it is occluded.
+        if (@available(macOS 14.0, *)) config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
         config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
         WKWebView *web = [[WKWebView alloc] initWithFrame:window.contentView.bounds configuration:config];
         [window.contentView addSubview:web];

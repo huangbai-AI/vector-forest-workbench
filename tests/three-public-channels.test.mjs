@@ -746,7 +746,7 @@ test('全栈 API + WebKit 多视口验证：三渠道规则配置、免登录渠
     location.hash = '#topics'
     await until(() => document.querySelectorAll('.topic-row').length === 6, '6 ingested cards rendered in TopicLibrary')
 
-    // 校验「一键读取收藏夹」弹窗仅保留抖音与小红书选项（暂不显示 YouTube），且在各视口（含 320px）零横向溢出
+    // 校验「同步收藏夹」弹窗仅保留抖音与小红书选项（暂不显示 YouTube），且在各视口（含 320px）零横向溢出
     find('.favorite-sync-btn')?.click()
     await until(() => find('.vf-modal[role="dialog"]'), 'favorite sync modal open')
     const favModalEl = find('.vf-modal[role="dialog"]')

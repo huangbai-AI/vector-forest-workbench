@@ -20,7 +20,7 @@ import {
 } from './topic-cover-preloader.js'
 import './topics.css'
 import TopicPlayer, { OriginalTopicLink, uploadTopicSupplementVideo } from './TopicPlayer.jsx'
-import { TopicMeetingMobileBanner } from './TopicMeetingDialog.jsx'
+import { TopicMeetingBanner } from './TopicMeetingDialog.jsx'
 import FavoriteSync from './FavoriteSync.jsx'
 import { formatWeeklyHotSchedule } from './WeeklyHotConfigPanel.jsx'
 import { instagramCode } from './favorite-rules.js'
@@ -966,12 +966,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     [activeItems, activePartition],
   )
 
-  // 默认收集类型与当前所在的主库保持同步（未展开填写时自动跟随）
-  useEffect(() => {
-    if (!collectOpen && !url && !title && !topicDesc && !reason) {
-      setDraftCategory(activePartition === '选题' ? '选题' : '参考')
-    }
-  }, [activePartition, collectOpen, url, title, topicDesc, reason])
+  const hasDraft = Boolean(url || title || topicDesc || reason || angleInput || tagsInput)
 
   useEffect(() => {
     if (!library || !onPanel) return
@@ -1483,7 +1478,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     setLibrary(cur => mergeTopicsLibrarySnapshot(cur, meetingState.lastAppliedTopics))
   }, [meetingState?.lastAppliedTopics])
 
-  // 从选题会记录弹窗跳转查看某条选题详情或直接发起定题立项
+  // 从会议记录跳转查看某条选题详情或直接发起定题立项
   useEffect(() => {
     const targetId = meetingState?.pendingOpenTopicId
     if (!targetId || !allItems.length) return
@@ -1639,18 +1634,12 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
     else reasonInput.current?.focus()
   }
 
-  function startNewTopicForm() {
-    setDraftCategory('选题')
+  function openCollector() {
+    const target = hasDraft ? draftCategory : activePartition
+    setDraftCategory(target)
     setCollectOpen(true)
     setCollectProblem('')
-    requestAnimationFrame(() => (url.trim() ? descInput.current : titleInput.current)?.focus())
-  }
-
-  function startNewReferenceForm() {
-    setDraftCategory('参考')
-    setCollectOpen(true)
-    setCollectProblem('')
-    requestAnimationFrame(() => urlInput.current?.focus())
+    requestAnimationFrame(() => (target === '选题' && !url.trim() ? titleInput.current : urlInput.current)?.focus())
   }
 
   async function collect(event) {
@@ -2039,38 +2028,57 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
   }
 
   return <section className="topic-workspace">
-    {meetingState && <TopicMeetingMobileBanner user={user} meetingState={meetingState}/>}
-    {/* D1/D5：严格拆分为完全独立的「选题库」与「参考视频库」两大分区，不混排展示，也不挂关联项目框 */}
-    <div className="topic-library-tabs" role="tablist" aria-label="选题中台分区">
-      <button type="button" role="tab" className="topic-library-tab"
-        aria-selected={activePartition === '选题'}
-        onClick={() => { setAgentResult(null); setPartitionPref('选题'); if (!url && !title) setDraftCategory('选题') }}>
-        <span className="topic-library-tab-icon is-topic"><Lightbulb size={17}/></span>
-        <span className="topic-library-tab-body">
-          <strong>选题库 <em>{totalTopicsCount}</em></strong>
-          <small>手动提交 · 必填选题描述 · 选题会讨论与立项</small>
-        </span>
-      </button>
-      <button type="button" role="tab" className="topic-library-tab"
-        aria-selected={activePartition === '参考'}
-        onClick={() => { setAgentResult(null); setPartitionPref('参考'); if (!url && !title) setDraftCategory('参考') }}>
-        <span className="topic-library-tab-icon is-ref"><Film size={17}/></span>
-        <span className="topic-library-tab-body">
-          <strong>参考库 <em>{totalRefsCount}</em></strong>
-          <small>日常视频与图文灵感 · AI 自动抓取与收藏夹默认归入</small>
-        </span>
-      </button>
+    {meetingState && <TopicMeetingBanner user={user} meetingState={meetingState}/>}
+    <div className="topic-quick-add">
+      <div className="topic-library-tabs" role="tablist" aria-label="选题中台分区">
+        {['选题', '参考'].map(category => (
+          <button key={category} type="button" role="tab" className="topic-library-tab"
+            aria-selected={activePartition === category}
+            onClick={() => {
+              setAgentResult(null)
+              setPartitionPref(category)
+              if (!hasDraft) setDraftCategory(category)
+            }}>
+            {category}库 <em>{category === '选题' ? totalTopicsCount : totalRefsCount}</em>
+          </button>
+        ))}
+      </div>
+      <Button type="button" variant={collectOpen ? 'outline' : 'default'} disabled={busy}
+        aria-expanded={collectOpen} aria-controls="topic-entry"
+        onClick={() => collectOpen ? setCollectOpen(false) : openCollector()}>
+        {collectOpen ? '收起' : <><Plus size={15}/>{hasDraft ? '继续填写' : activePartition === '选题' ? '新建选题' : '添加参考'}</>}
+      </Button>
+      <FavoriteSync user={user} library={library} refresh={refresh} showWeek={() => {
+        setAgentResult(null)
+        setPartitionPref('参考')
+        setSourceChannel('')
+        setHideOldSynced(false)
+        setPeriodMode('week')
+        setSelectedWeek(currentWeek)
+        setSelectedMember('all')
+        setQuery('')
+        setPlatformFilter('')
+      }}/>
+      {canUserViewModule(user, 'monitor') && (
+        <Tooltip label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}（前往运维配置）`}>
+          <Button asChild variant="outline" size="icon" className="topic-ops-rule-link">
+            <a href="#monitor" aria-label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}，前往运维配置`}>
+              <SlidersHorizontal size={16}/>
+            </a>
+          </Button>
+        </Tooltip>
+      )}
     </div>
 
-    <Card className="topic-collector panel">
+    {collectOpen && <Card className="topic-collector panel">
       <form onSubmit={collect} className="topic-collect-form" aria-label="收集灵感或提交选题">
-        <div className="topic-quick-add">
+        <fieldset id="topic-entry" className="topic-entry" disabled={busy}>
           <label className="topic-url-field">
             <Link2 size={16}/>
             <input ref={urlInput} type="text" aria-label="视频链接或分享口令"
               placeholder={draftCategory === '选题' ? '粘贴参考链接（可选），或留空直接新建原创选题' : '粘贴视频 / 图文链接或带网址的分享文案'}
               maxLength={4000} disabled={busy} value={url}
-              onFocus={() => setCollectOpen(true)} onKeyDown={focusNextField}
+              onKeyDown={focusNextField}
               onChange={event => {
                 const val = event.target.value
                 const prevExtracted = extractVideoShare(url).title
@@ -2079,50 +2087,17 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                 setNotice('')
                 setCollectProblem('')
                 setUrl(val)
-                setCollectOpen(true)
                 if (event.nativeEvent?.inputType === 'insertFromPaste' && nextExtracted.url) {
                   requestAnimationFrame(() => (draftCategory === '选题' ? descInput.current : reasonInput.current)?.focus())
                 }
               }}/>
           </label>
-          <Button type="button" variant={collectOpen ? 'ghost' : 'default'} disabled={busy}
-            aria-expanded={collectOpen} aria-controls="topic-entry"
-            onClick={() => {
-              const nextOpen = !collectOpen
-              setCollectOpen(nextOpen)
-              if (nextOpen) requestAnimationFrame(() => (draftCategory === '选题' && !url ? titleInput.current : urlInput.current)?.focus())
-            }}>
-            {collectOpen ? '收起' : <><Pencil size={15}/>{url || title || topicDesc || reason ? '继续填写' : (draftCategory === '选题' ? '填写选题描述' : '写推荐理由')}</>}
-          </Button>
-          <FavoriteSync user={user} library={library} refresh={refresh} showWeek={() => {
-            setAgentResult(null)
-            setPartitionPref('参考')
-            setSourceChannel('')
-            setHideOldSynced(false)
-            setPeriodMode('week')
-            setSelectedWeek(currentWeek)
-            setSelectedMember('all')
-            setQuery('')
-            setPlatformFilter('')
-          }}/>
-          {canUserViewModule(user, 'monitor') && (
-            <Tooltip label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}（前往运维配置）`}>
-              <Button asChild variant="outline" size="icon" className="topic-ops-rule-link">
-                <a href="#monitor" aria-label={`任务配置：${formatWeeklyHotSchedule(library?.weeklyHotConfig)}，前往运维配置`}>
-                  <SlidersHorizontal size={16}/>
-                </a>
-              </Button>
-            </Tooltip>
+          {hasTypedUnrecognizedLink && (
+            <p className="topic-inline-warn" role="status">
+              未识别到 http/https 网址：不含链接的纯口令无法解析，请粘贴带网址的分享文案（若为无外链原创选题，请清空链接框并在下方切换为「存入：选题库」）。
+            </p>
           )}
-        </div>
 
-        {hasTypedUnrecognizedLink && (
-          <p className="topic-inline-warn" role="status">
-            未识别到 http/https 网址：不含链接的纯口令无法解析，请粘贴带网址的分享文案（若为无外链原创选题，请清空链接框并在下方切换为「存入：选题库」）。
-          </p>
-        )}
-
-        <fieldset id="topic-entry" className="topic-entry" hidden={!collectOpen} disabled={!collectOpen || busy}>
           <div className="topic-input-top">
             <Input ref={titleInput} className="topic-title-input" aria-label="标题"
               placeholder={draftCategory === '选题' && !url.trim() ? '原创选题标题（必填）' : '标题（可选，留空自动抓取原帖标题）'}
@@ -2182,13 +2157,13 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
           )}
           {collectProblem && <p className="form-error" role="alert">{collectProblem}</p>}
         </fieldset>
-
-        {(notice || externalLibrary?.startsWith('https://')) && <div className="topic-collect-foot">
-          {notice && <span className="topic-notice-inline" role="status"><Check size={14}/>{notice}</span>}
-          {externalLibrary?.startsWith('https://') && <a href={externalLibrary} target="_blank" rel="noopener noreferrer">原团队选题库<ArrowUpRight size={14}/></a>}
-        </div>}
       </form>
-    </Card>
+    </Card>}
+
+    {(notice || externalLibrary?.startsWith('https://')) && <div className="topic-collect-foot">
+      {notice && <span className="topic-notice-inline" role="status"><Check size={14}/>{notice}</span>}
+      {externalLibrary?.startsWith('https://') && <a href={externalLibrary} target="_blank" rel="noopener noreferrer">原团队选题库<ArrowUpRight size={14}/></a>}
+    </div>}
 
     {loadProblem && <div className="topic-error" role="alert">{loadProblem}<Button size="sm" variant="outline" onClick={() => void refresh()}>重新读取</Button></div>}
 
@@ -2960,7 +2935,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   : appliedFilterChips.length > 0
                     ? `当前已启用 ${appliedFilterChips.length} 项筛选条件，未找到匹配的记录。`
                     : activePartition === '选题' && totalRefsCount > 0
-                      ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，或点击上方「填写选题描述」新建正式选题。`
+                      ? `「参考库」中有 ${totalRefsCount} 条素材，可切过去挑好内容点击「转为选题」并填写选题描述，也可以直接新建选题。`
                       : periodMode === 'week' && selectedWeek !== 'all'
                         ? `${topicWeekLabel(selectedWeek)} 暂无符合条件的内容，试试切换左侧周表或调整筛选。`
                         : '换个成员、日期或关键词试试。'}</p>
@@ -2973,7 +2948,7 @@ export default function TopicLibrary({ onPanel, members = [], refreshAuth, proje
                   )}
                   {activePartition === '选题' && totalRefsCount > 0 && (
                     <>
-                      <Button type="button" size="sm" onClick={startNewTopicForm}><Plus size={14}/>新建正式选题</Button>
+                      <Button type="button" size="sm" onClick={openCollector}><Plus size={14}/>{hasDraft ? '继续填写' : '新建选题'}</Button>
                       <Button type="button" size="sm" variant="outline" onClick={() => setPartitionPref('参考')}>浏览参考库（{totalRefsCount}）<ArrowRight size={14}/></Button>
                     </>
                   )}

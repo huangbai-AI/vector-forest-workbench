@@ -1,59 +1,24 @@
-/* 选题中台右上角会议记录入口与实时投屏接力状态胶囊（严格 32px 与 topbar-actions 等高对齐） */
-.topbar-meeting-btn {
-  position: relative;
-  height: 32px !important;
-  gap: 6px;
-  padding-inline: 10px;
-}
-.tm-topbar-dot {
+/* 会议记录入口及开会期间的投屏状态 */
+.tm-nav-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--vf-warning);
   flex-shrink: 0;
 }
-.tm-topbar-dot.is-ready {
-  background: var(--vf-info);
-}
-
-.topbar-meeting-live-group {
-  display: inline-flex;
-  align-items: stretch;
-  height: 32px;
-  border-radius: 8px;
-  border: 1px solid var(--vf-danger-border);
-  background: var(--vf-danger-soft);
-  overflow: hidden;
-  max-width: min(390px, 44vw);
-  flex-shrink: 1;
-}
-.topbar-meeting-mobile-live-btn {
-  display: none;
-}
-.topbar-meeting-live-trigger {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--foreground);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  font-weight: 560;
-  cursor: pointer;
+.tm-nav-dot.is-live { background: var(--vf-danger); }
+.navitem .tm-nav-dot { margin-left: auto; }
+.mobile-app-tile-icon .tm-nav-dot { position: absolute; right: 0; top: 0; }
+.tm-records-page {
+  --tm-inset: 0px;
   min-width: 0;
-  transition: background-color 0.15s ease;
 }
-.topbar-meeting-live-trigger:hover {
-  background: color-mix(in srgb, var(--vf-danger) 10%, transparent);
-}
-.topbar-meeting-live-trigger:focus-visible,
-.topbar-meeting-claim-btn:focus-visible,
-.topbar-meeting-mobile-live-btn:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
+.tm-records-page .tm-dialog-body { overflow: visible; padding-block: 16px; background: transparent; }
+.tm-records-page .tm-dialog-body:first-child { padding-top: 0; }
+.tm-records-page .tm-start-card { max-width: 720px; }
+.tm-records-page .tm-start-card input { min-width: 0; }
+.tm-records-page .tm-session-bar { padding-top: 0; }
+.tm-records-page :is(.tm-session-bar, .tm-dialog-foot) { background: transparent; }
 .tm-live-dot {
   width: 8px;
   height: 8px;
@@ -72,38 +37,44 @@
   color: var(--vf-danger);
   flex-shrink: 0;
 }
-.tm-live-summary {
+.tm-live-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--vf-danger-border);
+  background: var(--vf-danger-soft);
+  min-width: 0;
+}
+.tm-banner-info {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.tm-banner-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--foreground);
   min-width: 0;
 }
-.topbar-meeting-claim-btn {
-  appearance: none;
-  border: 0;
-  border-left: 1px solid var(--vf-danger-border);
-  background: var(--card);
-  color: var(--foreground);
+.tm-banner-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-weight: 620;
-  cursor: pointer;
+  gap: 6px;
   flex-shrink: 0;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-.topbar-meeting-claim-btn:hover {
-  background: var(--accent);
-  color: var(--accent-foreground);
-}
-
-/* 手机窄屏选题列表顶部的通栏实时会议条（桌面端隐藏） */
-.tm-mobile-live-banner {
-  display: none;
 }
 
 /* 卡片列表中的「正在讲」标记与「设为在讲」操作 */
@@ -837,93 +808,10 @@
 }
 
 /* 窄屏与手机端适配（390px / 360px 零挤压、零重叠、零横向滚动） */
-@media (max-width: 900px) {
-  .tm-live-summary {
-    max-width: 110px;
-  }
-}
-
 @media (max-width: 720px) {
-  .dialog-content.topic-meeting-dialog {
-    --tm-inset: 14px;
-  }
-  .topbar-meeting-btn {
-    width: 32px !important;
-    padding-inline: 0 !important;
-  }
-  .topbar-meeting-label {
-    display: none;
-  }
-  /* 手机顶栏隐藏长胶囊，改用 32×32 红点图标按钮，彻底保护「选题中台」标题与左侧品牌图标 */
-  .topbar-meeting-live-group {
-    display: none !important;
-  }
-  .topbar-meeting-mobile-live-btn {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-    border: 1px solid var(--vf-danger-border);
-    background: var(--vf-danger-soft);
-    color: var(--vf-danger);
-    padding: 0;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-  .tm-mobile-live-corner-dot {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--vf-danger);
-    animation: tm-pulse 1.8s ease-in-out infinite;
-  }
-
-  /* 选题中台内容区顶部的手机专用实时状态与「切我投屏」通栏条 */
-  .tm-mobile-live-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: 12px;
-    border: 1px solid var(--vf-danger-border);
-    background: var(--vf-danger-soft);
-    min-width: 0;
-  }
-  .tm-mobile-banner-info {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    flex: 1;
-    text-align: left;
-    color: var(--foreground);
-    font-size: 13px;
-    font-weight: 560;
-    cursor: pointer;
-  }
-  .tm-mobile-banner-text {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-  .tm-mobile-banner-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
+  .dialog-content.topic-meeting-dialog { --tm-inset: 14px; }
+  .tm-banner-actions > button, .tm-banner-info { min-height: 44px; }
+  .tm-live-controls > a { flex: 1 1 auto; }
   /* 进行中弹窗主控栏在窄屏垂直分排，彻底消除文字挤成竖条与按钮压字 */
   .tm-live-toolbar {
     flex-direction: column;

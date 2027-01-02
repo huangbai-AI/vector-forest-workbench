@@ -612,7 +612,7 @@ test('WebKit 多宽度实机回归（BLK-01/02/03）：360px/390px 台下视角�
     const sleep = ms => new Promise(r => setTimeout(r, ms))
     const issues = []
     while (!document.querySelector('.topic-toolbar')) await sleep(25)
-    while (!document.querySelector('.topbar-meeting-live-trigger, .topbar-meeting-mobile-live-btn')) await sleep(25)
+    for (let attempt = 0; attempt < 120 && !document.querySelector('.tm-banner-info'); attempt++) await sleep(25)
     await sleep(60)
 
     const w = window.innerWidth
@@ -636,19 +636,11 @@ test('WebKit 多宽度实机回归（BLK-01/02/03）：360px/390px 台下视角�
       }
     }
 
-    const trigger = w <= 720
-      ? document.querySelector('.topbar-meeting-mobile-live-btn')
-      : document.querySelector('.topbar-meeting-live-trigger')
+    if (document.querySelector('.topbar .tm-live-banner, .topbar [aria-label="会议记录"]')) issues.push('meeting control in topbar')
+    const trigger = document.querySelector('.tm-live-banner .tm-banner-info')
     if (!trigger || trigger.getBoundingClientRect().width < 28) {
-      issues.push('missing visible topbar meeting trigger at ' + w)
+      issues.push('missing live meeting banner at ' + w)
     } else {
-      if (w <= 720) {
-        const banner = document.querySelector('.tm-mobile-live-banner')
-        if (!banner || getComputedStyle(banner).display === 'none') {
-          issues.push('mobile live banner not visible at ' + w)
-        }
-      }
-
       // 2. 打开进行中会议弹窗，检查文字宽度与按钮不压字（BLK-MEETING-01）
       trigger.focus()
       trigger.click()
@@ -680,6 +672,7 @@ test('WebKit 多宽度实机回归（BLK-01/02/03）：360px/390px 台下视角�
           dialog.querySelector('.dialog-close')?.click()
           await sleep(80)
         }
+        for (let attempt = 0; attempt < 40 && document.activeElement !== trigger; attempt++) await sleep(25)
         const activeTag = document.activeElement?.tagName
         if (document.activeElement !== trigger) {
           issues.push('focus did not return to trigger at ' + w + ': activeTag=' + activeTag + ' class=' + (document.activeElement?.className || ''))
@@ -687,6 +680,15 @@ test('WebKit 多宽度实机回归（BLK-01/02/03）：360px/390px 台下视角�
       }
     }
 
+    document.querySelector('.navitem[href="#meetings"]')?.click()
+    await sleep(100)
+    if (location.hash !== '#meetings' || !document.querySelector('.tm-records-page .tm-live-panel')) {
+      issues.push('missing standalone live meeting page at ' + w)
+    }
+    if (document.documentElement.scrollWidth > w + 1) issues.push('meeting page overflow at ' + w)
+    document.querySelector('.tm-records-page a[href="#topics"]')?.click()
+    await sleep(100)
+    if (location.hash !== '#topics') issues.push('cannot return to topic list at ' + w)
     window.navigationIssues = issues
   `)
 

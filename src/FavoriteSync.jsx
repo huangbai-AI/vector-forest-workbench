@@ -279,18 +279,18 @@ export default function FavoriteSync({ user, library, refresh, showWeek }) {
     <Button type="button" variant="outline" className="favorite-sync-btn"
       disabled={!library}
       onClick={() => setModalOpen(true)}>
-      <FolderSync size={15}/>{own?.running ? (own.stopping ? '正在停止…' : '同步中…') : '一键读取收藏夹'}
+      <FolderSync size={15}/>{own?.running ? (own.stopping ? '正在停止…' : '同步中…') : '同步收藏夹'}
     </Button>
 
     <Modal
       open={modalOpen}
       onOpenChange={setModalOpen}
-      title="一键读取收藏夹"
+      title="同步收藏夹"
       description={modalDescription}
       footer={<>
         <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>取消</Button>
         <Button type="button" size="sm" disabled={!hasBridge || Boolean(sync?.running) || !library} onClick={triggerSync}>
-          <FolderSync size={14}/>{sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : '开始读取'}
+          <FolderSync size={14}/>{sync?.running ? (sync.stopping ? '正在停止…' : '正在同步…') : '开始同步'}
         </Button>
       </>}
     >

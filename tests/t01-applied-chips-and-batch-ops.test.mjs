@@ -432,6 +432,12 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
   await writeFile(checkScript, `
     const sleep = ms => new Promise(r => setTimeout(r, ms))
     const issues = []
+    const waitForBatch = async () => {
+      for (let i = 0; i < 80; i++) {
+        await sleep(25)
+        if (!document.querySelector('.topic-batch-bar[data-has-selection], .vf-modal[role="dialog"]')) break
+      }
+    }
     const setNativeValue = (el, val) => {
       const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
@@ -442,10 +448,10 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
     while (!document.querySelector('.topic-toolbar') || !document.querySelector('.topic-row')) await sleep(25)
     await sleep(60)
 
-    // 1. 核验双栏布局与两大主库卡、常驻粘贴链接框、左侧周表导航完整保留
+    // 1. 核验双栏布局与两大主库切换、新增入口、左侧周表导航完整保留
     const mainTabs = document.querySelectorAll('.topic-library-tabs .topic-library-tab')
     if (mainTabs.length < 2) issues.push('missing two main partition cards')
-    if (!document.querySelector('.topic-collector .topic-url-field input')) issues.push('missing persistent collector url input')
+    if (document.querySelector('.topic-url-field') || !document.querySelector('.topic-quick-add [aria-expanded="false"]')) issues.push('collector should be collapsed')
     if (!document.querySelector('.topic-period-nav')) issues.push('missing left period navigation')
 
     // 切入参考库
@@ -559,7 +565,7 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
       issues.push('missing 批量标星收藏 button')
     } else {
       batchFavBtn.click()
-      await sleep(80)
+      await waitForBatch()
     }
     const pressedFavBtns = document.querySelectorAll('.topic-feed .topic-row-side .topic-side-btn.is-fav[aria-pressed="true"]')
     if (pressedFavBtns.length !== 4) {
@@ -574,7 +580,7 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
       issues.push('expected 批量取消收藏 when all selected cards are already favorited')
     } else {
       batchUnfavBtn.click()
-      await sleep(80)
+      await waitForBatch()
     }
     if (document.querySelectorAll('.topic-feed .topic-row-side .topic-side-btn.is-fav[aria-pressed="true"]').length !== 0) {
       issues.push('expected 0 cards favorited after batch unstar')
@@ -594,7 +600,7 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
     } else {
       const confirmBtn = Array.from(confirmModal.querySelectorAll('button')).find(b => b.textContent.includes('确认移入回收站'))
       confirmBtn?.click()
-      await sleep(80)
+      await waitForBatch()
     }
     if (document.querySelectorAll('.topic-feed .topic-row').length !== 2) {
       issues.push('expected 2 active rows remaining after batch delete of 2 items, got ' + document.querySelectorAll('.topic-feed .topic-row').length)
@@ -619,7 +625,7 @@ test('WebKit 多尺寸真机校验：双栏保留、6类胶囊平铺、已选条
       issues.push('missing 批量恢复 button in recycle bin')
     } else {
       batchRestoreBtn.click()
-      await sleep(80)
+      await waitForBatch()
     }
     const weekTabBtn = Array.from(document.querySelectorAll('.topic-period-modes button')).find(b => b.textContent.includes('按周表'))
     weekTabBtn?.click()

@@ -31,8 +31,9 @@ export function hasPendingUnappliedReviews(meeting) {
   return list.some(r => (r.suggestedDecision || r.suggestedNote) && !r.appliedAt)
 }
 
-export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdated, onNotify }) {
+export function useTopicMeetingsState({ user, active, recordsPage, onOpenTopics, refreshAuth, onTopicsUpdated, onNotify }) {
   const [meetingsState, setMeetingsState] = useState({ revision: 0, activeMeetingId: '', items: [] })
+  const [readStatus, setReadStatus] = useState('loading')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [selectedMeetingId, setSelectedMeetingId] = useState('')
   const [creatingNew, setCreatingNew] = useState(false)
@@ -44,13 +45,14 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   const lastAutoFocusKeyRef = useRef('')
   const openerElementRef = useRef(null)
   const suppressRestoreFocusRef = useRef(false)
-  const callbacksRef = useRef({ refreshAuth, onTopicsUpdated, onNotify })
-  callbacksRef.current = { refreshAuth, onTopicsUpdated, onNotify }
+  const callbacksRef = useRef({ refreshAuth, onTopicsUpdated, onNotify, onOpenTopics })
+  callbacksRef.current = { refreshAuth, onTopicsUpdated, onNotify, onOpenTopics }
 
   // 账号切换时重置状态
   useEffect(() => {
     revRef.current = -1
     lastAutoFocusKeyRef.current = ''
+    setReadStatus('loading')
     setMeetingsState({ revision: 0, activeMeetingId: '', items: [] })
     setDialogOpen(false)
     setSelectedMeetingId('')
@@ -88,11 +90,14 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
           return null
         }
         const json = await res.json().catch(() => null)
-        if (!res.ok || !json) return null
+        if (signal?.aborted) return null
+        if (!res.ok || !json) throw new Error('读取会议记录失败')
+        setReadStatus('ready')
         if (json.unchanged) return null
         commitState(json)
         return json
       } catch {
+        if (!signal?.aborted) setReadStatus('error')
         return null
       } finally {
         if (inflightFetchRef.current === run) inflightFetchRef.current = null
@@ -112,16 +117,16 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   )
   const latestMeeting = meetingsState.items[0] || null
 
-  // 切入选题中台或打开弹窗时立即同步
+  // 切入选题中台、会议记录或打开弹窗时立即同步
   useEffect(() => {
     if (!user?.id || (!active && !dialogOpen)) return
     const ctrl = new AbortController()
-    void fetchMeetings({ signal: ctrl.signal })
+    void fetchMeetings({ signal: ctrl.signal, force: true })
     return () => ctrl.abort()
-  }, [user?.id, active, dialogOpen, fetchMeetings])
+  }, [user?.id, active, dialogOpen, recordsPage, fetchMeetings])
 
   // 开会中、后台分析中或弹窗打开时每 2.6 秒轻量轮询版本号，平时不轮询
-  const shouldFastPoll = Boolean(user?.id && (active || dialogOpen) && (activeMeeting || hasAnalyzing || dialogOpen))
+  const shouldFastPoll = Boolean(user?.id && (active || dialogOpen) && (activeMeeting || hasAnalyzing || dialogOpen || recordsPage))
   useEffect(() => {
     if (!shouldFastPoll) return
     const timer = setInterval(() => {
@@ -292,6 +297,7 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   }, [postMeetingAction])
 
   const requestPromoteTopic = useCallback((topicId, meetingNote = '') => {
+    callbacksRef.current.onOpenTopics?.()
     suppressRestoreFocusRef.current = true
     setDialogOpen(false)
     setPendingPromote({ topicId, meetingNote, ts: Date.now() })
@@ -302,6 +308,7 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   }, [])
 
   const requestOpenTopicDetail = useCallback(topicId => {
+    callbacksRef.current.onOpenTopics?.()
     suppressRestoreFocusRef.current = true
     setDialogOpen(false)
     setPendingOpenTopicId(topicId)
@@ -312,6 +319,7 @@ export function useTopicMeetingsState({ user, active, refreshAuth, onTopicsUpdat
   }, [])
 
   return {
+    readStatus,
     meetings: meetingsState.items,
     revision: meetingsState.revision,
     activeMeeting,

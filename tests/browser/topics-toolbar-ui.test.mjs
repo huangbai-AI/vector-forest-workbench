@@ -102,18 +102,21 @@ if (document.querySelector('.topic-collect-foot')) {
   issues.push('idle collector card should not render extra footer row')
 }
 
-// 2. 校验顶栏收录区四个控件（链接框、单一展开按钮、一键读取收藏夹、自动抓取规则图标）紧凑同排
+// 2. 校验分区切换、新增、同步和自动抓取规则图标紧凑同排
 const quickAdd = document.querySelector('.topic-quick-add')
 const ruleIconLink = quickAdd?.querySelector('a.topic-ops-rule-link[href="#monitor"]')
 const favBtn = quickAdd?.querySelector('.favorite-sync-btn')
 if (!ruleIconLink) issues.push('missing rule icon button in .topic-quick-add')
 if (!favBtn) issues.push('missing favorite-sync-btn in .topic-quick-add')
-if (window.innerWidth >= 1024 && ruleIconLink && favBtn) {
-  const urlR = quickAdd.querySelector('.topic-url-field').getBoundingClientRect()
-  const favR = favBtn.getBoundingClientRect()
-  const ruleR = ruleIconLink.getBoundingClientRect()
-  if (Math.abs(urlR.top - favR.top) > 1 || Math.abs(urlR.top - ruleR.top) > 1) {
-    issues.push('desktop quick-add controls not on same row')
+const addBtn = quickAdd?.querySelector('[aria-controls="topic-entry"]')
+if (document.querySelector('.topic-url-field') || addBtn?.textContent.trim() !== '添加参考' || favBtn?.textContent.trim() !== '同步收藏夹') {
+  issues.push('expected collapsed collector and distinct add/sync actions')
+}
+if (window.innerWidth >= 1024 && ruleIconLink && favBtn && addBtn) {
+  const controls = [quickAdd.querySelector('.topic-library-tabs'), addBtn, favBtn, ruleIconLink]
+  const rects = controls.map(el => el.getBoundingClientRect())
+  if (rects.some(r => Math.abs(r.top - rects[0].top) > 1 || Math.abs(r.height - 36) > 1)) {
+    issues.push('desktop quick-add controls should align at 36px')
   }
 }
 
@@ -149,9 +152,9 @@ if (!webModal) {
   if (JSON.stringify(windowLabels) !== JSON.stringify(['近 3 个月（默认）', '近 30 天', '近 7 天', '不限发布时间'])) {
     issues.push('unexpected publish window options in FavoriteSync modal: ' + JSON.stringify(windowLabels))
   }
-  const webStartBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('开始读取'))
+  const webStartBtn = Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.includes('开始同步'))
   if (!webStartBtn || !webStartBtn.disabled) {
-    issues.push('web modal 开始读取 button should be disabled when bridge is absent')
+    issues.push('web modal 开始同步 button should be disabled when bridge is absent')
   }
   Array.from(webModal.querySelectorAll('button')).find(b => b.textContent.trim() === '取消')?.click()
   await sleep(50)
@@ -163,7 +166,7 @@ window.vfFavoriteReader = { postMessage(msg) { postedBridgePayload = msg } }
 favBtn?.click()
 for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i++) await sleep(25)
 const favModal = document.querySelector('.vf-modal[role="dialog"]')
-if (!favModal || !favModal.innerText.includes('一键读取收藏夹') || !favModal.innerText.includes('同步平台') || !favModal.innerText.includes('发布时间范围')) {
+if (!favModal || !favModal.innerText.includes('同步收藏夹') || !favModal.innerText.includes('同步平台') || !favModal.innerText.includes('发布时间范围')) {
   issues.push('clicking favorite-sync-btn did not open settings modal with platform & time window sections')
 }
 if (!favModal?.innerText.includes('清空本机已跳过记录，重新完整扫描') || !favModal?.innerText.includes('不过滤主题关键词（同步所选时间范围内全部收藏视频与小红书图文）')) {
@@ -176,7 +179,7 @@ if (favModal && favModal.scrollWidth > favModal.clientWidth + 1) {
   issues.push('FavoriteSync modal horizontal overflow at ' + window.innerWidth + ': ' + favModal.scrollWidth + ' > ' + favModal.clientWidth)
 }
 const ruleTopBeforeSync = ruleIconLink?.getBoundingClientRect().top
-const startSyncBtn = Array.from(favModal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))
+const startSyncBtn = Array.from(favModal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始同步'))
 startSyncBtn?.click()
 await sleep(60)
 if (JSON.stringify(postedBridgePayload?.platforms) !== JSON.stringify(['douyin', 'xiaohongshu'])) {
@@ -226,7 +229,7 @@ for (let i = 0; i < 60 && !document.querySelector('.vf-modal[role="dialog"]'); i
 const favModal2 = document.querySelector('.vf-modal[role="dialog"]')
 favModal2?.querySelector('[aria-label="选择发布时间范围"] button[data-window="all"]')?.click()
 await sleep(25)
-Array.from(favModal2?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))?.click()
+Array.from(favModal2?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始同步'))?.click()
 await sleep(50)
 if (postedBridgePayload?.publishWindow !== 'all' || postedBridgePayload?.sinceDate !== '' || postedBridgePayload?.noDateLimit !== true ||
     JSON.stringify(postedBridgePayload?.minLikesByPlatform) !== JSON.stringify({ douyin: 0, xiaohongshu: 0 })) {
@@ -242,8 +245,11 @@ await sleep(30)
 delete window.vfFavoriteReader
 
 // 4. 展开收录区后校验全部下拉框均包裹在标准 .vf-select 内，且右侧箭头留出标准边距
-document.querySelector('.topic-url-field input')?.focus()
-await sleep(40)
+addBtn?.click()
+await sleep(80)
+if (!document.querySelector('.topic-url-field input') || document.querySelector('select[aria-label="入库目标"]')?.value !== '参考') {
+  issues.push('missing reference collector after opening')
+}
 for (const sel of document.querySelectorAll('.topic-workspace select')) {
   const wrap = sel.closest('.vf-select')
   if (!wrap) {
@@ -346,7 +352,7 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
     assert.deepEqual(JSON.parse(stdout), [], 'width ' + width + ': ' + stdout)
   }
 
-  // 普通团队成员在网页端打开「一键读取收藏夹」：仅展示抖音/小红书选项与桌面端 Ego Lite 提示，无远程派发 YouTube 按钮
+  // 普通团队成员在网页端打开「同步收藏夹」：仅展示抖音/小红书选项与桌面端 Ego Lite 提示，无远程派发 YouTube 按钮
   serveAsMember = true
   const memberScriptPath = join(dir, 'check-member.js')
   await writeFile(memberScriptPath, `
@@ -364,9 +370,9 @@ test('WebKit 多宽度校验：精简筛选栏单行自适应、顶栏单行整�
     if (modalText.includes('YouTube') || modalText.includes('派发节点')) {
       issues.push('member web modal should not show YouTube or remote dispatch: ' + modalText)
     }
-    const startBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始读取'))
+    const startBtn = Array.from(modal?.querySelectorAll('button') || []).find(b => b.textContent.includes('开始同步'))
     if (!startBtn || !startBtn.disabled) {
-      issues.push('member web modal 开始读取 should be disabled without desktop bridge')
+      issues.push('member web modal 开始同步 should be disabled without desktop bridge')
     }
     window.navigationIssues = issues
   `)

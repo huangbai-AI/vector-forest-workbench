@@ -12,7 +12,7 @@ import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
 import { ConfirmationProvider } from './components/ui/confirm.jsx'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
+import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, Mic, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
 import { WORKBENCH_SECTIONS, canManageTeamOps, canUserViewModule, getUserVisibleModules, isUserSuperAdmin, sameVisibleModules } from './modules.js'
 import { Editor, ExternalLink, options, OwnerOptions, projectFieldLabels } from './editors.jsx'
@@ -24,7 +24,7 @@ import { CoverWorkspace } from './Creation.jsx'
 import HotBoardWorkspace from './HotBoardWorkspace.jsx'
 import TopicLibrary from './TopicLibrary.jsx'
 import TrafficTagsDialog from './TrafficTagsDialog.jsx'
-import TopicMeetingDialog, { TopicMeetingTopbarControl } from './TopicMeetingDialog.jsx'
+import TopicMeetingDialog, { MeetingIndicator } from './TopicMeetingDialog.jsx'
 import { useTopicMeetingsState } from './topic-meetings-state.js'
 import ReviewWorkspace from './ReviewWorkspace.jsx'
 import { AccountControl, AccountProvider, ThemeQuickToggle, consumeInitialWorkbenchPrefetch, useAccount } from './Account.jsx'
@@ -72,6 +72,7 @@ const pages = [
   ['timeline', '排期甘特图', GitBranch, '一条时间条看总排期，菱形标出已安排的阶段。'],
   ['review', '审片中台', Clapperboard, '在线逐帧批注视频版本、核对修改清单与审核状态。'],
   ['topics', '选题中台', BookOpen, '查看团队收集的选题灵感与对标参考视频。'],
+  ['meetings', '会议记录', Mic, '选题会历史、投屏与会议结论。'],
   ['hotboard', '热点榜单', TrendingUp, '按周查看 AI 相关创作、作者涨粉与热门话题。'],
   ['cover', '封面与文案', WandSparkles, '用脚本生成封面和文案，或上传底图快速排版。'],
   ['skills', 'Skill 库', Blocks, '查找、上传和更新团队共享 Skill。'],
@@ -81,6 +82,10 @@ const pages = [
   ['feedback', '问题反馈', MessageSquarePlus, '提交工作台问题、体验优化与功能建议，随时跟进处理进度。'],
   ['monitor', '运维监控', MonitorIcon, '设备与云服务、监控平台、任务配置、队列运行记录与身份配置。'],
 ]
+// 会议记录有独立地址，沿用选题中台的访问权限，与服务端保持一致。
+const sectionPages = WORKBENCH_SECTIONS.map(({ label, modules }) => [
+  label, modules.flatMap(key => key === 'topics' ? ['topics', 'meetings'] : [key]),
+])
 const emptyFilters = { owner: '', type: '', status: '', query: '' }
 const projectScopedPages = new Set(['studio', 'review', 'cover', 'analytics'])
 
@@ -97,6 +102,7 @@ const mobilePrimaryTabs = [
 ]
 const mobileSecondaryLabels = {
   timeline: '甘特图',
+  meetings: '会议记录',
   hotboard: '热榜',
   cover: '封面',
   skills: 'Skill',
@@ -362,7 +368,11 @@ function App() {
     () => (user ? getUserVisibleModules(user) : pages.filter(([id]) => id !== 'monitor').map(([id]) => id)),
     [user],
   )
-  const visibleModuleSet = useMemo(() => new Set(visibleModuleList), [visibleModuleList])
+  const visibleModuleSet = useMemo(() => {
+    const ids = new Set(visibleModuleList)
+    if (ids.has('topics')) ids.add('meetings')
+    return ids
+  }, [visibleModuleList])
   const visiblePages = useMemo(
     () => pages.filter(([key]) => visibleModuleSet.has(key)).map(item =>
       item[0] === 'monitor' && !isUserSuperAdmin(user)
@@ -371,8 +381,8 @@ function App() {
     [visibleModuleSet, user],
   )
   const visibleSections = useMemo(
-    () => WORKBENCH_SECTIONS
-      .map(sec => [sec.label, sec.modules.filter(key => visibleModuleSet.has(key))])
+    () => sectionPages
+      .map(([label, keys]) => [label, keys.filter(key => visibleModuleSet.has(key))])
       .filter(([, keys]) => keys.length > 0),
     [visibleModuleSet],
   )
@@ -724,7 +734,9 @@ function App() {
 
   const topicMeetingState = useTopicMeetingsState({
     user,
-    active: page === 'topics' && visibleModuleSet.has('topics'),
+    active: visibleModuleSet.has('topics') && (page === 'topics' || page === 'meetings'),
+    recordsPage: page === 'meetings' && visibleModuleSet.has('topics'),
+    onOpenTopics: () => { if (page === 'meetings') navigate('topics') },
     refreshAuth: refresh,
     onNotify: notify,
   })
@@ -1024,6 +1036,7 @@ function App() {
               onPointerEnter={() => warmDestination(key)} onFocus={() => warmDestination(key)}
               aria-current={page === key ? 'page' : undefined} className={'navitem' + (page === key ? ' active' : '')}>
               <Icon size={17}/><span>{label}</span>
+              {key === 'meetings' && <MeetingIndicator meetingState={topicMeetingState}/>}
               {key === 'review' && pendingReviewCount > 0 && <em className="nav-badge">{pendingReviewCount}</em>}
               {hasOpsError && <i className="nav-alert-dot" role="status" title={`${opsAlertCount} 条未处理报错`} aria-label={`${opsAlertCount} 条未处理报错`}/>}
               {hasOpsWarning && <i className="nav-alert-dot is-warning" role="status" title={warnLabel} aria-label={warnLabel}/>}
@@ -1049,8 +1062,7 @@ function App() {
         <div className="topbar-lead">
           <a href={'#' + fallbackPage} className="mobile-app-brand" aria-label="向量森林 · 返回首页"><BrandMark size={26}/></a>
           <div className="breadcrumbs">
-            <h1 title={activePage[3] || undefined}>{activePage[1]}</h1>
-            {page !== 'review' && page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
+            <h1>{activePage[1]}</h1>
           </div>
         </div>
         <div className="topbar-actions">
@@ -1059,10 +1071,7 @@ function App() {
               <RefreshCw size={12}/><span>同步异常 · 重试</span>
             </button>
           )}
-          {user && page === 'topics' && visibleModuleSet.has('topics') && (
-            <TopicMeetingTopbarControl user={user} meetingState={topicMeetingState}/>
-          )}
-          {user && page === 'topics' && <TrafficTagsDialog/>}
+          {user && page === 'monitor' && canViewMonitor && <TrafficTagsDialog/>}
           <ThemeQuickToggle/>
           {user && canUseNotifications && (
             <MobileNotificationButton
@@ -1116,6 +1125,9 @@ function App() {
             <WorkspacePage active={page === 'topics'}>
               <TopicLibrary onPanel={setTopicPanel} projects={data.projects} members={data.members} refreshAuth={refresh} onWorkspaceUpdated={updateData} meetingState={topicMeetingState}/>
             </WorkspacePage>
+          )}
+          {user && visibleModuleSet.has('meetings') && (
+            <TopicMeetingDialog user={user} meetingState={topicMeetingState} standalone={page === 'meetings'}/>
           )}
           {user && visibleModuleSet.has('hotboard') && (
             <WorkspacePage active={page === 'hotboard'}>
@@ -1246,6 +1258,7 @@ function App() {
                   className={'mobile-app-tile' + (page === key ? ' active' : '')}>
                   <span className="mobile-app-tile-icon">
                     <Icon size={20}/>
+                    {key === 'meetings' && <MeetingIndicator meetingState={topicMeetingState}/>}
                     {key === 'review' && pendingReviewCount > 0 && <em>{pendingReviewCount}</em>}
                     {key === 'monitor' && opsAlertCount > 0 && <i className="mobile-tile-dot" title={`${opsAlertCount} 条未处理报错`}/>}
                     {key === 'monitor' && opsAlertCount === 0 && opsWarningCount > 0 && <i className="mobile-tile-dot is-warning" title={opsWarningSummary || '小红书小号运行提醒'}/>}
@@ -1429,9 +1442,6 @@ function App() {
       />
     )}
 
-    {user && visibleModuleSet.has('topics') && (
-      <TopicMeetingDialog user={user} meetingState={topicMeetingState}/>
-    )}
   </div>
   return <>{workspace}{standaloneReview}
     {toast && <div className={'toast' + (toast.danger ? ' alert' : '')} role="status">{toast.danger ? <X size={16}/> : <Check size={16}/>} {toast.message}</div>}
