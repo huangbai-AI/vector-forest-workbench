@@ -219,11 +219,12 @@ test('模拟四个平台的详情页，按当前链接和作品编号取数，�
     querySelectorAll: () => [{ pathname: '/user/MS4w' + '1'.repeat(20), innerText: '作者' }],
   } : { innerText: sel.includes('publish-time') ? '2027-01-01' : '37' } }
   assert.equal((await visit('douyin', 'https://www.douyin.com/video/' + pid, pid, douyin))[0].likes, '37')
-  const article = (id, likes) => ({
+  const article = (id, likes, label = '') => ({
+    querySelectorAll: () => label ? [{ closest: () => null, getAttribute: () => label }] : [],
     querySelector: s => s === 'time' ? { closest: () => ({ pathname: '/demo/status/' + id, querySelector: () => null }) }
       : s.includes('testid=like') ? { getAttribute: () => likes + ' likes' } : null,
   })
-  const xDoc = { querySelector: () => ({ querySelectorAll: () => [article(pid + '1', 500), article(pid, 8)] }) }
+  const xDoc = { querySelector: () => ({ querySelectorAll: () => [article(pid + '1', 500), article(pid, 1000, '广告'), article(pid, 8)] }) }
   assert.equal((await visit('x', 'https://x.com/demo/status/' + pid, pid, xDoc))[0].likes, '8')
   const code = sample[4][1]
   const media = (code, like_count) => ({ code, like_count, user: { username: 'demo', pk: '1000' } })

@@ -131,3 +131,38 @@ for platform in ('instagram','tiktok'):
     if platform=='instagram':assert row['authorId']=='123' and row['likes']==113 and row['postId']=='ABC1234'
     else:assert row['likes']=='1.2K' and row['publishedDay']=='2026-12-28' and row['title']=='AI tutorial'
 `)
+
+check('X 等待视频卡，保留仅含播放追踪的普通视频，排除明确广告、转发与过期作品', String.raw`
+import subprocess
+stub="""
+let location, cards=[], readyBefore, readyAfter
+const setTimeout=f=>f()
+function tweet(type){
+ const time={dateTime:new Date(Date.now()-(type==='old'?9:1)*86400000).toISOString()}
+ const a={pathname:'/videoauthor/status/11223344556677',querySelector:()=>time}
+ time.closest=()=>a
+ return {querySelectorAll(){return type==='ad'?[{innerText:'Ad',getAttribute:()=>'',closest:()=>null}]:[]},
+ querySelector(s){
+   if(s==='time')return time
+   if(s.includes('placementTracking'))return {}
+   if(s.includes('promotedIndicator')&&type==='promoted')return {}
+   if(s.includes('videoPlayer')&&type!=='text')return {}
+   if(s.includes('socialContext')&&type==='repost')return {innerText:'Reposted'}
+   if(s.includes('like]'))return {getAttribute:()=>'593 Likes'}
+ }}
+}
+const main={querySelectorAll(){return cards}}
+const document={body:{innerText:''},querySelector(s){return s==='main'?main:s.includes('Profile_Link')?{}:null},querySelectorAll(s){return s.includes('article')?cards:[]}}
+const createTaskSpace=async()=>({page(){return {goto:async u=>{location=new URL(u)},waitForFunction:async(f,arg)=>{
+ if(arg.mode==='search'){
+   cards=[tweet('text')];readyBefore=f(arg)
+   cards=['ok','text','ad','promoted','old','repost'].map(tweet);readyAfter=f(arg)
+ }
+},evaluate:async(f,arg)=>f(arg)}},finish:async()=>({closedSpace:readyBefore===false && readyAfter===true})})
+"""
+cfg=dict(platform='x',source='search',url=mon._search_url('x','AI video tutorial'),home='https://x.com/home',limit=10,nick='bound')
+script=stub+mon._BROWSER.replace('__CFG__',json.dumps(cfg)).replace('__GATE__','function detectPageGateInDom(){return false}').replace('__NICK__','function extractAccountNicknameInDom(){return "bound"}')
+out=subprocess.check_output(['node','--input-type=module'],input=script,text=True)
+payload=json.loads(out.split('MONITOR:')[1])
+assert payload['closed'] and len(payload['rows'])==1 and payload['rows'][0]['likes']=='593',payload
+`)

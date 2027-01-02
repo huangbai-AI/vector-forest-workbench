@@ -373,9 +373,19 @@ try {
   const visit = async (url, mode, handle = "", postId = cfg.postId) => {
     await p.goto(url, {timeout: 16000})
     try {
-      await p.waitForFunction(({platform, mode}) => {
+      // X 路由先变化，旧首页的帖子仍可能留在页面。等待当前搜索的可读视频卡片。
+      await p.waitForFunction(({platform, mode, url}) => {
         const x = platform === "x"
         const who = platform === "tiktok" ? "[data-e2e=nav-profile],[data-e2e=profile-icon]" : x ? "[data-testid=AppTabBar_Profile_Link]" : "a[href='/explore/'],a[href='/reels/']"
+        if(x && mode==="search"){
+          if(document.querySelector('input[type=password],iframe[src*="captcha"]')) return true
+          const actual=new URL(location.href), requested=new URL(url)
+          return actual.pathname==="/search" && actual.searchParams.get("f")==="live" &&
+            actual.searchParams.get("q")===requested.searchParams.get("q") && !!document.querySelector(who) &&
+            [...document.querySelectorAll("main article[data-testid=tweet]")].some(el=>
+              el.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]') &&
+              el.querySelector("time") && el.querySelector("[data-testid=like],[data-testid=unlike]"))
+        }
         const ready = mode === "home" ? who : x ? "article[data-testid=tweet]"
           : platform === "tiktok" ? 'a[href*="/video/"]'
           : mode === "search" ? 'main a[href*="/reel/"],main a[href*="/p/"]'
@@ -383,7 +393,8 @@ try {
           : mode === "library" ? "main article,main video" : "main video"
         return document.querySelector(who) && document.querySelector(ready) ||
             document.querySelector('input[type=password],iframe[src*="captcha"]')
-      }, {platform:cfg.platform, mode}, {timeout:8500})
+      }, {platform:cfg.platform, mode, url}, {timeout:8500})
+      if(cfg.platform==="x" && mode==="search") await new Promise(resolve=>setTimeout(resolve,1200))
     } catch {}
     const page = await p.evaluate(({plat, mode, handle, postId, expectedUrl}) => {
       __GATE__
@@ -397,7 +408,8 @@ try {
       if(mode==="search"){
         const requested=new URL(expectedUrl)
         const arrived=new URL(location.href)
-        if(requested.pathname.replace(/\/$/,"")!==arrived.pathname.replace(/\/$/,"") ||
+        if((plat==="x" && arrived.searchParams.get("f")!=="live") ||
+           requested.pathname.replace(/\/$/,"")!==arrived.pathname.replace(/\/$/,"") ||
            requested.searchParams.get("q")!==arrived.searchParams.get("q"))return {nick,rows:[]}
       }
       if (plat === "tiktok") {
@@ -451,9 +463,18 @@ try {
         for (const el of main.querySelectorAll('article[data-testid=tweet]')) {
           const anchor=el.querySelector("time")?.closest("a")
           const match=anchor?.pathname.match(/^\/([\w]{1,15})\/status\/(\d{10,22})$/)
-          if (!match || (key && match[1].toLowerCase()!==key) || el.querySelector('[data-testid="placementTracking"]')) continue
+          if (!match || (key && match[1].toLowerCase()!==key)) continue
+          // placementTracking 也出现在普通视频中。只过滤明确标明广告或赞助的帖子。
+          if (el.querySelector('[data-testid="promotedIndicator"],[data-testid="promotedTweet"]') ||
+              [...el.querySelectorAll('span,[aria-label]')].some(n=>
+                !n.closest('[data-testid="tweetText"]') &&
+                /^(ad|promoted|sponsored|广告|推广|赞助|廣告|推廣)$/i.test((n.getAttribute("aria-label")||n.innerText||"").trim()))) continue
           if (mode === "library" && match[2] !== postId) continue
-          if (mode === "search" && !el.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]')) continue
+          if (mode === "search") {
+            const age=Date.now()-Date.parse(anchor.querySelector("time")?.dateTime)
+            if (!(age>=0 && age<=7*86400000) ||
+                !el.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]')) continue
+          }
           const label=el.querySelector("[data-testid=socialContext]")?.innerText || ""
           if (/reposted|转帖|转发/i.test(label)) continue
           const value = sel => {

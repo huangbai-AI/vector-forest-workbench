@@ -120,7 +120,9 @@ test('模拟站内筛选面板，条件未生效和登录墙均禁止当作采�
       }
       await simulate({platform,pages:[{url:'https://example.test/'}]},async()=>({page:()=>page}),
         {log:s=>{result=JSON.parse(s.slice(5))}},cb=>cb())
-      assert.deepEqual(picks,state==='blocked'?[]:['作品筛选 最多点赞','作品筛选 一周内'])
+      const expected=state==='blocked'?[]:platform==='xiaohongshu'?['作品筛选 视频']:[]
+      if(state==='ok'||(platform==='douyin'&&state==='unconfirmed'))expected.push('作品筛选 最多点赞','作品筛选 一周内')
+      assert.deepEqual(picks,expected)
       assert.equal(result.rows.length,state==='ok'?1:0)
       if(state==='blocked')assert.equal(result.blocked,true)
       if(state==='unconfirmed')assert.match(result.error,/未确认一周内/)
@@ -142,3 +144,50 @@ with tempfile.TemporaryDirectory() as d:
     assert not w.run_monitor_once('', '')
     assert w.post_workbench.call_count == 1
 `)
+
+test('小红书同词搜索重写路径后明选视频，一周内和最多赞生效才接收结果', async () => {
+  const {default:assert}=await import('node:assert/strict')
+  const script=execFileSync('python3',['-B','-c','import vf_monitor_cn;print(vf_monitor_cn._SCRIPT)'],{cwd,encoding:'utf8'})
+  const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor
+  const simulate=new AsyncFunction('cfg','createTaskSpace','console','setTimeout','document','location','getComputedStyle',script)
+  for(const mode of ['redirect','wrongWord','foreign','noFilter','wrongTab','detail','login','lateSwitch']){
+    const url='https://www.xiaohongshu.com/search_result?keyword=AI视频教程&type=51&sort=popularity_descending'
+    const location=new URL(url)
+    location.pathname='/search_result/'
+    if(mode==='wrongWord')location.searchParams.set('keyword','其他')
+    if(mode==='foreign')location.hostname='example.test'
+    const picked=[]
+    function el(innerText,channel=false){
+      return {innerText,children:[],getClientRects:()=>[{}],getBoundingClientRect:()=>({x:0,y:0,width:20,height:20}),
+        getAttribute:()=>null,get className(){return (channel?'channel ':'')+(picked.includes(innerText)?'active':'')},
+        classList:{contains:cls=>cls==='active'&&picked.includes(innerText)}}
+    }
+    const filter=el('筛选'),video=el('视频',true),sort=el('最多点赞'),week=el('一周内')
+    const note={querySelector:sel=>sel.includes('/explore/')?{pathname:'/search_result/'+'c'.repeat(24)}
+      :sel.includes('/user/profile/')?{pathname:'/user/profile/'+'d'.repeat(24),innerText:'作者'}
+      :el(sel==='.title'?'测试标题':sel.includes('.time')?'今天':'45')}
+    const document={body:el(''),title:mode==='login'?'安全验证':'',querySelectorAll(selector){
+      if(selector==='.channel')return [video]
+      if(selector==='.filter')return mode==='noFilter'?[]:[filter]
+      if(selector==='#noteContainer')return mode==='detail'?[el('详情')]:[]
+      if(selector==='section.note-item')return [note]
+      if(selector==='div,span,button,li')return [filter,sort,week]
+      return []
+    }}
+    const page={goto:async()=>{},waitForFunction:async()=>{},evaluate:async(fn,args)=>{
+      if(mode==='lateSwitch'&&args.platform)location.searchParams.set('keyword','其他')
+      return fn(args)
+    },mouse:{move:async()=>{},click:async(x,y,{label})=>{
+      if(mode!=='wrongTab')picked.push(label.split(' ')[1])
+    }}}
+    let result
+    await simulate({platform:'xiaohongshu',pages:[{url}],limit:10},async()=>({page:()=>page}),
+      {log:s=>{result=JSON.parse(s.slice(5))}},cb=>cb(),document,location,()=>({visibility:'visible'}))
+    if(mode==='redirect'){
+      assert.deepEqual(picked,['视频','最多点赞','一周内'])
+      assert.equal(result.rows[0].pid,'c'.repeat(24))
+      assert.equal(result.rows[0].likes,'45')
+    }else assert.deepEqual(result.rows,[],mode)
+    if(mode==='login'||mode==='foreign')assert.equal(result.blocked,true)
+  }
+})

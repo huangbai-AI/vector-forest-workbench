@@ -291,14 +291,22 @@ async function weeklyFilter(url) {
         [...document.querySelectorAll('.login-container,.captcha-container,#captcha_container,.captcha_verify_container,iframe[src*="captcha"],iframe[src*="verify"]')].some(visible) ||
         /扫码验证身份|为保护账号安全|请完成安全验证|访问过于频繁|登录后查看|请先登录|拖动完成上方拼图/.test((document.body?.innerText||'').slice(0,1400)))
       return {blocked:true}
-    if (decodeURIComponent(location.pathname)!==decodeURIComponent(expected.pathname) ||
-        (expected.searchParams.has('keyword') && new URL(location.href).searchParams.get('keyword')!==expected.searchParams.get('keyword'))) return null
+    // 小红书可能重写搜索页路径。必须同时匹配原站、原关键词及真实搜索控件。
+    const xhs=expected.hostname==='www.xiaohongshu.com'
+    if (xhs) {
+      if (!expected.searchParams.get('keyword') ||
+          new URL(location.href).searchParams.get('keyword')!==expected.searchParams.get('keyword') ||
+          ![...document.querySelectorAll('.filter')].some(visible) ||
+          ![...document.querySelectorAll('.channel')].some(el=>visible(el)&&el.innerText.trim()==='视频') ||
+          [...document.querySelectorAll('#noteContainer')].some(visible)) return null
+    } else if (decodeURIComponent(location.pathname)!==decodeURIComponent(expected.pathname)) return null
     const labels=Array.isArray(label)?label:[label]
-    const nodes=[...document.querySelectorAll('div,span,button,li')].filter(el=>labels.includes(el.innerText?.trim()) && visible(el))
+    const selector=xhs && label==='视频'?'.channel':'div,span,button,li'
+    const nodes=[...document.querySelectorAll(selector)].filter(el=>labels.includes(el.innerText?.trim()) && visible(el))
     const el=nodes.reverse().find(el=>!el.children.length)||nodes[0]
     if (!el) return null
     const rect=el.getBoundingClientRect()
-    const classes=(el.className||'')+' '+(el.parentElement?.className||'')
+    const classes=(el.className||'')+' '+(label==='视频'?'':el.parentElement?.className||'')
     return {x:rect.x+rect.width/2,y:rect.y+rect.height/2,
       selected:/active|selected|checked/i.test(classes)||el.getAttribute('aria-checked')==='true',
       style:el.className+' '+getComputedStyle(el).color}
@@ -317,6 +325,19 @@ async function weeklyFilter(url) {
       opt=await inspect(label)
     }
     return opt
+  }
+  if (cfg.platform==='xiaohongshu') {
+    // type=51 可能仍落在「全部」，不能把混排笔记当作视频。
+    const tab=await inspect('视频')
+    if (tab?.blocked) return tab
+    if (!tab) return {filterError:true}
+    if (!tab.selected) {
+      await page.mouse.click(tab.x,tab.y,{label:'作品筛选 视频'})
+      await sleep(1600)
+      const active=await inspect('视频')
+      if (active?.blocked) return active
+      if (!active?.selected) return {filterError:true}
+    }
   }
   const opts=[['最多点赞','综合排序'],['一周内','一天内']]
   for (const [label] of opts) {
@@ -364,7 +385,13 @@ async function read(target) {
         visible('.login-container,.captcha-container,#captcha_container,.captcha_verify_container,iframe[src*="captcha"],iframe[src*="verify"]') ||
         /扫码验证身份|为保护账号安全|请完成安全验证|访问过于频繁|登录后查看|请先登录后/.test(text(document.body).slice(0,1400)))
       return {blocked:true}
-    if (decodeURIComponent(location.pathname).replace(/\/$/,'')!==decodeURIComponent(expected.pathname).replace(/\/$/,'')) return {mismatch:true}
+    if (platform==='xiaohongshu' && !aid && !pid) {
+      const video=[...document.querySelectorAll('.channel')].find(el=>el.getClientRects().length&&text(el)==='视频')
+      if (!expected.searchParams.get('keyword') ||
+          new URL(location.href).searchParams.get('keyword')!==expected.searchParams.get('keyword') ||
+          !visible('.filter') || visible('#noteContainer') || !video ||
+          !(video.classList.contains('active') || video.getAttribute('aria-checked')==='true')) return {filterError:true}
+    } else if (decodeURIComponent(location.pathname).replace(/\/$/,'')!==decodeURIComponent(expected.pathname).replace(/\/$/,'')) return {mismatch:true}
     if (!aid && !pid && platform==='bilibili' &&
         [...expected.searchParams].some(([key,value])=>new URL(location.href).searchParams.get(key)!==value))
       return {filterError:true}
