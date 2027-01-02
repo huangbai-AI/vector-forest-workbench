@@ -1,6 +1,6 @@
 import { useConfirm } from './components/ui/confirm.jsx'
 import { Picker } from './components/ui/Picker.jsx'
-import { hasFiles } from './FileDrop.jsx'
+import { fileDrop, hasFiles } from './FileDrop.jsx'
 import { copyPlainText } from './clipboard.js'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { watchRefresh } from './background-refresh.js'
@@ -268,7 +268,8 @@ export function useVideoUpload({ stage, ensureStage, onUploaded, onBusy }) {
       if (!busy) setDragging(true)
     },
     onDragLeave(event) {
-      if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false)
+      // 全屏意见框嵌在播放器里，拖到这里时也要撤掉“上传新版本”的提示。
+      if (!event.currentTarget.contains(event.relatedTarget) || event.relatedTarget?.closest?.('.footage-fs-composer')) setDragging(false)
     },
     onDrop(event) {
       if (!hasFiles(event) && !event.dataTransfer?.files?.length) return
@@ -865,7 +866,10 @@ export default function VideoReview({
     }))
     setAttachments([...attachments, ...additions])
     const input = isFullscreen ? fsNote : note
-    input.current?.focus()
+    if (!isFullscreen && collapsed) {
+      setCollapsed(false)
+      requestAnimationFrame(() => input.current?.focus())
+    } else input.current?.focus()
   }
 
   function pasteAttachments(event) {
@@ -1222,7 +1226,17 @@ export default function VideoReview({
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  const versionPicker = (stage.videos?.length || 0) >= 1 && !archivedOnly && (
+  const exportButtons = items.length > 0 && <>
+    {filter !== 'all' && shown.length > 0 && (
+      <Button size="sm" variant={renderToolbar ? 'outline' : 'ghost'} onClick={() => downloadCsv(filter)}>
+        <Download size={14}/>导出当前筛选 ({shown.length})
+      </Button>
+    )}
+    <Button size="sm" variant={renderToolbar ? 'outline' : 'ghost'} onClick={() => downloadCsv('all')}>
+      <Download size={15}/>导出全部批注
+    </Button>
+  </>
+  const versionPicker = !renderToolbar && (stage.videos?.length || 0) >= 1 && !archivedOnly && (
           <label className="footage-version-select">
             <Picker aria-label="审片版本" disabled={uploading || uploader.busy} value={video.id} onChange={event => {
               if (onVersionChange) onVersionChange(event.target.value)
@@ -1241,7 +1255,7 @@ export default function VideoReview({
   )
 
   return <div className={'footage-review' + (embedded ? ' footage-embedded' : '')}>
-    {renderToolbar ? renderToolbar(versionPicker, copyButton) : <header className="footage-header">
+    {renderToolbar ? renderToolbar(copyButton, exportButtons) : <header className="footage-header">
       {!embedded && <Button variant="outline" size="sm" className="footage-back-btn" asChild><a href="#review"><ArrowLeft size={15}/>审片中台</a></Button>}
       <div className="footage-title">
         <h1>{project.name} · {stageDisplayLabel(stage)}{archivedOnly ? '（已清理）' : ''}</h1>
@@ -1275,7 +1289,7 @@ export default function VideoReview({
 
     {notice && <p className="footage-notice" role="status">{notice}</p>}
 
-    <div className="footage-layout">
+    <div className={'footage-layout' + (isPortrait && !archivedOnly ? ' is-portrait' : '')}>
       <div className="footage-stage-cell">
         {archivedOnly ? <div className="footage-archived-stage">
           <Archive size={30}/>
@@ -1321,11 +1335,11 @@ export default function VideoReview({
             </div>}
           </div>
 
-          {isFullscreen && fsComposeOpen && <form className="footage-fs-composer" onSubmit={e => { e.preventDefault(); add() }}>
+          {isFullscreen && fsComposeOpen && <form className="footage-fs-composer" {...fileDrop(attachFiles, busy)} onSubmit={e => { e.preventDefault(); add() }}>
             {draftAttachments}
             <span className="footage-time"><Clock3 size={12}/>{timecode(time)}</span>
             <ReviewAttachmentPicker compact disabled={busy} onPick={pinDraft} onFiles={attachFiles}/>
-            <input ref={fsNote} value={text} readOnly={busy} maxLength={4000} onPaste={pasteAttachments} onChange={e => setText(e.target.value)} placeholder="输入意见或粘贴图片，回车发送…"/>
+            <input ref={fsNote} value={text} readOnly={busy} maxLength={4000} onPaste={pasteAttachments} onChange={e => setText(e.target.value)} placeholder="写意见或拖入附件，回车发送…"/>
             <Button size="xs" disabled={busy || !hasDraft || !comments}>{busy ? '保存中…' : '发送'}</Button>
             <Button type="button" size="xs" variant="ghost" onClick={() => setFsComposeOpen(false)}>收起</Button>
             {problem && <p role="alert" className="form-error">{problem}</p>}
@@ -1547,7 +1561,7 @@ export default function VideoReview({
             </section>
           )}
 
-          {!archivedOnly && <form className="footage-composer" onSubmit={event => { event.preventDefault(); add() }}>
+          {!archivedOnly && <form className="footage-composer" {...fileDrop(attachFiles, busy)} onSubmit={event => { event.preventDefault(); add() }}>
             <div className="footage-composer-head">
               <strong>写修改意见</strong>
               {pinned !== null && Math.abs(current - pinned) >= 0.08 && <button className="review-seek" type="button" onClick={() => jumpToCommentTime(time)}>跳转</button>}
@@ -1575,7 +1589,7 @@ export default function VideoReview({
                 onPaste={pasteAttachments}
                 onKeyDown={event => { if (isPlainEnter(event)) { event.preventDefault(); add() } }}
                 aria-label="修改意见"
-                placeholder="写下意见或粘贴图片。回车发送，Shift + 回车换行"
+                placeholder="可粘贴图片或拖入附件。回车发送，Shift + 回车换行"
               />
               <div className="footage-composer-actions">
                 <span className="account-composer-person" title={user.name}>
@@ -1601,16 +1615,7 @@ export default function VideoReview({
           {!archivedOnly ? <span className="footage-hints-keys">
             <CircleHelp size={14}/> <kbd>空格</kbd>播放/暂停 <kbd>←</kbd><kbd>→</kbd>±5秒 <kbd>,</kbd><kbd>.</kbd>逐帧 <kbd>C</kbd>暂停并批注
           </span> : <span>共保留 {items.length} 条历史批注</span>}
-          {items.length > 0 && <span className="footage-hints-actions">
-            {filter !== 'all' && shown.length > 0 && (
-              <Button size="sm" variant="ghost" onClick={() => downloadCsv(filter)}>
-                <Download size={14}/>导出当前筛选 ({shown.length})
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" onClick={() => downloadCsv('all')}>
-              <Download size={15}/>导出全部批注
-            </Button>
-          </span>}
+          {!renderToolbar && exportButtons && <span className="footage-hints-actions">{exportButtons}</span>}
         </div>
       </div>
     </div>
@@ -1633,6 +1638,7 @@ export default function VideoReview({
       onAction={updateReview}
       onRefresh={refreshAuth}
       readOnlyArchived={archivedOnly}
+      hasVersionHistory={Boolean(renderToolbar)}
     />
   </div>
 }
