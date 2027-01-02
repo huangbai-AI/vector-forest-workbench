@@ -1112,10 +1112,10 @@ function shanghaiDayString(dateInput = new Date()) {
   }).format(d)
 }
 
-function runBackupWorkerTask({ dbPath, tempSqlite, tempGz, level = 6 }) {
+function runBackupWorkerTask({ monitor = false, dbPath, tempSqlite, tempGz, level = 6 }) {
   return new Promise((resolvePromise, rejectPromise) => {
     const worker = new Worker(backupWorkerUrl, {
-      workerData: { dbPath, tempSqlite, tempGz, level },
+      workerData: { monitor, dbPath, tempSqlite, tempGz, level },
     })
     let settled = false
     worker.once('message', msg => {
@@ -1161,27 +1161,30 @@ export async function createDatabaseBackupSnapshot({
   keepCount = 14,
   storageAdapter = null,
   customDir,
+  monitor = false,
 } = {}) {
   const dataDir = resolveDataDirectory(customDir)
   const skipped = { skipped: true, reason: 'empty-database' }
-  if (!hasDatabaseOrLegacyJson(dataDir)) return skipped
-  const { db, dbPath } = getDbInstance(dataDir)
-  if (!db.prepare('SELECT 1 FROM kv_documents LIMIT 1').get()) return skipped
+  const prefix = monitor ? 'hot-monitor' : 'workbench'
+  const monitorPath = join(dataDir, 'hot-monitor.sqlite')
+  if (monitor ? !existsSync(monitorPath) : !hasDatabaseOrLegacyJson(dataDir)) return skipped
+  const { db, dbPath } = monitor ? { dbPath: monitorPath } : getDbInstance(dataDir)
+  if (!monitor && !db.prepare('SELECT 1 FROM kv_documents LIMIT 1').get()) return skipped
   if (!Number.isSafeInteger(keepCount) || keepCount < 1) throw new Error('备份保留数量必须是正整数')
   const day = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : shanghaiDayString(date)
   const adapterEnabled = Boolean(storageAdapter?.isEnabled?.())
-  const flightKey = `${dataDir}::${day}::${keepCount}::${adapterEnabled ? 'cloud' : 'local'}`
+  const flightKey = `${dataDir}::${prefix}::${day}::${keepCount}::${adapterEnabled ? 'cloud' : 'local'}`
   const existingFlight = inflightDatabaseBackups.get(flightKey)
   if (existingFlight) return existingFlight
 
   const taskPromise = (async () => {
-    const objectKey = `backups/db/workbench-${day}.sqlite.gz`
+    const objectKey = `backups/db/${prefix}-${day}.sqlite.gz`
     const tempDir = await mkdtemp(join(tmpdir(), 'workbench-backup-'))
     const tempSqlite = join(tempDir, 'snapshot.sqlite')
     const tempGz = join(tempDir, 'snapshot.sqlite.gz')
 
     try {
-      const workerOut = await runBackupWorkerTask({ dbPath, tempSqlite, tempGz, level: 6 })
+      const workerOut = await runBackupWorkerTask({ monitor, dbPath, tempSqlite, tempGz, level: 6 })
       if (workerOut?.skipped) return skipped
       const gzBytes = Number(workerOut.gzBytes) || 0
       const rawBytes = Number(workerOut.rawBytes) || 0
@@ -1189,14 +1192,14 @@ export async function createDatabaseBackupSnapshot({
       let removedKeys = []
       let skillBackup = { keys: [], removedKeys: [] }
       if (adapterEnabled) {
-        skillBackup = await backupSkillPackages(dataDir, storageAdapter)
+        if (!monitor) skillBackup = await backupSkillPackages(dataDir, storageAdapter)
         const compressedBuffer = await readFile(tempGz)
         await storageAdapter.putObject(objectKey, compressedBuffer, 'application/gzip')
         if (skillBackup.removedKeys.length) await storageAdapter.deleteObjects(skillBackup.removedKeys)
-        const existing = await storageAdapter.listObjects('backups/db/workbench-')
+        const existing = await storageAdapter.listObjects('backups/db/' + prefix + '-')
         const sorted = existing
           .map(entry => (typeof entry === 'string' ? entry : entry.key))
-          .filter(k => /^backups\/db\/workbench-\d{4}-\d{2}-\d{2}\.sqlite\.gz$/.test(k))
+          .filter(k => k.startsWith('backups/db/' + prefix + '-') && /^backups\/db\/(?:hot-monitor|workbench)-\d{4}-\d{2}-\d{2}\.sqlite\.gz$/.test(k))
           .sort()
         if (sorted.length > keepCount) {
           removedKeys = sorted.slice(0, sorted.length - keepCount)
@@ -1214,7 +1217,7 @@ export async function createDatabaseBackupSnapshot({
           await rm(staging, { force: true })
         }
         const names = (await readdir(localBackupDir).catch(() => []))
-          .filter(n => /^workbench-\d{4}-\d{2}-\d{2}\.sqlite\.gz$/.test(n))
+          .filter(n => n.startsWith(prefix + '-') && /^(?:hot-monitor|workbench)-\d{4}-\d{2}-\d{2}\.sqlite\.gz$/.test(n))
           .sort()
         if (names.length > keepCount) {
           const toDrop = names.slice(0, names.length - keepCount)
@@ -1226,7 +1229,7 @@ export async function createDatabaseBackupSnapshot({
       const snapNowIso = new Date().toISOString()
       upsertMediaObject({
         objectKey,
-        category: 'db-backup',
+        category: monitor ? 'monitor-backup' : 'db-backup',
         sizeBytes: gzBytes,
         status: 'active',
         createdAt: snapNowIso,

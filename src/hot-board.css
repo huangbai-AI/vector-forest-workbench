@@ -477,3 +477,37 @@
   .hb-dialog .hb-profile h2 { font-size: 16px; }
   .hb-reason textarea { font-size: 16px; }
 }
+
+.hb-shell .hc-platforms {flex-wrap:wrap}
+.hc-posts {list-style:none;padding:0;margin:0}
+.hc-posts li {display:grid;grid-template-columns:38px minmax(0,1fr);padding:16px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.hc-posts a {color:var(--foreground);font-weight:600;font-size:15px}
+.hc-posts a:hover {text-decoration:underline}
+.hc-posts a svg {vertical-align:middle;color:var(--muted-foreground)}
+.hc-posts p {font-size:14px;margin:5px 0 0;line-height:1.6}
+.hc-meta {display:flex;gap:4px 16px;flex-wrap:wrap;font-size:12px;color:var(--muted-foreground);margin-top:7px}
+.hc-prefs {display:grid;gap:16px}
+.hb-head {flex-wrap:wrap}
+.hb-head .hb-tabs {gap:clamp(12px,2cqi,26px)}
+.hb-hide-account {font-size:13px;color:var(--muted-foreground);padding:8px 0}
+.hb-hide-account:hover {color:var(--foreground);text-decoration:underline}
+@container hot-board (max-width:980px) {
+  .hb-head {flex-direction:column-reverse;align-items:stretch;gap:3px;padding-top:10px}
+  .hb-head .hb-tabs {width:100%;justify-content:space-between;gap:4px}
+  .hb-head .hb-tabs button {min-height:46px;font-size:14px}
+  .hb-head .hb-management {justify-content:flex-end}
+}
+@container hot-board (max-width:510px) {
+  .hb-head .hb-tabs button {font-size:13px;flex:1}
+  .hb-head .hb-tabs button span {display:none}
+  .hc-posts li {grid-template-columns:28px minmax(0,1fr)}
+  .hb-shell .hc-platforms {display:flex;flex-wrap:wrap;gap:6px}
+  .hc-platforms button {min-width:0;padding-inline:9px}
+}
+.hb-shell .hc-platforms button {flex:0 0 auto}
+.hb-shell .hc-posts a {color:inherit}
+.hb-shell .hc-posts a svg {display:inline-block}
+@container hot-board (max-width:580px){
+  .hb-shell .hc-platforms button {flex:1 0 max-content}
+  .hb-shell .hc-platforms {width:100%;gap:7px}
+}

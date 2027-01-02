@@ -77,19 +77,24 @@ function coverUrl(raw) {
   return url.hostname === 'scout.ytdeepsea.com' || /\.(?:hdslb|xhscdn|byteimg)\.com$/.test(url.hostname) ? url.href : ''
 }
 
-function normalizeSample(sample, context) {
-  const target = platforms.get(sample?.platform)
+function normalizeSample(sample, context, overseas) {
+  let target = platforms.get(sample?.platform)
+  if (overseas && sample?.platform === 'TikTok') target = { platform: 'tiktok', path: /^\/@[\w.]+\/video\/(\d{15,21})\/?$/ }
+  if (overseas && ['YouTube','YouTube Shorts'].includes(sample?.platform)) target = { platform: 'youtube', path: /^\/shorts\/([\w-]{11})\/?$/ }
   if (!target || sample.is_ad || sample.sponsored) return
   const { platform, path } = target
   const url = httpsUrl(sample.url)
   if (!url || url.hostname.replace(/^(?:www|m)\./, '') !== platform + '.com') return
   // 小红书通常没有 video_id。按原帖路径取号，保留公开分享链接中打开原帖所需的参数。
-  const postId = path.exec(url.pathname)?.[1]
+  const postId = platform === 'youtube' && url.pathname === '/watch'
+    ? /^[\w-]{11}$/.exec(url.searchParams.get('v'))?.[0] : path.exec(url.pathname)?.[1]
   if (!postId || (sample.video_id && sample.video_id !== postId)) return
   const title = clean(sample.title).replace(/^(《[^》]{1,80}》)\s*\1/, '$1')
   if (invalidTitle(title)) return
   return {
     platform, postId, url: url.href, title, author: clean(sample.author), authorId: authorId(sample),
+    ...(platform==='tiktok' && {profileUrl:url.origin+'/'+url.pathname.split('/')[1]}),
+    ...(platform==='youtube' && {format:sample.platform==='YouTube Shorts'?'短视频':'长视频'}),
     ...context, publishedDay: publishedDay(sample, context.day),
     likes: count(sample.likes), views: count(sample.views), comments: count(sample.comments),
     saves: count(sample.saves), shares: count(sample.shares), followers: count(sample.followers),
@@ -124,7 +129,7 @@ async function readIssue(response) {
 // https://lab.ytdeepsea.com/radar/agent.md
 // 仅取当期视频题材下的入选样本。排除溯源搜索结果、热搜、题材汇总量等非作品数据。
 // day 和 observedAt 分别表示出刊日和快照生成时间，作品自身的日期见 publishedDay。
-export async function fetchRadarDay(day, { fetchImpl = globalThis.fetch } = {}) {
+export async function fetchRadarDay(day, { fetchImpl = globalThis.fetch, overseas = false } = {}) {
   if (!validDay(day)) throw new Error('深海 AI 情报站日期无效')
   const response = await fetchImpl(base + '/data/' + day + '.json', {
     signal: AbortSignal.timeout(8_000), redirect: 'error', headers: { Accept: 'application/json' },
@@ -147,7 +152,7 @@ export async function fetchRadarDay(day, { fetchImpl = globalThis.fetch } = {}) 
       sourceUrl: base + '/' + day + '/' + (thread ? '#t-' + thread : ''),
     }
     for (const sample of item.samples) {
-      const row = normalizeSample(sample, context)
+      const row = normalizeSample(sample, context, overseas)
       if (row) rows.push(row)
     }
   }

@@ -6,10 +6,11 @@ import { parentPort, workerData } from 'node:worker_threads'
 
 async function runSnapshotAndCompress() {
   const { dbPath, tempSqlite, tempGz, level = 6 } = workerData || {}
+  const check = workerData.monitor ? 'SELECT 1 FROM config LIMIT 1' : 'SELECT 1 FROM kv_documents LIMIT 1'
   const srcDb = new DatabaseSync(dbPath)
   try {
     srcDb.exec('PRAGMA busy_timeout = 10000;')
-    if (!srcDb.prepare('SELECT 1 FROM kv_documents LIMIT 1').get()) {
+    if (!srcDb.prepare(check).get()) {
       return { skipped: true, reason: 'empty-database' }
     }
     srcDb.prepare('VACUUM INTO ?').run(tempSqlite)
@@ -19,7 +20,7 @@ async function runSnapshotAndCompress() {
 
   const snapshot = new DatabaseSync(tempSqlite, { readOnly: true })
   try {
-    if (!snapshot.prepare('SELECT 1 FROM kv_documents LIMIT 1').get()) {
+    if (!snapshot.prepare(check).get()) {
       return { skipped: true, reason: 'empty-database' }
     }
   } finally {

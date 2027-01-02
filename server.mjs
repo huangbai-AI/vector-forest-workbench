@@ -38,6 +38,8 @@ import { checkedFiles, cleanupExpiredStudioFiles, downloadStudioFile, markProjec
 import { linkWork, readSnapshot, saveSnapshot, studioProgress, studioMetrics, studioTopics } from './studio-progress.mjs'
 import { parseAnalyticsBuffer } from './src/analytics-import.js'
 import { collectCreatorAnalyticsViaEgoLite, resolveEgoBrowserBin } from './scripts/analytics-egolite-collector.mjs'
+import { hotMonitor, startMonitor } from './hotboard-monitor.mjs'
+import { channels as boardChannels } from './hotboard-channels.mjs'
 import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
@@ -838,6 +840,18 @@ export async function api(request, response) {
         assertModuleAccess(actor, 'feedback')
         return await sendFeedbackFile(response, query.get('feedbackFile'), request.method)
       }
+      if (query.has('hotChannels')) {
+        assertModuleAccess(actor, 'hotboard')
+        return json(response, 200, await boardChannels.read(query.get('hotChannels')))
+      }
+      if (query.has('hotMonitorSettings') || query.has('hotMonitor')) {
+        assertModuleAccess(actor, 'hotboard')
+        if (query.has('hotMonitorSettings')) {
+          assertSuperAdmin(actor, '仅超级管理员可管理采集来源')
+          return json(response, 200, hotMonitor().settings())
+        }
+        return json(response, 200, hotMonitor().read(query.get('platform'), query.get('category') || '', hasModuleAccess(actor, 'topics'), query.get('view') === 'board'))
+      }
       if (query.has('hotboard')) {
         assertModuleAccess(actor, 'hotboard')
         return json(response, 200, await hotBoard.read(query.get('week'), hasModuleAccess(actor, 'topics')))
@@ -1174,6 +1188,26 @@ export async function api(request, response) {
       activityTarget = result.item?.title || ''
       return await success(result)
     }
+    if (query.has('hotChannels')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'hotboard')
+      assertSuperAdmin(actor, '仅超级管理员可管理采集来源')
+      const input = await bodyJson(request, 8192)
+      activityAction = '更新榜单公开来源'
+      if (input?.refresh === true) {
+        await boardChannels.refresh(input.id, true)
+        return await success({ ok: true })
+      }
+      return await success(await boardChannels.save(input))
+    }
+    if (query.has('hotMonitorSettings')) {
+      actor = await currentAccount(request)
+      assertModuleAccess(actor, 'hotboard')
+      assertSuperAdmin(actor, '仅超级管理员可管理采集来源')
+      const result = hotMonitor().save(await bodyJson(request, 1024 * 1024))
+      activityAction = '更新榜单采集来源'
+      return await success(result)
+    }
     if (query.has('hotboardImport')) {
       actor = await currentAccount(request)
       assertModuleAccess(actor, 'hotboard')
@@ -1251,6 +1285,13 @@ export async function api(request, response) {
         assertAnyModuleAccess(user, ['topics', 'monitor'])
       }
       return json(response, 200, { ok: true, config: await readWeeklyHotConfig() })
+    }
+    if (body?.action === 'hotMonitor.claim' || body?.action === 'hotMonitor.report') {
+      verifyAutomationKey(request)
+      if (body.input?.workerId !== 'macmini') fail('仅支持指定采集机', 403)
+      const monitor = hotMonitor()
+      return json(response, 200, body.action === 'hotMonitor.claim'
+        ? { job: monitor.claim(body.input) } : monitor.report(body.input))
     }
     if (body?.action === 'ops.pollWorkerCommands' || body?.action === 'ops.reportWorkerCommand') {
       const rawContentLen = Number(request.headers['content-length'] || 0)
@@ -2846,11 +2887,10 @@ export async function runMediaCleanup(now = Date.now(), { overrides = null } = {
 
 export async function runDatabaseBackup(date = new Date()) {
   if (cloud) return null
-  return createDatabaseBackupSnapshot({
-    date,
-    keepCount: 14,
-    storageAdapter: tosStorageAdapter,
-  })
+  const options = { date, keepCount: 14, storageAdapter: tosStorageAdapter }
+  const backup = await createDatabaseBackupSnapshot(options)
+  const monitor = await createDatabaseBackupSnapshot({ ...options, monitor: true })
+  return monitor.skipped ? backup : { ...backup, monitor }
 }
 
 async function scheduleBackup() {
@@ -2976,6 +3016,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     void scheduleBackup()
     void trafficTags.schedule()
     hotBoard.schedule()
+    if (!cloud) {
+      startMonitor()
+      if (process.env.WORKBENCH_HOT_PUBLIC !== '0') boardChannels.schedule()
+    }
     void loadData().then(({ data }) => recoverPendingPlaybacks(data, persistPlaybackResult)).catch(() => {})
     setInterval(() => void runMediaCleanup(), 30 * 60 * 1000).unref()
     startWeeklySpaceInspectionScheduler({ onWakeWorker: notifyWorkerTogglesUpdated })

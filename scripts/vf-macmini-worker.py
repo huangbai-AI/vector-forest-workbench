@@ -921,7 +921,7 @@ console.log("VF_NICK_CLEANUP:" + JSON.stringify({ ok: Boolean(allClosed && !rema
         return False
 
 
-def _probe_single_account_nickname(platform: str, slot: str) -> str:
+def _probe_single_account_nickname(platform: str, slot: str, *, persist: bool = True) -> str:
     """在已持有 browser_operation_lock 的前提下，通过独立自建短命探测空间只读提取本人已登录账号昵称：内部提前超时保留清理预算，复核 closedSpace，异常仅回收自建 agent 空间。"""
     clean_slot = "xhs-backup" if slot == "xhs-backup" else "default"
     target_url = _NICK_DISCOVERY_URLS.get(platform) or PLATFORM_LOGIN_URLS.get(platform, "")
@@ -1113,6 +1113,11 @@ console.log("VF_NICK_RESULT:" + JSON.stringify({
             cleaned_ok = _cleanup_agent_only_nick_probe_spaces(cmd, space_prefix, space_name)
             if not cleaned_ok:
                 log(f"警告：昵称探测空间 ({space_name}) 未能确认完全关闭")
+                if not persist:
+                    return ""
+        # 监测任务只比对事先登记的小号，不能把临时登录的其他账号写成已绑定账号。
+        if not persist:
+            return sanitize_account_nickname(res.get("accountName"))
         saved = save_local_account_nickname(platform, clean_slot, res.get("accountName"))
         if saved:
             log(f"自动识别账号昵称成功 ({platform}:{clean_slot}) -> {saved}")
@@ -5034,6 +5039,34 @@ def _maybe_run_idle_topic_enrichment(base_url: str, api_key: str) -> None:
             pass
 
 
+def run_monitor_once(base_url: str, api_key: str) -> bool:
+    """仅主采集机空闲时处理一个任务。账号和浏览器锁由对应采集器负责。"""
+    if _ACTIVE_WORKER_ID != "macmini":
+        return False
+    # 已有任务占用浏览器时不领单，不消耗关键词轮次。实际访问时采集器还会再次加锁。
+    with browser_operation_lock(blocking=False) as available:
+        if not available:
+            return False
+    worker = {"workerId": _ACTIVE_WORKER_ID}
+    job = post_workbench(base_url, api_key, "hotMonitor.claim", worker).get("job")
+    if not job:
+        return False
+    try:
+        if job["platform"] in ("douyin", "bilibili", "xiaohongshu"):
+            from vf_monitor_cn import collect
+        else:
+            from vf_monitor_global import collect
+        result = collect(job)
+    except Exception:
+        result = {"rows": [], "error": "采集器执行失败"}
+    payload = {**worker, "id": job["id"], "result": result}
+    try:
+        post_workbench(base_url, api_key, "hotMonitor.report", payload)
+    except Exception:
+        post_workbench(base_url, api_key, "hotMonitor.report", payload)
+    return True
+
+
 def sleep_with_command_polling(base_url: str, api_key: str, host: str, total_sleep_sec: int) -> bool:
     """
     在低频心跳休眠期间，通过轻量长轮询秒级响应远程控制指令与新入队抓取任务信号。
@@ -5076,6 +5109,12 @@ def sleep_with_command_polling(base_url: str, api_key: str, host: str, total_sle
                 log("收到工作台新入队任务唤醒信号，立即提前执行心跳领单")
                 return True
             if not commands and time.monotonic() + 15.0 < deadline:
+                if time.monotonic() + 60 < deadline:
+                    try:
+                        if run_monitor_once(base_url, api_key):
+                            continue
+                    except Exception:
+                        log("热点监测暂不可用，继续处理原有队列")
                 _maybe_run_idle_topic_enrichment(base_url, api_key)
         except Exception as exc:
             err_str = str(exc)

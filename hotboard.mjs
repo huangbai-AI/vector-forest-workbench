@@ -1,9 +1,8 @@
 import { cloud, fail, getDataDirectory, readJson, storagePrefix, writeJsonBatch } from './storage.mjs'
 import { kvReadRevision } from './db.mjs'
-import { canonicalPostKey, isOwnAuthor } from './src/favorite-rules.js'
+import { canonicalPostKey } from './src/favorite-rules.js'
 import { shanghaiDate, topicWeekStart } from './src/topic-week.js'
 import { parseHotBoardImport } from './src/hot-board-import.js'
-import { fetchRadarDay } from './hotboard-radar.mjs'
 import { fromCandidate, rankWeek, shiftDay, workKey } from './hotboard-rank.mjs'
 
 const manifest = storagePrefix + 'hotboard.json'
@@ -37,13 +36,9 @@ function checkSheet(rows, week) {
   }
 }
 
-export function createHotBoard({ fetchDay = fetchRadarDay, now = Date.now } = {}) {
+export function createHotBoard({ now = Date.now } = {}) {
   let writing = Promise.resolve()
   let libraryCache
-  let refresh
-  let retryAfter = 0
-  let lastWarning = ''
-
   function serialize(fn) {
     const result = writing.then(fn)
     writing = result.catch(() => {})
@@ -131,45 +126,6 @@ export function createHotBoard({ fetchDay = fetchRadarDay, now = Date.now } = {}
     return refs
   }
 
-  async function updateIssues() {
-    const today = shanghaiDate(now())
-    const yesterday = shiftDay(today, -1)
-    const firstDay = shiftDay(topicWeekStart(today), -14)
-    const { data } = await readJson(manifest, emptyIndex)
-    const pending = []
-    for (let day = yesterday; day >= firstDay; day = shiftDay(day, -1)) {
-      if (!data.issues.includes(day)) pending.push(day)
-    }
-    if (!pending.length) return
-    const missing = []
-    // 每次最多并行两期，优先准备最近的完整周。已经入库的期次不再请求。
-    async function load() {
-      while (pending.length) {
-        const day = pending.shift()
-        let rows
-        try { rows = await fetchDay(day) }
-        catch { missing.push(day); continue }
-        const samples = rows.filter(r => !isOwnAuthor(r.author, r.authorId, r.platform)).map(row => ({ ...row, kind: 'radar' }))
-        await save(samples, index => {
-          index.issues = [...new Set([...index.issues.filter(d => d >= firstDay), day])]
-          index.missing = index.missing.filter(d => d !== day && d >= firstDay)
-        })
-      }
-    }
-    await Promise.all([load(), load()])
-    if (missing.length) await save([], index => { index.missing = missing })
-  }
-
-  function refreshIssues() {
-    if (refresh) return refresh
-    if (process.env.WORKBENCH_HOTBOARD_RADAR === '0' || retryAfter > now()) return
-    refresh = updateIssues().then(() => { lastWarning = '' }).catch(error => {
-      console.warn('热点榜单更新失败', error.message)
-      lastWarning = '公开日报暂时无法更新，保留已有数据'
-    }).finally(() => { refresh = null; retryAfter = now() + oneHour })
-    return refresh
-  }
-
   async function read(requested, canSeeTopics = true) {
     const today = shanghaiDate(now())
     const current = topicWeekStart(today)
@@ -182,22 +138,17 @@ export function createHotBoard({ fetchDay = fetchRadarDay, now = Date.now } = {}
     const weeks = [...new Set([current, prior, ...index.data.weeks])].sort().reverse()
     const available = data => canSeeTopics ? data.rows : data.rows.filter(r => r.kind !== 'library' && r.kind !== 'search')
     const ranked = rankWeek({ week, today, rows: available(doc.data), previous: available(before.data), library })
-    const missed = index.data.missing.filter(day => day >= week && day <= ranked.asOf).length
-    return {
-      ...ranked, weeks, updatedAt: doc.data.updatedAt || '', refreshing: Boolean(refresh),
-      warning: lastWarning || (missed ? '缺 ' + missed + ' 期公开日报，已保留其他来源' : ''),
-    }
+    return { ...ranked, weeks, updatedAt: doc.data.updatedAt || '', refreshing: false, warning: '' }
   }
 
   function schedule() {
     const run = () => {
       void libraryIndex(shanghaiDate(now())).catch(error => console.warn('热点榜单同步失败', error.message))
-      void refreshIssues()
     }
     run()
     return setInterval(run, oneHour).unref()
   }
-  return { read, capture, importSheet, schedule, refreshIssues }
+  return { read, capture, importSheet, schedule }
 }
 
 export const hotBoard = createHotBoard()

@@ -1,3 +1,4 @@
+import { networks } from './hot-monitor-options.js'
 import { favoriteTheme } from './favorite-rules.js'
 import { normalizeTopicTypeTags, topicWeekEnd } from './topic-week.js'
 
@@ -50,7 +51,7 @@ export function listTitle(title) {
 }
 
 export function metricKeys(platform) {
-  return platform === 'bilibili' ? ['views', 'likes', 'saves'] : ['likes', 'saves']
+  return ['bilibili', 'tiktok', 'youtube'].includes(platform) ? ['views', 'likes', 'saves'] : ['likes', 'saves']
 }
 
 function mainMetric(work) {
@@ -59,7 +60,7 @@ function mainMetric(work) {
 
 // 各平台单独选代表作，不合计跨平台的互动量。
 export function representatives(works) {
-  return Object.keys(PLATFORMS).flatMap(platform => {
+  return Object.keys(networks).flatMap(platform => {
     const [first] = works.filter(work => work.platform === platform)
       .sort((a, b) => {
         for (const metric of metricKeys(platform)) {
@@ -75,7 +76,7 @@ export function representatives(works) {
 export function recommendation(work) {
   const subject = (work.topic || workName(work)).slice(0, 32)
   const metric = mainMetric(work)
-  const context = metric && work[metric] > 0 ? '这条在' + PLATFORMS[work.platform] + '有 ' + count(work[metric]) + ' 次' + METRICS[metric] + '，' : ''
+  const context = metric && work[metric] > 0 ? '这条在' + networks[work.platform] + '有 ' + count(work[metric]) + ' 次' + METRICS[metric] + '，' : ''
   return context + '想参考它怎么把「' + subject + '」讲给观众，尤其是开头和画面演示。'
 }
 
@@ -84,7 +85,7 @@ export function hasGain(author) {
 }
 
 export function canRankAuthor(author, board) {
-  return hasGain(author) && author.works.some(work => isNewWork(work, board))
+  return hasGain(author) && (board.recent || author.works.some(work => isNewWork(work, board)))
 }
 
 // 一般采样只画实测点。是否能算整周涨粉由日终记录决定，不从首尾采样值推断。
@@ -133,11 +134,11 @@ export function indexBoard(board, images = {}) {
     // 原帖海报优先于参考库的视频缩略图，缺海报时仍可展示原作品。
     const cover = images[base + '-poster.webp'] || boardImage(work.cover) || boardImage(work.thumbnail) || images[base + '-cover.jpg']
     const avatar = boardImage(work.authorAvatar) || boardImage(work.avatar) || images[base + '-avatar.jpg']
-    return [work.key, { ...work, cover, avatar, tags: workTags(work) }]
+    return [work.key, { ...work, cover, avatar, tags: board.recent ? work.categories : workTags(work) }]
   }))
   const linked = item => item.workKeys.map(key => works.get(key)).filter(Boolean)
   const authors = board.authors.map(author => ({
-    ...author, works: linked(author), trend: observedTrend(author, board),
+    ...author, works: linked(author), trend: board.recent ? author.trend : observedTrend(author, board),
     rate: hasGain(author) && author.startFollowers > 0 ? author.rate : null,
   }))
   const byAuthor = new Map(authors.map(row => [row.key, row]))
@@ -162,6 +163,7 @@ export function indexBoard(board, images = {}) {
     if (!work.avatar && author && !author.inferred && author.platform === work.platform) work.avatar = author.avatar
   }
   const topics = board.topics.map(topic => {
+    if (board.recent) return { ...topic, works: linked(topic) }
     const items = linked(topic).filter(work => isNewWork(work, board))
     return { ...topic, key: topic.workKeys[0] || topic.topic, works: items,
       previousCount: items.length === topic.workKeys.length ? topic.previousCount : null }
@@ -200,8 +202,13 @@ function ranked(rows, metric, eligible, match) {
 
 export function boardView(board, index, tab, state) {
   const query = state.query?.trim().toLowerCase() || ''
-  const platform = state.platform || index[tab + 'Platform'] || 'douyin'
+  const platform = board.recent ? board.platform : state.platform || index[tab + 'Platform'] || 'douyin'
   if (tab === 'topics') {
+    if (board.recent) {
+      const rows = index.topics.slice().sort((a,b) => b.authorCount - a.authorCount || (b.newCount || 0) - (a.newCount || 0))
+        .map((item, i) => ({ item, rank: item.authorCount ? i + 1 : null })).filter(({item}) => matches(query, item.topic))
+      return { rows, platform }
+    }
     const scope = state.platform || 'all'
     const topics = index.topics.map(topic => {
       const works = scope === 'all' ? topic.works : topic.works.filter(w => w.platform === scope)
@@ -213,11 +220,12 @@ export function boardView(board, index, tab, state) {
     const undated = board.works.filter(w => !w.publishedDay && (scope === 'all' || scope === w.platform)).length
     return { rows, platform: scope, undated, missingIds: rows.some(({ item }) => item.works.some(w => !w.authorId)) }
   }
-  const inCategory = work => !state.category || work.tags.includes(state.category)
+  const inCategory = work => board.recent || !state.category || work.tags.includes(state.category)
   if (tab === 'authors') {
     const authors = index.authors.filter(row => row.platform === platform)
-      .map(row => state.category ? { ...row, works: row.works.filter(inCategory) } : row)
-      .filter(row => row.works.length)
+      .map(row => state.category && !board.recent ? { ...row, works: row.works.filter(inCategory) } : row)
+      .filter(row => board.recent || row.works.length)
+      .filter(row => !board.recent || !state.scope || (state.scope === 'following' ? row.following : row.isNew))
     const metric = state.sort || 'gain'
     const match = row => matches(query, row.author, row.authorId, ...row.works.map(workName))
     const eligible = row => canRankAuthor(row, board)
@@ -235,16 +243,19 @@ export function boardView(board, index, tab, state) {
     }
   }
   const works = index.works.filter(row => row.platform === platform && inCategory(row))
+  const overseas = board.recent && ['x','instagram','youtube','tiktok'].includes(platform)
   const available = metricKeys(platform).filter(metric => works.some(work => isNumber(work[metric])))
-  const preferred = state.sorts?.[platform]
+  if (overseas && !available.includes('likes')) available.unshift('likes')
+  const preferred = state.sorts?.[platform] || (overseas ? 'likes' : undefined)
   const metric = available.includes(preferred) ? preferred : available.find(key => works.some(work => isNewWork(work, board) && isNumber(work[key]))) || available[0]
   const hasOfficial = works.some(official)
   const hasFollowers = works.some(work => isNumber(work.followers))
   const low = state.low && hasFollowers
   const onlyOfficial = state.official && hasOfficial
   const match = row => matches(query, row.author, workName(row), row.topic)
+    && (!board.recent || platform !== 'x' || !board.minLikes || row.likes >= board.minLikes)
     && (!low || (isNumber(row.followers) && row.followers < 10000))
     && (!onlyOfficial || official(row))
-  const rows = ranked(works, metric, work => isNewWork(work, board), match)
+  const rows = ranked(works, metric, work => board.recent ? !!work.publishedDay && !work.status?.startsWith('旧作') : isNewWork(work, board), match)
   return { rows, platform, available, metric, hasOfficial, hasFollowers, low, onlyOfficial }
 }
