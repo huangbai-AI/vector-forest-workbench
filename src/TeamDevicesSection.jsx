@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useMemo, useState, useSyncExternalStore } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Bot, Check, ChevronRight, Laptop, Play, Plus, Send, X } from 'lucide-react'
@@ -611,22 +612,22 @@ export default function TeamDevicesSection({
             <form className="ops-dispatch-form" onSubmit={submitCreateDispatch}>
               <label className="ops-form-field">
                 <span>目标工作电脑</span>
-                <select value={targetDevId} onChange={e => setTargetDevId(e.target.value)}>
+                <Picker value={targetDevId} onChange={e => setTargetDevId(e.target.value)}>
                   {dispatchableDevices.map(dev => (
                     <option key={dev.deviceId} value={dev.deviceId}>
                       {dev.name}{dev.ownerName ? `（${dev.ownerName}）` : ''} · {dev.online ? '当前在线' : '离线（上线后可接单）'}
                     </option>
                   ))}
-                </select>
+                </Picker>
               </label>
 
               <label className="ops-form-field">
                 <span>优先调用智能体</span>
-                <select value={prefAgent} onChange={e => setPrefAgent(e.target.value)}>
+                <Picker value={prefAgent} onChange={e => setPrefAgent(e.target.value)}>
                   {Object.entries(AGENT_LABELS).map(([k, label]) => (
                     <option key={k} value={k}>{label}</option>
                   ))}
-                </select>
+                </Picker>
               </label>
 
               <label className="ops-form-field">

@@ -1,3 +1,5 @@
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -97,7 +99,7 @@ export default function FeedbackWorkspace({ refreshAuth }) {
   const [openReplyId, setOpenReplyId] = useState('')
   const [replyDrafts, setReplyDrafts] = useState({})
   const [busyItemId, setBusyItemId] = useState('')
-  const [confirmDeleteId, setConfirmDeleteId] = useState('')
+  const ask = useConfirm(user?.id)
   const [previewImg, setPreviewImg] = useState(null)
 
   useEffect(() => {
@@ -305,7 +307,11 @@ export default function FeedbackWorkspace({ refreshAuth }) {
   }
 
   async function removeItem(item) {
-    if (busyItemId) return
+    if (busyItemId || !await ask({
+      title: '删除这条反馈？',
+      description: `「${itemSummary(item)}」及相关回复和截图将一并删除，无法恢复。`,
+      action: '确认删除', destructive: true,
+    })) return
     setBusyItemId(item.id)
     setError('')
     setNotice('')
@@ -321,7 +327,6 @@ export default function FeedbackWorkspace({ refreshAuth }) {
       const json = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(json.error || '删除失败')
       applyItems(json)
-      setConfirmDeleteId('')
       setNotice('已删除该条问题反馈')
     } catch (err) {
       setError(err?.message || '删除失败')
@@ -508,7 +513,7 @@ export default function FeedbackWorkspace({ refreshAuth }) {
                       <div className="feedback-item-controls">
                         {isSuper && (
                           <span className="feedback-select-wrap is-compact">
-                            <select
+                            <Picker
                               aria-label={`更新「${labelForAria}」的处理状态`}
                               className="feedback-status-select"
                               value={item.status}
@@ -518,27 +523,20 @@ export default function FeedbackWorkspace({ refreshAuth }) {
                               {FEEDBACK_STATUSES.map(st => (
                                 <option key={st} value={st}>{st}</option>
                               ))}
-                            </select>
+                            </Picker>
                             <ChevronDown size={13} className="feedback-select-chevron" aria-hidden="true"/>
                           </span>
                         )}
                         {canDelete && (
-                          confirmDeleteId === item.id ? (
-                            <span className="feedback-confirm-del">
-                              <Button type="button" size="xs" variant="destructive" disabled={isBusy} onClick={() => removeItem(item)}>确认删除</Button>
-                              <Button type="button" size="xs" variant="ghost" disabled={isBusy} onClick={() => setConfirmDeleteId('')}>取消</Button>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              className="icon-button feedback-del-btn"
-                              aria-label={`删除反馈 ${labelForAria}`}
-                              disabled={isBusy}
-                              onClick={() => setConfirmDeleteId(item.id)}
-                            >
-                              <Trash2 size={14}/>
-                            </button>
-                          )
+                          <button
+                            type="button"
+                            className="icon-button feedback-del-btn"
+                            aria-label={`删除反馈 ${labelForAria}`}
+                            disabled={isBusy}
+                            onClick={() => removeItem(item)}
+                          >
+                            <Trash2 size={14}/>
+                          </button>
                         )}
                       </div>
                     </div>

@@ -1,5 +1,7 @@
+import { ActionMenu } from './components/ui/controls.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { Bot, CalendarClock, Check, Cloud, KeyRound, Plug, Plus, RefreshCw, Send, Settings2, ShieldCheck, Sparkles, Square, Trash2, Wrench, X } from 'lucide-react'
+import { Bot, CalendarClock, Check, ChevronDown, Cloud, KeyRound, Plug, Plus, RefreshCw, Send, Settings2, ShieldCheck, Sparkles, Square, Trash2, Wrench, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { callNativeCli, hasNativeCliBridge, setPreferredLocalCli } from './local-cli-bridge.js'
 import AgentReply from './AgentReply.jsx'
@@ -484,14 +486,14 @@ export default function AgentDock({ topicPanel, open, width = 370, onResize, onC
 
       {tab === 'chat' ? <>
         <div className="agent-bar">
-          <select aria-label="选择 AI 助手" value={currentAgent?.id || ''} onChange={event => {
+          <Picker aria-label="选择 AI 助手" value={currentAgent?.id || ''} onChange={event => {
             const id = event.target.value
             setSelectedId(id)
             const picked = agents.find(item => item.id === id)
             if (picked) setPreferredLocalCli(picked)
           }}>
             {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-          </select>
+          </Picker>
           <span className={'agent-status ' + (!state ? '' : ready ? 'is-ready' : 'is-pending')}>
             <i/>{!state ? '读取中…' : ready ? (isCurrentLocalCli ? '本机就绪' : '接口就绪') : (isCurrentLocalCli ? 'CLI 未连接' : '待配置')}
           </span>
@@ -617,7 +619,7 @@ export default function AgentDock({ topicPanel, open, width = 370, onResize, onC
 
         {editing ? <form className="agent-form" onSubmit={saveAgent}>
           <label>接入方式
-            <select value={editing.provider} onChange={event => {
+            <Picker value={editing.provider} onChange={event => {
               const nextProvider = event.target.value
               setEditing(prev => {
                 const shouldSyncName = !prev.id && (!prev.nameCustomized || !prev.name.trim() || presetNames.has(prev.name.trim()))
@@ -632,15 +634,20 @@ export default function AgentDock({ topicPanel, open, width = 370, onResize, onC
               })
             }}>
               {Object.entries(providerMeta).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
-            </select>
+            </Picker>
           </label>
           <label>显示名称
             <input value={editing.name} onChange={event => setEditing(prev => ({ ...prev, name: event.target.value, nameCustomized: true }))} placeholder="例如：Gemini 云端助手 / 云端 Codex" required/>
           </label>
-          {editing.provider !== 'cloud-agent' && <label>{providerMeta[editing.provider]?.localCli ? '指定模型（填 default 自动用本机默认）' : '模型名称'}
-            <input list={editing.provider === 'antigravity-cli' ? 'agy-cli-models' : undefined} value={editing.model} onChange={event => setEditing(prev => ({ ...prev, model: event.target.value }))} placeholder={providerMeta[editing.provider].defaultModel} required/>
-            {editing.provider === 'antigravity-cli' && <datalist id="agy-cli-models">{agyModelPresets.map(m => <option key={m} value={m}/>)}</datalist>}
-          </label>}
+          {editing.provider !== 'cloud-agent' && <div className="agent-model-field">
+            <label htmlFor="agent-model-name">{providerMeta[editing.provider]?.localCli ? '指定模型（填 default 自动用本机默认）' : '模型名称'}</label>
+            <div>
+              <input id="agent-model-name" autoComplete="off" value={editing.model} onChange={event => setEditing(prev => ({ ...prev, model: event.target.value }))} placeholder={providerMeta[editing.provider].defaultModel} required/>
+              {editing.provider === 'antigravity-cli' && <ActionMenu label="预设模型"
+                trigger={<Button aria-label="选择预设模型" type="button" variant="outline" size="icon"><ChevronDown/></Button>}
+                items={agyModelPresets.map(model => ({ label:model, onSelect:() => setEditing(prev => ({ ...prev, model })) }))}/>}
+            </div>
+          </div>}
           {!providerMeta[editing.provider]?.localCli && <label>{editing.provider === 'cloud-agent' ? '云端助手端点 URL' : 'API 接口地址'}
             <input value={editing.baseUrl} onChange={event => setEditing(prev => ({ ...prev, baseUrl: event.target.value }))} placeholder={providerMeta[editing.provider].defaultUrl}/>
           </label>}

@@ -522,6 +522,22 @@ await (async () => {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
+  const pickOption = async (field, value) => {
+    const trigger = field.closest('.vf-picker').querySelector('.vf-picker-trigger');
+    const label = [...field.options].find(o => o.value === value).label;
+    trigger.click();
+    const item = await until(() => [...document.querySelectorAll('.vf-picker-menu [role=menuitemradio]')].find(el => el.textContent.trim() === label), 'menu item ' + label);
+    item.click();
+    await until(() => !document.querySelector('.vf-picker-menu'), 'menu closed');
+  };
+  const pickTime = async (field, hour) => {
+    field.click();
+    const picker = await until(() => document.querySelector('.vf-calendar'), 'time picker');
+    picker.querySelector('button[aria-label="' + hour + '小时"]').click();
+    await until(() => picker.querySelector('.vf-calendar-entry input').value === hour + ':00', 'hour selected');
+    picker.querySelector('.vf-calendar-entry button').click();
+    await until(() => field.value === hour + ':00' && !picker.isConnected, 'time confirmed');
+  };
   const loginThroughDialog = async (email, password) => {
     const trigger = await until(() => document.querySelector('.account-trigger'), 'account trigger');
     trigger.click();
@@ -582,7 +598,7 @@ await (async () => {
 
   // 验证切换成员身份需点「确认」生效（原地出现确认/取消按钮）
   const memberSelect = document.querySelector('.ops-role-card select');
-  setNativeValue(memberSelect, 'admin');
+  await pickOption(memberSelect, 'admin');
   const cancelAssignBtn = await until(() => [...document.querySelectorAll('.ops-role-confirm-group button')].find(b => b.textContent.includes('取消')), 'confirm/cancel buttons appear on select change');
   cancelAssignBtn.click();
   await until(() => !document.querySelector('.ops-role-confirm-group'), 'cancel clears pending assign');
@@ -603,7 +619,7 @@ await (async () => {
   await until(() => !document.querySelector('.ops-role-config-dialog'), 'role dialog closed after create');
 
   const tempOpt = await until(() => [...document.querySelectorAll('.ops-role-card select option')].find(o => o.textContent.trim() === '临时测试角色'), 'temp role option in select');
-  setNativeValue(document.querySelector('.ops-role-card select'), tempOpt.value);
+  await pickOption(document.querySelector('.ops-role-card select'), tempOpt.value);
   await until(() => document.querySelector('.ops-role-confirm-group'), 'pending confirm appears for temp role');
 
   // 打开弹窗删除「临时测试角色」，验证关闭后下拉框恢复 member 且不再残留确认按钮
@@ -703,11 +719,11 @@ await (async () => {
   const states = document.querySelectorAll('.feedback-list-card .feedback-stats-bar button');
   if (states.length !== 5 || document.querySelector('.feedback-status-filter')) throw new Error('expected one status filter in list');
   if (Math.abs(searchRect.height - tabsRect.height) > 0.5) throw new Error('feedback toolbar controls height mismatch');
-  const itemChevRect = statusSelect.parentElement.querySelector('.feedback-select-chevron').getBoundingClientRect();
-  const itemSelectRect = statusSelect.getBoundingClientRect();
+  const itemChevRect = statusSelect.closest('.feedback-select-wrap').querySelector('.feedback-select-chevron').getBoundingClientRect();
+  const itemSelectRect = statusSelect.closest('.vf-picker').querySelector('.vf-picker-trigger').getBoundingClientRect();
   if (itemSelectRect.right - itemChevRect.right < 8) throw new Error('dropdown chevron too close to right edge');
 
-  setNativeValue(statusSelect, '已解决');
+  await pickOption(statusSelect, '已解决');
   await until(() => [...document.querySelectorAll('.feedback-status-pill')].some(el => el.textContent.trim() === '已解决'), 'status updated to 已解决');
   states[3].click();
   await until(() => states[3].getAttribute('aria-pressed') === 'true' && document.querySelector('.feedback-item-body'), 'filter resolved issues');
@@ -716,15 +732,26 @@ await (async () => {
   states[0].click();
   await until(() => document.querySelector('.feedback-item-body'), 'restore all issues');
 
+  // 误触删除时默认聚焦取消，取消不改动反馈，并把焦点还给原按钮。
+  const deleteFeedbackButton = document.querySelector('.feedback-del-btn');
+  deleteFeedbackButton.focus();
+  deleteFeedbackButton.click();
+  const warning = await until(() => document.querySelector('.vf-confirm[role="alertdialog"]'), 'feedback delete confirmation');
+  if (!warning.textContent.includes('审片快捷键') || !warning.textContent.includes('无法恢复')) throw new Error('missing feedback deletion details');
+  const cancelDelete = await until(() => [...warning.querySelectorAll('button')].find(b => b.textContent === '取消' && b === document.activeElement), 'default to cancel');
+  cancelDelete.click();
+  await until(() => !warning.isConnected && document.activeElement === deleteFeedbackButton, 'return focus on cancel');
+  if (!document.querySelector('.feedback-item-body')) throw new Error('feedback lost after cancelling deletion');
+
   // 修改结束时间不能覆盖已手填的实际工时。
   document.querySelector('.sidebar a[href="#attendance"]').click();
   const actual = await until(() => document.querySelector('#actual-hours'), 'actual hours');
   const endTime = document.querySelector('input[aria-label="结束时分"]');
   setNativeValue(actual, '1.5');
-  setNativeValue(endTime, '22:00');
+  await pickTime(endTime, 22);
   await until(() => document.querySelector('.ops-field-head .ops-hint')?.textContent.includes('3 小时'), 'interval changed');
   if (actual.value !== '1.5') throw new Error('manual hours overwritten');
-  setNativeValue(endTime, '20:00');
+  await pickTime(endTime, 20);
   await until(() => actual.getAttribute('aria-invalid') === 'true' && actual.form.querySelector('button[type=submit]').disabled, 'invalid hours blocked');
   document.querySelector('.ops-hour-input button').click();
   await until(() => actual.value === '1' && !actual.form.querySelector('button[type=submit]').disabled, 'restore calculated hours');

@@ -70,6 +70,7 @@
 }
 .hb-period label::before { left: 0; }
 .hb-period label::after { right: 0; }
+.hb-period label > .vf-picker { position:absolute; inset:0; }
 .hb-period label select { position: absolute; inset: 0; width: 100%; opacity: 0; }
 .hb-period label:focus-within { outline: 2px solid var(--ring); }
 .hb-period label:hover { background: var(--muted); }

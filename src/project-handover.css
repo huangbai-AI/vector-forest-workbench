@@ -20,7 +20,8 @@
 .studio-project-title .studio-project-picker:focus-within,
 .studio-project .studio-project-filter:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
 .studio-project-title .studio-project-picker > svg { flex-shrink: 0; }
-.studio-project-title .studio-project-picker > select {
+.studio-project-title .studio-project-picker > .vf-picker { position:absolute; inset:0; }
+.studio-project-title .studio-project-picker select {
   position: absolute;
   inset: 0;
   width: 100%;

@@ -1,3 +1,8 @@
+import {BrandMark,BrandWordmark} from '../components/BrandMark.jsx'
+import Inspection from './Inspection.jsx'
+import pickStyles from '../components/ui/picker.css?raw'
+import dateStyles from '../components/ui/date-input.css?raw'
+import confirmStyles from '../components/ui/confirm.css?raw'
 import React,{useEffect,useState,useRef,useLayoutEffect} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Download,Layers,Search,Boxes,PanelLeft,Palette,Type,Ruler,MousePointer2,TextCursorInput,SquareCheck,ChevronDown,ChevronRight,ChevronLeft,Copy,Check,Sun,Moon,Monitor,Table2,CalendarDays,Clapperboard,PanelTop,Tags,SquareDashed,MessageSquare,SlidersHorizontal,GalleryHorizontalEnd,LayoutGrid,ArrowUpRight,X,RotateCcw,Folder,Clock3,Film,Inbox,Play,Plus,BookOpen,Keyboard,BringToFront,Shapes,SquareMenu} from 'lucide-react'
@@ -14,7 +19,7 @@ import controls from '../components/ui/controls.css?raw'
 import './docs.css'
 
 const groups=[
- ['开始使用',['overview','组件总览',LayoutGrid],['usage','接入指南',BookOpen]],
+ ['开始使用',['overview','组件总览',LayoutGrid],['inspection','筛选与弹窗',SlidersHorizontal],['usage','接入指南',BookOpen]],
  ['基础样式',['color','色彩',Palette],['type','字体排版',Type],['size','间距与圆角',Ruler],['icons','图标',Shapes],['access','键盘与动效',Keyboard]],
  ['组件',
   ['buttons','按钮',MousePointer2,'Buttons','每组操作只保留一个主按钮。点击「新建项目」体验等待和完成状态。','Button · variant / size / disabled / asChild'],
@@ -48,7 +53,7 @@ function Code({text,title='使用示例'}){
  return <div className="ds-code"><div><span>{title}</span><CopyButton text={text}/></div><pre tabIndex={0}>{text}</pre></div>
 }
 function ExportStyles(){
- return <Button size="sm" variant="outline" asChild><a download="orca.css" href={'data:text/css;charset=utf-8,'+encodeURIComponent(tokens+"\n"+controls)}><Download/>导出样式</a></Button>
+ return <Button size="sm" variant="outline" asChild><a download="orca.css" href={'data:text/css;charset=utf-8,'+encodeURIComponent([tokens,controls,pickStyles,dateStyles,confirmStyles].join("\n"))}><Download/>导出样式</a></Button>
 }
 function Overview(){
  return <>
@@ -115,7 +120,7 @@ function App(){
    function track(){focusOnRoute.current=true;routeTo(location.hash.slice(1));showDrawer(false);search('');window.scrollTo(0,0)}
    function key(e){
     if(e.isComposing||e.keyCode===229)return
-    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('[role=dialog]')){
+    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('[role=dialog], [role=alertdialog], .vf-menu')){
       e.preventDefault();showDrawer(true);requestAnimationFrame(()=>{field.current?.focus();field.current?.select()})
     }
     if(e.key==='Escape'){if(query)search('');else showDrawer(false)}
@@ -131,7 +136,7 @@ function App(){
  <a href="#main" className="ds-skip" onClick={e=>{e.preventDefault();title.current.focus()}}>跳转到内容</a>
  {drawer&&<button className="ds-shade" aria-label="关闭菜单" onClick={()=>showDrawer(false)}/>}
  <aside className="ds-sidebar">
-  <a className="ds-brand" href="#overview"><span><Layers/></span>向量森林 <small>设计系统</small></a>
+  <a className="ds-brand" href="#overview"><BrandMark size={26}/><BrandWordmark height={15}/><small>设计系统</small></a>
   <div className="ds-search"><Search/><input aria-label="查找组件" placeholder="查找组件…" ref={field} value={query} onChange={e=>search(e.target.value)} onKeyDown={e=>{
     if(e.nativeEvent.isComposing||e.keyCode===229)return
     if(e.key==='Enter'&&results[0]){
@@ -155,7 +160,7 @@ function App(){
  <button key={v} title={name} aria-label={name} aria-pressed={theme===v} onClick={()=>{change(v);try{localStorage.vfTheme=v}catch{}}}><Icon/></button>)}</div>
  </header>
  <main className="ds-main" ref={title} tabIndex="-1" id="main" key={item.id}>
- {item.id==='overview'?<Overview/>:item.component?<ComponentPage item={item}/>:<Foundations id={item.id} dark={dark}/>}
+ {item.id==='overview'?<Overview/>:item.id==='inspection'?<Inspection/>:item.component?<ComponentPage item={item}/>:<Foundations id={item.id} dark={dark}/>}
  <footer className="ds-pager">{at>0&&<a href={'#'+list[at-1].id}><ChevronLeft/>{list[at-1].label}</a>}{at<list.length-1&&<a href={'#'+list[at+1].id}>{list[at+1].label}<ChevronRight/></a>}</footer>
  </main></div>
  </div>

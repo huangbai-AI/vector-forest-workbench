@@ -1,3 +1,6 @@
+import { DateInput } from './components/ui/DateInput.jsx'
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AlertTriangle, ArrowUpRight, Briefcase, CalendarDays, Check, ChevronDown, ChevronRight, FolderKanban, ListFilter, Pencil, Plus, Search, Trash2, UserRound, Users, X } from 'lucide-react'
@@ -29,6 +32,7 @@ export function sortDealsByPriority(items = []) {
 }
 
 export default function DealsBoard({ projects = [], members = [], onWorkspaceUpdated, refreshAuth }) {
+  const ask = useConfirm()
   const { user } = useAccount()
   const [dealsData, setDealsData, refreshOnShow] = usePageState('deals', null)
   const [statusFilter, setStatusFilter] = useState('')
@@ -244,7 +248,11 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
   }
 
   async function removeDeal(deal) {
-    if (!confirm(`确定移除「${deal.client}」这条商单记录吗？已关联的项目会自动解除商单绑定，不会被删除。`)) return
+    if (!await ask({
+      title: '移除商单？',
+      description: `将移除「${deal.client}」的商单记录。已关联的项目会自动解除商单绑定，不会被删除。`,
+      action: '移除商单', destructive: true,
+    })) return
     setBusy(true)
     setDialogError('')
     try {
@@ -313,18 +321,18 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
         <div className="panel-actions deals-toolbar">
           <label className="select-box">
             <ListFilter size={15}/>
-            <select aria-label="商单状态筛选" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+            <Picker aria-label="商单状态筛选" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
               <option value="">全部状态</option>
               {options(dealStates)}
-            </select>
+            </Picker>
             <ChevronDown size={14}/>
           </label>
           <label className="select-box">
             <Users size={15}/>
-            <select aria-label="商单负责人筛选" value={ownerFilter} onChange={e => setOwnerFilter(e.target.value)}>
+            <Picker aria-label="商单负责人筛选" value={ownerFilter} onChange={e => setOwnerFilter(e.target.value)}>
               <OwnerOptions members={members} empty="全部负责人"/>
               <option value="unassigned">待分配</option>
-            </select>
+            </Picker>
             <ChevronDown size={14}/>
           </label>
           <label className="search deals-search">
@@ -449,15 +457,15 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
             <label>客户 / 品牌名<input required maxLength={120} value={editing.client} onChange={e => setEditing(cur => ({ ...cur, client: e.target.value }))} placeholder="例如：某 AI 工具品牌"/></label>
             <label>合作项目简称<input maxLength={180} value={editing.title || ''} onChange={e => setEditing(cur => ({ ...cur, title: e.target.value }))} placeholder="留空默认用客户名"/></label>
             <label>对接人<input maxLength={80} value={editing.contact || ''} onChange={e => setEditing(cur => ({ ...cur, contact: e.target.value }))} placeholder="客户对接人或媒介"/></label>
-            <label>状态<select value={editing.status} onChange={e => setEditing(cur => ({ ...cur, status: e.target.value }))}>{options(dealStates)}</select></label>
-            <label>跟进负责人<select value={editing.ownerId || ''} onChange={e => setEditing(cur => ({ ...cur, ownerId: e.target.value }))}><OwnerOptions members={members} currentId={editing.ownerId}/></select></label>
+            <label>状态<Picker value={editing.status} onChange={e => setEditing(cur => ({ ...cur, status: e.target.value }))}>{options(dealStates)}</Picker></label>
+            <label>跟进负责人<Picker value={editing.ownerId || ''} onChange={e => setEditing(cur => ({ ...cur, ownerId: e.target.value }))}><OwnerOptions members={members} currentId={editing.ownerId}/></Picker></label>
             <div className="date-field">
               <label htmlFor="deal-delivery">要求交付 / 发布日</label>
               <div>
-                <input id="deal-delivery" type="date" value={editing.deliveryDate || ''} onChange={e => setEditing(cur => ({ ...cur, deliveryDate: e.target.value }))}/>
-                <select value={editing.deliveryPeriod || 'pm'} onChange={e => setEditing(cur => ({ ...cur, deliveryPeriod: e.target.value }))}>
+                <DateInput id="deal-delivery" type="date" value={editing.deliveryDate || ''} onChange={e => setEditing(cur => ({ ...cur, deliveryDate: e.target.value }))}/>
+                <Picker value={editing.deliveryPeriod || 'pm'} onChange={e => setEditing(cur => ({ ...cur, deliveryPeriod: e.target.value }))}>
                   <option value="am">上午</option><option value="pm">下午</option>
-                </select>
+                </Picker>
               </div>
             </div>
             {deliveryChangedOnLinkedDeal && (
@@ -492,7 +500,7 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
             </div>
             <Dialog.Close className="icon-button dialog-close" aria-label="关闭"><X size={18}/></Dialog.Close>
             <label className="span-2">关联方式
-              <select value={promoting.existingProjectId} onChange={e => updatePromoting({ existingProjectId: e.target.value })}>
+              <Picker value={promoting.existingProjectId} onChange={e => updatePromoting({ existingProjectId: e.target.value })}>
                 <option value="">＋ 新建项目排期</option>
                 {projects.map(p => {
                   const claimed = projectClaimedByOtherDeal(p, promoting.dealId)
@@ -500,38 +508,38 @@ export default function DealsBoard({ projects = [], members = [], onWorkspaceUpd
                     关联已有项目：{p.name}（{p.month}）{claimed ? ` — 已绑定「${claimed.client}」` : ''}
                   </option>
                 })}
-              </select>
+              </Picker>
             </label>
             {promoting.existingProjectId && existingHasBrief && (
               <label className="span-2">原项目已有品牌资料，处理方式
-                <select value={promoting.briefMode || 'merge'} onChange={e => updatePromoting({ briefMode: e.target.value })}>
+                <Picker value={promoting.briefMode || 'merge'} onChange={e => updatePromoting({ briefMode: e.target.value })}>
                   <option value="merge">追加合并到原项目品牌资料（推荐）</option>
                   <option value="replace">用本条商单资料覆盖替换</option>
                   <option value="keep">保留原项目品牌资料不改动</option>
-                </select>
+                </Picker>
               </label>
             )}
             {!promoting.existingProjectId && <>
               <label className="span-2">项目名称<input required value={promoting.name} onChange={e => updatePromoting({ name: e.target.value })}/></label>
               <CategoryChecks value={promoting.categories || (promoting.category ? [promoting.category] : [])} onChange={next => updatePromoting({ categories: next, category: next[0] || '' })}/>
               <OwnerChecks legend="项目负责人" members={members} value={promoting.ownerIds || (promoting.ownerId ? [promoting.ownerId] : [])} onChange={next => updatePromoting({ ownerIds: next, ownerId: next[0] || '' })}/>
-              <label>终审 / 审核人<select value={promoting.reviewerId} onChange={e => updatePromoting({ reviewerId: e.target.value })}><OwnerOptions members={members} currentId={promoting.reviewerId} empty="项目负责人兼任"/></select></label>
+              <label>终审 / 审核人<Picker value={promoting.reviewerId} onChange={e => updatePromoting({ reviewerId: e.target.value })}><OwnerOptions members={members} currentId={promoting.reviewerId} empty="项目负责人兼任"/></Picker></label>
               <div className="date-field">
                 <label htmlFor="promote-deal-start">项目开始日（可选）</label>
                 <div>
-                  <input id="promote-deal-start" type="date" value={promoting.start || ''} onChange={e => updatePromoting({ start: e.target.value })}/>
-                  <select value={promoting.startPeriod || 'am'} onChange={e => updatePromoting({ startPeriod: e.target.value })}>
+                  <DateInput id="promote-deal-start" type="date" value={promoting.start || ''} onChange={e => updatePromoting({ start: e.target.value })}/>
+                  <Picker value={promoting.startPeriod || 'am'} onChange={e => updatePromoting({ startPeriod: e.target.value })}>
                     <option value="am">上午</option><option value="pm">下午</option>
-                  </select>
+                  </Picker>
                 </div>
               </div>
               <div className="date-field">
                 <label htmlFor="promote-deal-end">计划发布日</label>
                 <div>
-                  <input id="promote-deal-end" type="date" value={promoting.end || ''} onChange={e => updatePromoting({ end: e.target.value })}/>
-                  <select value={promoting.endPeriod || 'pm'} onChange={e => updatePromoting({ endPeriod: e.target.value })}>
+                  <DateInput id="promote-deal-end" type="date" value={promoting.end || ''} onChange={e => updatePromoting({ end: e.target.value })}/>
+                  <Picker value={promoting.endPeriod || 'pm'} onChange={e => updatePromoting({ endPeriod: e.target.value })}>
                     <option value="am">上午</option><option value="pm">下午</option>
-                  </select>
+                  </Picker>
                 </div>
               </div>
               <fieldset className="span-2"><legend>分发平台</legend><div className="checks">

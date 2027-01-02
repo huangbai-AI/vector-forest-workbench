@@ -1,3 +1,4 @@
+import { useConfirm } from './components/ui/confirm.jsx'
 import React, { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ArrowUpRight, Film, Image as ImageIcon, Layers, RefreshCw, Upload, Volume2 } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
@@ -48,6 +49,7 @@ async function read(item, open = false) {
 }
 
 export function OriginalTopicLink({ item, children, onTrackOpen, ...props }) {
+  const ask = useConfirm(item.id)
   const [busy, setBusy] = useState(false)
   if (!item.url && !item.resolvedUrl) {
     return <span {...props}>原创选题</span>
@@ -67,8 +69,8 @@ export function OriginalTopicLink({ item, children, onTrackOpen, ...props }) {
     setBusy(true)
     try {
       const result = await read(item, true)
-      if (result?.error) window.alert(result.error)
-    } catch (error) { window.alert(error.message) }
+      if (result?.error) await ask({ title: '无法打开原帖', description: result.error })
+    } catch (error) { await ask({ title: '无法打开原帖', description: error.message }) }
     finally { setBusy(false) }
   }
   return <a {...props} href={href} target="_blank" rel="noopener noreferrer" onClick={open}

@@ -1,3 +1,6 @@
+import { DateInput } from './components/ui/DateInput.jsx'
+import { useConfirm } from './components/ui/confirm.jsx'
+import { Picker } from './components/ui/Picker.jsx'
 import { pageResult } from './page-data.js'
 import { fileDrop, singleFile } from './FileDrop.jsx'
 import { createPortal } from 'react-dom'
@@ -126,6 +129,7 @@ function ExpenseDownload({ fileId, disabled, children, size = 'xs' }) {
 }
 
 export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify }) {
+  const ask = useConfirm(canManage)
   const { data, setData, loading, error, setError } = useOpsData(refreshAuth, canManage)
   const [mode, setMode] = useState('invoice')
   const [item, setItem] = useState('')
@@ -229,8 +233,12 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
     } catch (err) { setError(err.message) }
   }
 
-  async function removeExpense(id) {
-    if (!confirm('确定删除这条报销记录？')) return
+  async function removeExpense({ id, submitter, item, date }) {
+    if (!await ask({
+      title: '删除报销记录？',
+      description: `${submitter?.name || '成员'} · ${date} · ${item}`,
+      action: '确认删除', destructive: true,
+    })) return
     try {
       const res = await fetch('/api/workbench', {
         method: 'POST',
@@ -306,7 +314,7 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
           </label>
           <label className="ops-field">
             <span>消费日期</span>
-            <input type="date" value={date} onChange={e => setDate(e.target.value)}/>
+            <DateInput type="date" value={date} onChange={e => setDate(e.target.value)}/>
           </label>
         </div>
 
@@ -340,10 +348,10 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
             <button key={k} type="button" aria-pressed={statusFilter === k} className={statusFilter === k ? 'active' : ''} onClick={() => setStatusFilter(k)}>{label}</button>
           ))}
         </div>
-        <select aria-label="按成员筛选" value={memberFilter} onChange={e => setMemberFilter(e.target.value)}>
+        <Picker aria-label="按成员筛选" value={memberFilter} onChange={e => setMemberFilter(e.target.value)}>
           <option value="">全部成员</option>
           {members.map(m => <option key={m.id} value={m.name}>{m.name}</option>)}
-        </select>
+        </Picker>
       </div>
       <div className="ops-list">
         {loading ? <div className="empty">正在读取报销记录…</div> : filtered.length === 0 ? <div className="empty"><Receipt size={24}/><p>暂无报销记录</p></div> : filtered.map(entry => (
@@ -376,7 +384,7 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
                 <button type="button" onClick={() => changeStatus(entry.id, entry.status === '已报销' ? '待报销' : '已报销')}>
                   <Check size={13}/>{entry.status === '已报销' ? '改为待报销' : '标记已报销'}
                 </button>
-                <button type="button" className="danger" onClick={() => removeExpense(entry.id)} aria-label={`删除报销记录 · ${entry.item}`} title="删除"><Trash2 size={13}/></button>
+                <button type="button" className="danger" onClick={() => removeExpense(entry)} aria-label={`删除报销记录 · ${entry.item}`} title="删除"><Trash2 size={13}/></button>
               </div>
             </div>
           </div>
@@ -403,6 +411,7 @@ export function ExpensesWorkspace({ members = [], refreshAuth, canManage, notify
 }
 
 export function AttendanceWorkspace({ members = [], refreshAuth, canManage, notify }) {
+  const ask = useConfirm(canManage)
   const { data, setData, loading, error, setError } = useOpsData(refreshAuth, canManage)
   const [reportType, setReportType] = useState('')
   const [startDate, setStartDate] = useState(() => todayDate())
@@ -468,8 +477,12 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
     } catch (err) { setError(err.message) }
   }
 
-  async function removeAttendance(id) {
-    if (!confirm('确定删除这条上报记录？')) return
+  async function removeAttendance({ id, submitter, reportType, startDate, startTime }) {
+    if (!await ask({
+      title: '删除上报记录？',
+      description: `${submitter?.name || '成员'} · ${reportType} · ${startDate} ${startTime}`,
+      action: '确认删除', destructive: true,
+    })) return
     try {
       const res = await fetch('/api/workbench', {
         method: 'POST',
@@ -501,10 +514,10 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
       <form className="ops-form" onSubmit={submitAttendance}>
         <label className="ops-field">
           <span>填报类型 *</span>
-          <select value={reportType} onChange={e => setReportType(e.target.value)} required>
+          <Picker value={reportType} onChange={e => setReportType(e.target.value)} required>
             <option value="">选择加班或休假类型</option>
             {REPORT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-          </select>
+          </Picker>
         </label>
 
         <div className="ops-field">
@@ -515,20 +528,20 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
               <span>跨天</span>
             </label>
           </div>
-          <input id="attendance-start" type="date" aria-label="开始日期" value={startDate} onChange={e => setStartDate(e.target.value)} required/>
+          <DateInput id="attendance-start" type="date" aria-label="开始日期" value={startDate} onChange={e => setStartDate(e.target.value)} required/>
         </div>
         {crossDay && <label className="ops-field">
           <span>结束日期 *</span>
-          <input type="date" aria-label="结束日期" value={endDate} min={startDate} onChange={e => setEndDate(e.target.value)} required/>
+          <DateInput type="date" aria-label="结束日期" value={endDate} min={startDate} onChange={e => setEndDate(e.target.value)} required/>
         </label>}
         <div className="ops-row-2 ops-time-row">
           <label className="ops-field">
             <span>开始时间 *</span>
-            <input type="time" aria-label="开始时分" value={startTime} onChange={e => setStartTime(e.target.value)} required/>
+            <DateInput type="time" aria-label="开始时分" value={startTime} onChange={e => setStartTime(e.target.value)} required/>
           </label>
           <label className="ops-field">
             <span>结束时间 *</span>
-            <input type="time" aria-label="结束时分" value={endTime} onChange={e => setEndTime(e.target.value)} required/>
+            <DateInput type="time" aria-label="结束时分" value={endTime} onChange={e => setEndTime(e.target.value)} required/>
           </label>
         </div>
 
@@ -572,10 +585,10 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
             <button key={k} type="button" aria-pressed={kindFilter === k} className={kindFilter === k ? 'active' : ''} onClick={() => setKindFilter(k)}>{label}</button>
           ))}
         </div>
-        <select aria-label="按成员筛选" value={memberFilter} onChange={e => setMemberFilter(e.target.value)}>
+        <Picker aria-label="按成员筛选" value={memberFilter} onChange={e => setMemberFilter(e.target.value)}>
           <option value="">全部成员</option>
           {members.map(m => <option key={m.id} value={m.name}>{m.name}</option>)}
-        </select>
+        </Picker>
       </div>
       <div className="ops-list">
         {loading ? <div className="empty">正在读取上报记录…</div> : filtered.length === 0 ? <div className="empty"><Clock size={24}/><p>暂无加班或休假记录</p></div> : filtered.map(entry => (
@@ -600,7 +613,7 @@ export function AttendanceWorkspace({ members = [], refreshAuth, canManage, noti
                 <button type="button" onClick={() => changeStatus(entry.id, entry.status === '已通过' ? '待确认' : '已通过')}>
                   <Check size={13}/>{entry.status === '已通过' ? '取消通过' : '确认通过'}
                 </button>
-                <button type="button" className="danger" onClick={() => removeAttendance(entry.id)} aria-label={`删除工时记录 · ${entry.reportType}`} title="删除"><Trash2 size={13}/></button>
+                <button type="button" className="danger" onClick={() => removeAttendance(entry)} aria-label={`删除工时记录 · ${entry.reportType}`} title="删除"><Trash2 size={13}/></button>
               </div>
             </div>
           </div>

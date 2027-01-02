@@ -24,7 +24,7 @@ function setup(t) {
     t.after(() => previous ? Object.defineProperty(globalThis,key,previous) : delete globalThis[key])
   }
   t.mock.timers.enable({apis:['setTimeout']})
-  const start = () => runVideoUpload(job,controller.signal,()=>{},text=>status.push(text))
+  const start = confirmReplacement => runVideoUpload(job,controller.signal,()=>{},text=>status.push(text),confirmReplacement)
   return { start, calls, status, controller, network }
 }
 
@@ -89,4 +89,34 @@ test('失去登录权限时向用户反馈，不重复上传', async t => {
   calls[0].respond(401,{error:'请登录'})
   await assert.rejects(result,/请登录/)
   assert.equal(calls.length,1)
+})
+
+test('上传冲突等待弹窗答复，取消不提交，重试明确同意后只替换刚确认的版本', async t => {
+  const { start, calls } = setup(t)
+  const conflict = { code: 'VIDEO_REPLACEMENT_REQUIRED', replaceVideoId: 'v1', error: '确认替换上一版？' }
+  const decision = Promise.withResolvers()
+  const upload = start(message => {
+    assert.equal(message, conflict.error)
+    return decision.promise
+  })
+  calls[0].respond(200, target)
+  await nextTurn()
+  calls[1].respond(200, { complete: false })
+  await nextTurn()
+  calls[2].respond(201, { ok: true })
+  await nextTurn()
+  calls[3].respond(409, conflict)
+  await nextTurn()
+  assert.equal(calls.length, 4)
+  decision.resolve(false)
+  await assert.rejects(upload, /已保留原有版本/)
+  assert.equal(calls.length, 4)
+
+  const retry = start(async () => true)
+  assert.equal(calls[4].action, 'video.commit')
+  calls[4].respond(409, { ...conflict, replaceVideoId: 'v2' })
+  await nextTurn()
+  assert.equal(calls[5].input.replaceVideoId, 'v2')
+  calls[5].respond(200, { stages: [] })
+  assert.deepEqual(await retry, { stages: [] })
 })

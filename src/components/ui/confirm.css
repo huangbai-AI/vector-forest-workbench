@@ -1,0 +1,24 @@
+.vf-backdrop.vf-confirm-shade { z-index: var(--z-review-alert); }
+.vf-modal.vf-confirm {
+  z-index: calc(var(--z-review-alert) + 1);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.vf-confirm > h2 { padding-right: 0; }
+.vf-confirm > p {
+  white-space: pre-wrap;
+  font-size: var(--vf-body, 14px);
+  line-height: 1.65;
+  color: var(--subtle-foreground, var(--foreground));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (pointer: coarse), (max-width: 768px) {
+  .vf-confirm [data-slot="button"] { min-height: 44px; }
+}
+:root:where(.dark, [data-vf-theme="dark"]) .vf-confirm [data-variant="destructive"] {
+  background-color: var(--vf-danger);
+  color: var(--background);
+}
+:root:where(.dark, [data-vf-theme="dark"]) .vf-confirm [data-variant="destructive"]:hover {
+  background-color: color-mix(in srgb, var(--vf-danger) 90%, var(--background));
+}

@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import React, { useMemo, useState } from 'react'
 import { AlertTriangle, ArrowUpRight, CalendarDays, ChevronDown, ChevronRight, CircleCheck, FolderKanban, Layers3, LayoutGrid, List, ListFilter, Pencil, Plus, Search, Users, X } from 'lucide-react'
 import { Card } from './components/ui/card.jsx'
@@ -63,10 +64,10 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
     {page !== 'timeline' && <>
       <div className="select-box month-select">
         <CalendarDays size={15}/>
-        <select aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
+        <Picker aria-label="月度筛选" value={month || ''} onChange={event => setMonth(event.target.value)}>
           <option value="">全部月度</option>
           {months.map(item => <option key={item} value={item}>{monthLabel(item)}</option>)}
-        </select>
+        </Picker>
         <ChevronDown size={14}/>
       </div>
       {month && carryoverCount > 0 && (
@@ -85,23 +86,23 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
     <div id={overview ? 'overview-filters' : undefined} className="collab-selects" data-expanded={filtersOpen}>
       <label className="select-box">
         <Users size={15}/>
-        <select aria-label={page === 'tasks' ? '执行人筛选' : '负责人筛选'} value={filters.owner} onChange={event => onFilter('owner', event.target.value)}>
+        <Picker aria-label={page === 'tasks' ? '执行人筛选' : '负责人筛选'} value={filters.owner} onChange={event => onFilter('owner', event.target.value)}>
           <OwnerOptions members={members} empty={ownerLabel}/>
           <option value="unassigned">待分配</option>
-        </select>
+        </Picker>
         <ChevronDown size={14}/>
       </label>
       <label className="select-box hide-icon-mobile">
         <LayoutGrid size={15}/>
-        <select aria-label="类型筛选" value={filters.type} onChange={event => onFilter('type', event.target.value)}>
+        <Picker aria-label="类型筛选" value={filters.type} onChange={event => onFilter('type', event.target.value)}>
           <option value="">全部类型</option>
           {options(categories)}
-        </select>
+        </Picker>
         <ChevronDown size={14}/>
       </label>
       <label className="select-box hide-icon-mobile">
         <ListFilter size={15}/>
-        <select aria-label="项目状态筛选" value={timeline && filters.node ? 'node:' + filters.node : filters.status}
+        <Picker aria-label="项目状态筛选" value={timeline && filters.node ? 'node:' + filters.node : filters.status}
           onChange={({ target: { value } }) => value.startsWith('node:') ? onFilter('node', value.slice(5)) : onFilter('status', value)}>
           <option value="">全部状态</option>
           {timeline ? <>
@@ -114,7 +115,7 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
             </optgroup>
             <optgroup label="项目状态">{options(projectStates)}</optgroup>
           </> : options(projectStates)}
-        </select>
+        </Picker>
         <ChevronDown size={14}/>
       </label>
     </div>
@@ -339,10 +340,10 @@ export function TasksWorkspace({ allProjects, filteredProjects, data, month, inc
         )}
         <div className="select-box">
           <ListFilter size={15}/>
-          <select aria-label="阶段状态" value={status} onChange={event => setStatus(event.target.value)}>
+          <Picker aria-label="阶段状态" value={status} onChange={event => setStatus(event.target.value)}>
             <option value="">所有阶段状态</option>
             {options(stageStates)}
-          </select>
+          </Picker>
           <ChevronDown size={14}/>
         </div>
         <div className="tabs">

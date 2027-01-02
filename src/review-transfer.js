@@ -192,7 +192,7 @@ async function sendFile(job, signal, progress, status) {
 
 // Keep the same File through reconnects. After the final PUT only repeat the
 // idempotent commit, including when its successful response was lost.
-export async function runVideoUpload(job, signal, progress, status) {
+export async function runVideoUpload(job, signal, progress, status, confirmReplacement) {
   let failures = 0
   let lastOffset = job.transfer?.offset || 0
   for (;;) {
@@ -204,7 +204,7 @@ export async function runVideoUpload(job, signal, progress, status) {
       progress(100)
       status('')
       return await finishVideoUpload(job.descriptor,
-        input => request(signal,{action:'video.commit',input}), message=>confirm(message))
+        input => request(signal,{action:'video.commit',input}), confirmReplacement)
     } catch (error) {
       if (signal.aborted || !error.reconnect) throw error
       const offset = job.transfer?.offset || 0

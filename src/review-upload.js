@@ -137,7 +137,7 @@ export async function finishVideoUpload(uploaded, commit, confirmReplacement) {
       if (error.status !== 409 || attempt >= 2) throw error
       if (error.code === 'VIDEO_REPLACEMENT_REQUIRED') {
         if (!error.replaceVideoId) throw error
-        if (!confirmReplacement(error.message)) {
+        if (!await confirmReplacement?.(error.message)) {
           throw new Error('已保留原有版本。要继续上传这份视频，请点击「重试同步」。')
         }
         input = { ...input, replaceVideoId: error.replaceVideoId }

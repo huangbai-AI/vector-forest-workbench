@@ -309,12 +309,11 @@
   font-size: 12px;
 }
 
-.feedback-status-select:hover:not(:disabled) {
+.feedback-select-wrap .vf-picker-trigger:hover ~ .feedback-status-select:not(:disabled) {
   background: var(--accent);
 }
 
-.feedback-status-select:focus-visible {
-  outline: none;
+.feedback-select-wrap .vf-picker-trigger:focus-visible ~ .feedback-status-select {
   border-color: var(--foreground);
 }
 
@@ -457,12 +456,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.feedback-confirm-del {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .feedback-item-title {

@@ -10,6 +10,7 @@ import React, { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState 
 import { coldResource, preloadPage, preparePage, resourceKeyForPage, scheduleIdlePreload } from './page-data.js'
 import { watchRefresh } from './background-refresh.js'
 import { createRoot } from 'react-dom/client'
+import { ConfirmationProvider } from './components/ui/confirm.jsx'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Activity as MonitorIcon, BarChart3, Bell, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, CircleCheck, Clapperboard, Clock, Download, FolderKanban, GitBranch, Layers3, LayoutGrid, List, ListFilter, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Receipt, RefreshCw, Search, Smartphone, Sparkles, TrendingUp, UserRound, Users, WandSparkles, X } from 'lucide-react'
 import { categories, colors, dateRange, kinds, monthLabel, projectCategories, projectOwnerIds, projectStates, shortDate, stageEnd, stagePeriod, stageStart, stageStates, todayDate, reviewKinds, videoReviewLink } from './model.js'
@@ -108,24 +109,24 @@ const mobileSecondaryLabels = {
 const INSTALLERS = [
   {
     key: 'android',
-    title: '安卓手机独立安装包（Android APK）',
-    desc: '原生壳独立应用，支持相册上传视频与报销凭证、持久保持登录与全屏手势。',
+    title: '安卓手机',
+    desc: '支持从相册上传视频和报销凭证，可保持登录。',
     url: '/downloads/workbench-android.apk',
     downloadName: '向量森林工作台-安卓版.apk',
     btnLabel: '下载安卓安装包 (.apk)',
   },
   {
     key: 'ios',
-    title: '苹果手机独立安装包（iPhone / iPad）',
-    desc: '使用 Safari 点击下载描述文件后，打开系统「设置 → 已下载描述文件 → 安装」即可生成全屏独立桌面应用。',
+    title: 'iPhone 和 iPad',
+    desc: '用 Safari 下载后，打开「设置」里的「已下载描述文件」，轻点「安装」。',
     url: '/downloads/workbench-ios.mobileconfig',
     downloadName: undefined,
     btnLabel: '下载苹果安装包 (.mobileconfig)',
   },
   {
     key: 'mac',
-    title: 'macOS 桌面客户端（Apple / Intel 通用）',
-    desc: '内置本机 ChatGPT / 反重力 / LibTV 命令行零费用桥接。',
+    title: 'Mac 电脑',
+    desc: '支持 Apple 芯片和 Intel 芯片，可连接本机的 ChatGPT、Antigravity 和 LibTV。',
     url: '/downloads/workbench-macos.dmg',
     downloadName: '向量森林工作台-线上团队版.dmg',
     btnLabel: '下载 Mac 客户端 (.dmg)',
@@ -519,7 +520,7 @@ function App() {
         return
       }
       if (mobileNavOpen || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
-      if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"]')) return
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="dialog"][aria-modal="true"], dialog[open], [role="alertdialog"][data-state="open"], .vf-menu')) return
       const closingAssistant = event.shiftKey && event.target.closest?.('.agent-composer')
       if (!closingAssistant && event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return
       if (showAssistant && event.shiftKey) {
@@ -1045,7 +1046,7 @@ function App() {
     <div className="main" inert={mobileNavOpen}>
       <div className="topbar">
         <div className="topbar-lead">
-          <a href={'#' + fallbackPage} className="mobile-app-brand" aria-label="返回首页"><BrandMark size={26}/></a>
+          <a href={'#' + fallbackPage} className="mobile-app-brand" aria-label="向量森林 · 返回首页"><BrandMark size={26}/></a>
           <div className="breadcrumbs">
             <h1 title={activePage[3] || undefined}>{activePage[1]}</h1>
             {page !== 'review' && page !== 'studio' && activePage[3] && <span className="breadcrumb-subtitle">· {activePage[3]}</span>}
@@ -1335,8 +1336,10 @@ function App() {
         <Dialog.Overlay className="dialog-overlay"/>
         <Dialog.Content className="dialog-content install-guide-dialog">
           <div className="dialog-head">
-            <Dialog.Title>下载「向量森林」独立客户端</Dialog.Title>
-            <Dialog.Description>支持手机端与电脑端独立安装，数据实时同步，同一账号可多设备同时在线。</Dialog.Description>
+            <Dialog.Title className="install-brand" aria-label="下载向量森林客户端">
+              <BrandMark size={36}/><BrandWordmark/><span>客户端下载</span>
+            </Dialog.Title>
+            <Dialog.Description>用同一账号登录，手机和电脑会自动同步数据。</Dialog.Description>
           </div>
           <Dialog.Close className="icon-button dialog-close" aria-label="关闭安装窗口"><X size={16}/></Dialog.Close>
           {deviceInfo.isWeChat && (
@@ -1367,12 +1370,10 @@ function App() {
                       : isRec ? <span className="install-rec-pill">推荐当前设备</span> : null}
                   </div>
                   <p className="install-card-desc">{item.desc}</p>
-                  {available ? (
+                  {available && (
                     <Button asChild size="sm" variant={isRec ? 'default' : 'outline'}>
                       <a href={item.url} download={item.downloadName}><Download size={15}/>{checking ? '正在检查安装包…' : item.btnLabel}</a>
                     </Button>
-                  ) : (
-                    <Button size="sm" variant="outline" disabled><Download size={15}/>当前服务器暂未发布该安装包</Button>
                   )}
                 </div>
               )
@@ -1433,4 +1434,4 @@ function App() {
   </>
 }
 
-createRoot(document.querySelector('#root')).render(<AccountProvider><App/></AccountProvider>)
+createRoot(document.querySelector('#root')).render(<AccountProvider><ConfirmationProvider><App/></ConfirmationProvider></AccountProvider>)

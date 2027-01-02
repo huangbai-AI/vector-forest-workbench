@@ -1,3 +1,4 @@
+import { Picker } from './components/ui/Picker.jsx'
 import { FileDrop, fileDrop, singleFile } from './FileDrop.jsx'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Download, ImagePlus, LoaderCircle, Move, RotateCcw, Sparkles } from 'lucide-react'
@@ -469,11 +470,11 @@ export default function CoverLayout({
     <Card className="panel cover-panel">
       <div className="panel-head cover-settings-head">
         <h2>排版素材</h2>
-        {switchProject && <select className="cover-project" aria-label="排版关联项目" value={projectId}
+        {switchProject && <Picker className="cover-project" aria-label="排版关联项目" value={projectId}
           onChange={e => switchProject(e.target.value)} disabled={saving}>
           <option value="general">不关联项目</option>
           {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>}
+        </Picker>}
       </div>
       <div className="cover-form">
         {missingProject && <p className="form-error" role="alert">找不到当前关联的项目（可能已被删除），请先在右上角重新选择有效项目。</p>}
@@ -507,15 +508,15 @@ export default function CoverLayout({
 
         <div className="cover-layout-row">
           <label>高对比配色
-            <select value={style} onChange={event => setStyle(event.target.value)}>
+            <Picker value={style} onChange={event => setStyle(event.target.value)}>
               {Object.keys(layoutPalettes).map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
+            </Picker>
           </label>
           {ratio !== '3:4' && <label>横版分栏方向
-            <select value={horizontalSide} onChange={e => setHorizontalSide(e.target.value)}>
+            <Picker value={horizontalSide} onChange={e => setHorizontalSide(e.target.value)}>
               <option value="left">左字右图</option>
               <option value="right">左图右字</option>
-            </select>
+            </Picker>
           </label>}
         </div>
 

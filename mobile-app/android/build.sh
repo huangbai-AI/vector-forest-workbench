@@ -12,8 +12,8 @@ OUT_APK="${1:-$DIR/workbench-android.apk}"
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/apk" "$DIR/res/mipmap-xxhdpi" "$DIR/res/mipmap-xxxhdpi"
 
-cp -f "$DIR/icon-192.png" "$DIR/res/mipmap-xxhdpi/ic_launcher.png"
-cp -f "$DIR/icon-512.png" "$DIR/res/mipmap-xxxhdpi/ic_launcher.png"
+cp -f "$DIR/../../public/icon-192.png" "$DIR/res/mipmap-xxhdpi/ic_launcher.png"
+cp -f "$DIR/../../public/icon-512.png" "$DIR/res/mipmap-xxxhdpi/ic_launcher.png"
 
 # 1. Generate R.java
 aapt package -f -m \
