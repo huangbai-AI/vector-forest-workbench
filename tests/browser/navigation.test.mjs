@@ -22,7 +22,7 @@ const items = Array.from({ length: 16 }, (_, id) => ({
 }))
 
 // Isolate reads and activity logging from both local and team data.
-async function handle(req, res, files) {
+async function handle(req, res, files, projects) {
   const { pathname, searchParams } = new URL(req.url, 'http://localhost')
   res.setHeader('Cache-Control', 'no-store')
   if (pathname !== '/api/workbench') {
@@ -48,7 +48,7 @@ async function handle(req, res, files) {
   if (searchParams.has('opsMonitor')) return res.end(JSON.stringify({ unresolvedErrorCount: 0, hasUnresolvedError: false, platforms: [], jobs: [], runs: [] }))
   if (searchParams.has('studioProgress')) return res.end(JSON.stringify({ projectId: 'p', topics: [] }))
   if (searchParams.size) return res.end('{"items":[]}')
-  res.end(JSON.stringify({ currentAccount: user, members: [user, member2], projects: [project], stages: [], revision: 1 }))
+  res.end(JSON.stringify({ currentAccount: user, members: [user, member2], projects, stages: [], revision: 1 }))
 }
 
 test('WebKit 栏目切换保留草稿和封面，慢响应不抢回页面', { skip: process.platform !== 'darwin' }, async t => {
@@ -60,7 +60,8 @@ test('WebKit 栏目切换保留草稿和封面，慢响应不抢回页面', { sk
   await run('clang', ['-isysroot', sdk, '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'WebKit', 'tests/browser/WebKit.m', '-o', runner])
   const { output } = await build({ logLevel: 'error', publicDir: false, build: { write: false } })
   const files = new Map(output.map(file => [file.fileName, file]))
-  const server = createServer((req, res) => handle(req, res, files))
+  let projects = [project]
+  const server = createServer((req, res) => handle(req, res, files, projects))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
   for (const width of [1190, 414]) {
@@ -68,4 +69,10 @@ test('WebKit 栏目切换保留草稿和封面，慢响应不抢回页面', { sk
     const { stdout } = await run(runner, [url, 'tests/browser/switch.js', String(width)])
     assert.deepEqual(JSON.parse(stdout), [], 'width ' + width + ': ' + stdout)
   }
+  await t.test('无项目时直接进入项目协作，可打开新建项目弹窗', async () => {
+    projects = []
+    const url = 'http://127.0.0.1:' + server.address().port + '/#studio'
+    const { stdout } = await run(runner, [url, 'tests/browser/empty-studio.js', '1190'])
+    assert.deepEqual(JSON.parse(stdout), [])
+  })
 })

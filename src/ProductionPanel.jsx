@@ -45,7 +45,7 @@ export function useDispatches(projectId) {
     const stop = watchRefresh(load, 8000)
     return () => { stop(); controller?.abort() }
   }, [projectId, revision])
-  const { list = [], error } = result?.projectId === projectId ? result : {}
+  const { list = [], error } = result && result.projectId === projectId ? result : {}
   return { list, error, refresh: () => setRevision(r => r+1) }
 }
 
