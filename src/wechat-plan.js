@@ -6,7 +6,7 @@ export async function pullWechat(user, request) {
   if (!user?.id || user.isSuperAdmin !== true) throw new Error('仅超级管理员可读取微信商务')
   const auth = await request('wechat.authorize', {})
   if (!auth.ok || auth.actorId !== user.id) throw new Error('登录账号已变更，请刷新后重试')
-  const bridge = globalThis.window?.webkit?.messageHandlers?.wechatBusiness
+  const bridge = globalThis.window?.webkit?.messageHandlers?.wechatBusiness || globalThis.window?.vfWechatBusiness
   const result = bridge
     ? await bridge.postMessage({ actorId: user.id })
     : await request('wechat.scan', { actorId: user.id })
