@@ -245,3 +245,15 @@ test('头像按作者关联，封面按原作编号关联，缺日期的作品�
   const live = indexBoard({ ...b, works: [{ ...works[0], authorAvatar: 'https://example.com/new.jpg' }] }, images)
   assert.equal(live.authors[0].avatar, 'https://example.com/new.jpg')
 })
+
+test('抖音原帖海报优先于参考库缩略图，作品、作者和话题共用同一封面', () => {
+  const work = { platform: 'douyin', postId: '1', key: 'dy:1', cover: '/thumb.jpg' }
+  const group = { key: 'a', workKeys: [work.key] }
+  const board = { week, asOf: today, works: [{ ...work, publishedDay: week },
+    { ...work, key: 'dy:2', postId: '2' }, { ...work, key: 'b:1', platform: 'bilibili' }],
+    authors: [group], topics: [group] }
+  const index = indexBoard(board, { './hot-board-media/douyin-1-poster.webp': '/poster.webp' })
+  assert.deepEqual(index.works.map(item => item.cover), ['/poster.webp', '/thumb.jpg', '/thumb.jpg'])
+  assert.equal(index.authors[0].works[0].cover, '/poster.webp')
+  assert.equal(index.topics[0].works[0].cover, '/poster.webp')
+})

@@ -130,7 +130,8 @@ function boardImage(value) {
 export function indexBoard(board, images = {}) {
   const works = new Map(board.works.map(work => {
     const base = './hot-board-media/' + work.platform + '-' + work.postId
-    const cover = boardImage(work.cover) || boardImage(work.thumbnail) || images[base + '-cover.jpg']
+    // 原帖海报优先于参考库的视频缩略图，缺海报时仍可展示原作品。
+    const cover = images[base + '-poster.webp'] || boardImage(work.cover) || boardImage(work.thumbnail) || images[base + '-cover.jpg']
     const avatar = boardImage(work.authorAvatar) || boardImage(work.avatar) || images[base + '-avatar.jpg']
     return [work.key, { ...work, cover, avatar, tags: workTags(work) }]
   }))

@@ -14,7 +14,7 @@ import {
 } from './hot-board-ui.js'
 import './hot-board.css'
 
-const localImages = import.meta.glob('./hot-board-media/*.jpg', { eager: true, query: '?url', import: 'default' })
+const localImages = import.meta.glob('./hot-board-media/*.{jpg,webp}', { eager: true, query: '?url', import: 'default' })
 const TABS = { authors: '作者涨粉榜', works: '爆款作品榜', topics: '热点话题榜' }
 const ICONS = { likes: Heart, views: Eye, saves: Star, comments: MessageCircle, shares: Forward }
 const Board = createContext(null)
