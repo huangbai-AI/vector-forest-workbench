@@ -2,10 +2,9 @@ import { useConfirm } from './components/ui/confirm.jsx'
 import { Picker } from './components/ui/Picker.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Archive, Ellipsis, Search, Check, ChevronDown, Clapperboard, FileText, HardDrive, Plus, Trash2, Upload, X } from 'lucide-react'
+import { Archive, Ellipsis, Search, Check, ChevronDown, Clapperboard, FileText, Plus, Trash2, Upload, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Popover } from 'radix-ui'
-import { Tooltip } from './components/ui/controls.jsx'
 import './review-focus.css'
 import VideoReview, { OriginalDownload, VideoDropButton, useVideoUpload, VideoUpload } from './VideoReview.jsx'
 import { ReviewBadge } from './ReviewWorkflow.jsx'
@@ -13,7 +12,7 @@ import { useAccount } from './Account.jsx'
 import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKinds, todayDate } from './model.js'
 import { fineKinds, roughKind, workflowStatus } from './studio-model.js'
 import {
-  formatCleanupCountdown, formatStorageBytes, reviewDate,
+  formatCleanupCountdown, reviewDate,
   reviewCandidates, reviewSelection, reviewStatusLabel, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
 } from './review-list.js'
 import { matchReviewUploadTarget } from './review-match.js'
@@ -46,7 +45,6 @@ export default function ReviewWorkspace({
   const [finding, setFinding] = useState(false)
   const [teamScope, setTeamScope] = useState('all')
   const [teamQuery, setTeamQuery] = useState('')
-  const [storageStats, setStorageStats] = useState(null)
 
   const teamVideos = useMemo(() => teamReviewVideos(projects, stages), [projects, stages])
   const activeTarget = initialTarget || selection
@@ -59,16 +57,6 @@ export default function ReviewWorkspace({
   const isViewingArchived = Boolean(archivedVideo && !video)
 
   const owners = projectOwnerIds(project).map(id => members.find(item => item.id === id)).filter(Boolean)
-
-  // C4：轻量读取服务器审片视频占用与磁盘剩余可用空间
-  useEffect(() => {
-    const controller = new AbortController()
-    fetch('/api/workbench?reviewStorage=1', { signal: controller.signal })
-      .then(r => r.ok ? r.json() : null)
-      .then(info => { if (info) setStorageStats(info) })
-      .catch(() => {})
-    return () => controller.abort()
-  }, [teamVideos.length, stage?.archivedVideos?.length])
 
   function selectVideo(videoId, targetStage = stage) {
     if (!targetStage) return
@@ -282,21 +270,7 @@ export default function ReviewWorkspace({
     : teamScope === 'returned' ? '暂无已退回视频'
     : teamScope === 'project' ? '当前项目暂无视频' : '上传成功后全员可见'
 
-  const isTosMode = storageStats?.mode === 'volc-tos' || Boolean(storageStats?.tosEnabled)
-  const isDiskLow = Number.isFinite(storageStats?.freeBytes) && (
-    isTosMode
-      ? storageStats.freeBytes < 5 * (1024 ** 3)
-      : (storageStats?.mode === 'local' && storageStats.freeBytes < 20 * (1024 ** 3))
-  )
   const visibleMissingNotice = missingNotice && missingNotice !== dismissedNotice ? missingNotice : ''
-
-  const storageText = (isTosMode || storageStats?.mode === 'local') && [
-    isTosMode
-      ? `火山云上海存储桶（${storageStats.bucket || '已启用'}） · 审片占用 ${formatStorageBytes(storageStats.tosReviewBytes ?? storageStats.reviewBytes)} · 全桶纳管 ${formatStorageBytes(storageStats.tosTotalBytes || 0)}`
-      : `审片占用 ${formatStorageBytes(storageStats.reviewBytes)}`,
-    Number.isFinite(storageStats.freeBytes) && `服务器磁盘剩余 ${formatStorageBytes(storageStats.freeBytes)}`,
-    isDiskLow && '空间不足，请及时清理',
-  ].filter(Boolean).join(' · ')
   const latest = teamVideos.find(row => row.project.id === project?.id)
   const pendingCount = teamVideos.filter(row => row.video.review?.status === 'submitted').length
 
@@ -379,16 +353,6 @@ export default function ReviewWorkspace({
       </>}
       {versionPicker}
       <div className="review-focus-actions">
-        {storageText && <Popover.Root>
-          <Tooltip label={storageText} side="bottom">
-            <Popover.Trigger asChild>
-              <Button variant="ghost" aria-label="存储空间" className={isDiskLow ? 'storage-low' : ''}>
-                <HardDrive size={16}/>{isDiskLow && '空间不足'}
-              </Button>
-            </Popover.Trigger>
-          </Tooltip>
-          <Popover.Portal><Popover.Content sideOffset={6} collisionPadding={12} className="review-info" aria-label="存储空间">{storageText}</Popover.Content></Popover.Portal>
-        </Popover.Root>}
         {project && <Popover.Root>
           <Popover.Trigger asChild><Button variant="ghost" aria-label="更多操作" title="更多操作"><Ellipsis size={18}/></Button></Popover.Trigger>
           <Popover.Portal><Popover.Content align="end" sideOffset={6} collisionPadding={12} className="review-info" aria-label="更多操作">
