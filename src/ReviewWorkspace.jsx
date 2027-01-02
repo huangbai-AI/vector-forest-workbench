@@ -1,8 +1,8 @@
 import { useConfirm } from './components/ui/confirm.jsx'
-import { Picker } from './components/ui/Picker.jsx'
+import { ReviewProjectPicker, ReviewStagePicker } from './ReviewPickers.jsx'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { Archive, Ellipsis, Search, Check, ChevronDown, Clapperboard, FileText, Plus, Trash2, Upload, X } from 'lucide-react'
+import { Archive, Ellipsis, Check, Clapperboard, FileText, Plus, Trash2, Upload, X } from 'lucide-react'
 import { Button } from './components/ui/button.jsx'
 import { Popover } from 'radix-ui'
 import './review-focus.css'
@@ -13,7 +13,7 @@ import { categories, maxVideosPerStage, projectOwnerIds, projectStates, reviewKi
 import { fineKinds, roughKind, workflowStatus } from './studio-model.js'
 import {
   formatCleanupCountdown, reviewDate,
-  reviewCandidates, reviewSelection, reviewStatusLabel, reviewVideoLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
+  reviewSelection, reviewStatusLabel, stageDisplayLabel, teamReviewVideos, videoVersion,
 } from './review-list.js'
 import { matchReviewUploadTarget } from './review-match.js'
 
@@ -35,6 +35,8 @@ export default function ReviewWorkspace({
   const { user } = useAccount()
   const [selection, setSelection] = useState(null)
   const [uploadOpen, setUploadOpen] = useState(false)
+  const projectTrigger = useRef(null)
+  const stageTrigger = useRef(null)
   const localFilesRef = useRef(new Map())
   const [, bumpLocalFiles] = useState(0)
   const [uploading, setUploading] = useState(false)
@@ -42,9 +44,6 @@ export default function ReviewWorkspace({
   const [creatingKind, setCreatingKind] = useState('')
   const [syncError, setSyncError] = useState('')
   const [dismissedNotice, setDismissedNotice] = useState('')
-  const [finding, setFinding] = useState(false)
-  const [teamScope, setTeamScope] = useState('all')
-  const [teamQuery, setTeamQuery] = useState('')
 
   const teamVideos = useMemo(() => teamReviewVideos(projects, stages), [projects, stages])
   const activeTarget = initialTarget || selection
@@ -260,98 +259,22 @@ export default function ReviewWorkspace({
     }
   }, [project, stage, stages])
 
-  const { rows: filteredTeamVideos, pending: pendingReviews, allCount, submittedCount, selectedId } = useMemo(() =>
-    reviewCandidates(teamVideos, { scope: teamScope, query: teamQuery, projectId: project?.id, videoId: video?.id }),
-    [teamVideos, teamScope, teamQuery, project?.id, video?.id]
-  )
-  const hasTeamFilter = teamScope !== 'all' || Boolean(teamQuery)
-  const emptyResults = teamQuery.trim() ? '没有匹配的视频'
-    : teamScope === 'submitted' ? '暂无待审视频'
-    : teamScope === 'returned' ? '暂无已退回视频'
-    : teamScope === 'project' ? '当前项目暂无视频' : '上传成功后全员可见'
-
   const visibleMissingNotice = missingNotice && missingNotice !== dismissedNotice ? missingNotice : ''
-  const latest = teamVideos.find(row => row.project.id === project?.id)
-  const pendingCount = teamVideos.filter(row => row.video.review?.status === 'submitted').length
 
-  function renderToolbar(versionPicker, copyButton) {
+  function renderToolbar(copyButton, exportButtons) {
+    const disabled = uploading || sharedUploader.busy
     return <div className="review-workspace-toolbar review-focus">
-      <Dialog.Root open={finding} onOpenChange={setFinding}>
-        <Dialog.Trigger asChild>
-          <Button variant="outline" className="review-find" aria-label={pendingCount ? `找视频，待审 ${pendingCount}` : '找视频'} title="找视频">
-            <Search size={16}/><span>找视频</span>{pendingCount > 0 && <strong>待审 {pendingCount}</strong>}
-          </Button>
-        </Dialog.Trigger>
-        <Dialog.Portal>
-          <Dialog.Overlay className="dialog-overlay"/>
-          <Dialog.Content className="dialog-content review-finder" aria-describedby={undefined}>
-            <header><Dialog.Title>找视频</Dialog.Title>
-              <Dialog.Close asChild><Button variant="ghost" aria-label="关闭"><X size={16}/></Button></Dialog.Close>
-            </header>
-            <div className="review-search-tools">
-              {(teamVideos.length > 0 || teamQuery) && (
-                <input
-                  className="review-team-search"
-                  type="search"
-                  value={teamQuery}
-                  onChange={e => setTeamQuery(e.target.value)}
-                  placeholder="搜项目 / 文件名 / 上传人…"
-                  aria-label="搜索团队审片视频"
-                />
-              )}
-              <div className="review-team-filter-group" role="group" aria-label="快速筛选视频">
-                {[
-                  ['all', `全部 ${allCount}`],
-                  ...(project ? [['project', '当前项目']] : []),
-                  ['submitted', `待审 ${submittedCount}`],
-                  ['returned', '已退回'],
-                ].map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={teamScope === key} onClick={() => setTeamScope(key)}>{label}</button>
-                ))}
-              </div>
-              {hasTeamFilter && <Button type="button" variant="outline" onClick={() => {
-                setTeamScope('all')
-                setTeamQuery('')
-              }}>{filteredTeamVideos.length || !teamVideos.length ? '清空筛选' : `查看全部 ${teamVideos.length} 条`}</Button>}
-            </div>
-            <div className="review-matches" key={teamScope + ':' + teamQuery}>
-              {!filteredTeamVideos.length && <p role="status">{emptyResults}</p>}
-              {(teamScope === 'submitted' ? pendingReviews : filteredTeamVideos).map(row => (
-                <button key={row.video.id} type="button" aria-label={reviewVideoLabel(row, project?.id)} aria-current={selectedId === row.video.id} disabled={uploading}
-                  onClick={() => { selectVideo(row.video.id, row.stage); setFinding(false) }}>
-                  <span><b>{row.project.name}</b>{row === latest && row.video.id !== video?.id && '（本项目最新）'} · {stageDisplayLabel(row.stage)} · 第 {row.version} 版
-                    <small>{[row.video.name, row.video.uploadedBy?.name, row.video.review?.submitter, reviewDate(row.video.createdAt),
-                      row.video.openCommentCount > 0 ? `待改 ${row.video.openCommentCount} 条` : row.video.hasComments && '有批注'].filter(Boolean).filter((v,i,a) => a.indexOf(v) === i).join(' · ')}</small>
-                  </span>
-                  <span>{reviewStatusLabel(row.video)}{selectedId === row.video.id && <Check size={14}/>}</span>
-                </button>
-              ))}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      {(project || missingProject) && <>
-        <label className="review-project-select" title={project?.name}>
-          <Picker disabled={uploading} aria-label="选择审片项目" value={project?.id || ''} onChange={event => {
-            setDismissedNotice('')
-            setSelection({ projectId: event.target.value })
-          }}>
-            {!project && <option value="" disabled>选择在用项目…</option>}
-            {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </Picker><ChevronDown size={14}/>
-        </label>
-        {project && reviewStages.length > 0 && (
-          <label className="review-stage-select" title={stageDisplayLabel(stage)}>
-            <Picker disabled={uploading} aria-label="选择审片阶段" value={stage?.id || ''} onChange={event => {
-              setDismissedNotice('')
-              setSelection({ projectId: project.id, stageId: event.target.value })
-            }}>
-              {reviewStages.map(item => <option key={item.id} value={item.id}>{stageDisplayLabel(item)}</option>)}
-            </Picker><ChevronDown size={14}/>
-          </label>
-        )}
-      </>}
-      {versionPicker}
+      {(project || missingProject) && <ReviewProjectPicker
+        triggerRef={projectTrigger} projects={projects} project={project} teamVideos={teamVideos} video={video} disabled={disabled}
+        onSelect={target => {
+          setDismissedNotice('')
+          setSelection(target)
+        }}
+      />}
+      {stage && <ReviewStagePicker
+        triggerRef={stageTrigger} stages={reviewStages} stage={stage} video={viewingVideo} archived={isViewingArchived}
+        disabled={disabled} onSelect={selectVideo}
+      />}
       <div className="review-focus-actions">
         {project && <Popover.Root>
           <Popover.Trigger asChild><Button variant="ghost" aria-label="更多操作" title="更多操作"><Ellipsis size={18}/></Button></Popover.Trigger>
@@ -363,6 +286,7 @@ export default function ReviewWorkspace({
             {stage?.link && <Button variant="outline" size="sm" asChild><a href={stage.link} target="_blank" rel="noopener noreferrer">阶段资料</a></Button>}
             {stage?.reviewUrl && <Button variant="outline" size="sm" asChild><a href={stage.reviewUrl} target="_blank" rel="noopener noreferrer">外部审片</a></Button>}
             {video && !isViewingArchived && <OriginalDownload stage={stage} video={video}/>}
+            {exportButtons}
           </Popover.Content></Popover.Portal>
         </Popover.Root>}
         {copyButton}

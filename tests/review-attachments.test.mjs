@@ -15,6 +15,32 @@ const files = [new File([png], '屏幕截图.png', { type: 'image/png' }), new F
 const source = await readFile(new URL('../src/VideoReview.jsx', import.meta.url), 'utf8')
 const commentAttempt = runInNewContext(source.match(/function commentAttempt\([\s\S]*?\n}/)[0] + '\ncommentAttempt', { crypto })
 
+test('普通和全屏意见框统一接收附件，阻止视频落到父级上传区，保留文字拖放', async () => {
+  for (const name of ['footage-composer', 'footage-fs-composer']) {
+    const form = source.match(new RegExp('<form className="' + name + '"[^>]+'))?.[0]
+    assert.match(form, /fileDrop\(attachFiles, busy\)/)
+  }
+  const dropSource = await readFile(new URL('../src/FileDrop.jsx', import.meta.url), 'utf8')
+  const fileDrop = runInNewContext(dropSource.match(/function fileDrop\([\s\S]*?\n}/)[0] + '\nfileDrop', {
+    clearFileOverHighlights() {},
+  })
+  const received = []
+  function drop(batch, busy) {
+    const event = new Event('drop', { cancelable: true })
+    event.dataTransfer = { files: batch }
+    const form = new EventTarget()
+    form.addEventListener('drop', fileDrop(items => received.push(...items), busy).onDrop)
+    form.dispatchEvent(event)
+    assert.equal(event.defaultPrevented, batch.length > 0)
+    assert.equal(event.cancelBubble, batch.length > 0)
+  }
+  drop([], false)
+  drop(files, true)
+  assert.deepEqual(received, [])
+  drop(files, false)
+  assert.deepEqual(received, files)
+})
+
 test('批注附件保留图片和视频的原始字节，限制格式、数量与总大小', () => {
   assert.equal(reviewAttachmentError(files), '')
   assert.match(reviewAttachmentError([new File([], 'empty.mov')]), /空文件/)
