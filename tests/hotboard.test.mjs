@@ -81,26 +81,19 @@ test('周四北京时间跨年切换；进行中不使用今天的数据，上�
   assert.equal(rankWeek({ week: today, today, rows: [next] }).works.length, 0)
 })
 
-test('日报缺期局部重试，重启复用；抓取、表格和参考库独立存储，同作品只算一次', async t => {
+test('停止第三方日报，抓取、表格和参考库独立存储，同作品只算一次', async t => {
   await isolate(t)
-  const calls = []
-  const board = createHotBoard({ now, fetchDay: async day => {
-    calls.push(day)
-    if (day === week) throw Error('该期暂缺')
-    return day === row.day ? [{ ...row, source: '公开样本', authorId: '', startFollowers: null }] : []
-  } })
+  const board = createHotBoard({ now })
+  assert.equal(board.refreshIssues,undefined)
   const items = [{ ...raw, category: '参考', id: 'x' }]
   await writeJson('topics.json', { revision: 12, items }, null)
-  await Promise.all([board.refreshIssues(), board.refreshIssues(), board.capture([raw, { ...raw, likes: null }])])
-  assert.equal(calls.length, 14)
+  await board.capture([raw, { ...raw, likes: null }])
   const first = await board.read()
   assert.equal(first.works.length, 1)
   assert.equal(first.works[0].inLibrary, true)
-  assert.match(first.warning, /1 期/)
+  assert.equal(first.warning, '')
   assert.equal(first.authors[0].gain, null)
-  const reload = createHotBoard({ now, fetchDay: async day => { calls.push(day); return [] } })
-  await reload.refreshIssues()
-  assert.deepEqual(calls.slice(14), [week])
+  const reload = createHotBoard({ now })
   assert.equal((await reload.read()).warning, '')
   const line = [url, title, '山水摄影', 'abc', week, row.day, '旅行相册', '合作数据', '120', '180', '30000'].join(',')
   await Promise.all([reload.importSheet(csv(line)), reload.importSheet(csv(line))])
