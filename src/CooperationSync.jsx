@@ -80,7 +80,7 @@ export default function CooperationSync({ projects, request, refresh, editProjec
   }
 
   return <>
-    <Button variant="outline" onClick={read} disabled={!projects.length}><RefreshCw size={15}/>同步合作</Button>
+    <Button variant="outline" size="sm" onClick={read} disabled={!projects.length}><RefreshCw size={15}/>同步合作</Button>
     <Modal open={open} className="cooperation-sync" title="同步合作"
       onOpenChange={value => { if (!saving && !value) { round.current++; setOpen(false) } }}
       description={loading ? '正在读取项目、商单和飞书文档（' + rows.length + '/' + total.current + '）' : '核对后只同步勾选的内容，已有排期默认保留。'}
@@ -97,7 +97,7 @@ export default function CooperationSync({ projects, request, refresh, editProjec
           {!row.done && row.changes.map(item => <label key={item.kind}>
             <input type="checkbox" checked={item.selected} disabled={disabled}
               onChange={e => patch(row.id, { changes: row.changes.map(c => c === item ? { ...item, selected:e.target.checked } : c) })}/>
-            <span>{item.label}　{item.before && item.before + ' → '}{item.status || item.date + ' ' + periodName(item.period)}</span>
+            <span>{item.label}　{item.before && item.before + ' → '}{item.status || item.date + ' ' + (item.endTime || periodName(item.period))}</span>
             <small>{item.source}</small>
           </label>)}
           {!row.done && !row.failed && !row.changes.length && <small>没有新的状态或节点日期</small>}

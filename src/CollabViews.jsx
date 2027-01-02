@@ -6,7 +6,7 @@ import { Badge as UIBadge } from './components/ui/badge.jsx'
 import { MemberAvatar } from './components/MemberAvatar.jsx'
 import { VideoDropButton } from './VideoReview.jsx'
 import { ExternalLink, OwnerOptions, options, projectFieldLabels } from './editors.jsx'
-import { linkedStepKey } from './studio-model.js'
+import { linkedStepKey, isTimelineNode, timelineKinds, timelineLabel } from './studio-model.js'
 import {
   categories, colors, countCarryoverProjects, dateRange, filterCollabProjects, filterTaskPairs,
   isCarryoverProject, isProjectFinished, isProjectOverdue, isStageOverdue,
@@ -49,10 +49,14 @@ export function CollabOwners({ members }) {
   </span>
 }
 
-export function CollabToolbar({ month, setMonth, months = [], members = [], filters, onFilter, onClearFilters, includeCarryover = true, onToggleCarryover, carryoverCount = 0, searchRef, page }) {
+export function CollabToolbar({ month, setMonth, months = [], members = [], filters, onFilter, onClearFilters, includeCarryover = true, onToggleCarryover, carryoverCount = 0, searchRef, page, stages = [] }) {
   const [filtersOpen, setFiltersOpen] = useState(false)
   const overview = page === 'overview'
-  const filterCount = [filters.owner, filters.type, filters.status].filter(Boolean).length
+  const timeline = page === 'timeline'
+  const nodeKinds = useMemo(() => timeline ? [...new Set([...timelineKinds,
+    ...stages.filter(stage => isTimelineNode(stage) && stage.status !== '已跳过').map(stage => stage.kind),
+  ])] : [], [timeline, stages])
+  const filterCount = [filters.owner, filters.type, filters.status, timeline && filters.node].filter(Boolean).length
   const filteredBy = Boolean(filterCount || filters.query)
   const ownerLabel = page === 'tasks' ? '全部执行人' : '全部负责人'
   return <div className={overview ? 'toolbar overview-toolbar' : 'toolbar'}>
@@ -97,9 +101,19 @@ export function CollabToolbar({ month, setMonth, months = [], members = [], filt
       </label>
       <label className="select-box hide-icon-mobile">
         <ListFilter size={15}/>
-        <select aria-label="项目状态筛选" value={filters.status} onChange={event => onFilter('status', event.target.value)}>
+        <select aria-label="项目状态筛选" value={timeline && filters.node ? 'node:' + filters.node : filters.status}
+          onChange={({ target: { value } }) => value.startsWith('node:') ? onFilter('node', value.slice(5)) : onFilter('status', value)}>
           <option value="">全部状态</option>
-          {options(projectStates)}
+          {timeline ? <>
+            <optgroup label="当前节点">
+              {nodeKinds.map(kind => <option key={kind} value={'node:kind:' + kind}>{timelineLabel(kind)}</option>)}
+            </optgroup>
+            <optgroup label="节点状态">
+              {['未开始','进行中','待审核','待修改','已停滞','已完成'].map(state =>
+                <option key={state} value={'node:' + state}>节点{state}</option>)}
+            </optgroup>
+            <optgroup label="项目状态">{options(projectStates)}</optgroup>
+          </> : options(projectStates)}
         </select>
         <ChevronDown size={14}/>
       </label>
@@ -169,7 +183,7 @@ export function OverviewOwnerChart({ projects, members, onFilter, selection }) {
   </Card>
 }
 
-export function OverviewProjectTable({ projects, month, owner, edit, onReset }) {
+export function OverviewProjectTable({ projects, month, owner, edit, onReset, syncControl }) {
   const today = todayDate()
   const ownersOf = project => projectOwnerIds(project).map(owner).filter(Boolean)
   return <Card className="panel overview-project-list">
@@ -178,6 +192,7 @@ export function OverviewProjectTable({ projects, month, owner, edit, onReset }) 
         <h2>项目信息 <span className="count-tag">{projects.length}</span></h2>
         <p className="desktop-only-hint">点击字段即可单独修改。</p>
       </div>
+      {syncControl}
     </div>
     {projects.length ? <>
       <div className="table-scroll desktop-only-table"><table className="project-table">
@@ -239,7 +254,7 @@ export function OverviewProjectTable({ projects, month, owner, edit, onReset }) 
   </Card>
 }
 
-export function OverviewWorkspace({ projects, month, members, filters, onFilter, owner, editProject, onReset }) {
+export function OverviewWorkspace({ projects, month, members, filters, onFilter, owner, editProject, onReset, syncControl }) {
   const [chartsOpen, setChartsOpen] = useState(false)
   const today = todayDate()
   const activeScheduled = projects.filter(p => ['已排期', '进行中'].includes(p.status)).length
@@ -264,7 +279,7 @@ export function OverviewWorkspace({ projects, month, members, filters, onFilter,
       <OverviewTypeChart projects={projects} selection={filters.type} onFilter={value => onFilter('type', value)}/>
       <OverviewOwnerChart projects={projects} members={members} selection={filters.owner} onFilter={value => onFilter('owner', value)}/>
     </div>
-    <OverviewProjectTable projects={projects} month={month} owner={owner} edit={editProject} onReset={month || Object.values(filters).some(Boolean) ? onReset : undefined}/>
+    <OverviewProjectTable syncControl={syncControl} projects={projects} month={month} owner={owner} edit={editProject} onReset={month || Object.values(filters).some(Boolean) ? onReset : undefined}/>
   </>
 }
 

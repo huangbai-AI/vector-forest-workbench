@@ -2,13 +2,16 @@ import { createHash } from 'node:crypto'
 import { fail } from './storage.mjs'
 import { readProjectDocument } from './content-sources.mjs'
 import { coverDocumentUrl } from './src/cover-draft.js'
-import { halfDate, halfLabel, halfPeriod, isProjectClosed, release, stagePoint, projectStates } from './src/model.js'
-import { timelineKinds, timelineLabel, workflowStatus, linkedStepKey } from './src/studio-model.js'
+import { halfDate, nodeTime, shiftClock, halfPeriod, isProjectClosed, release, stagePoint, projectStates } from './src/model.js'
+import { isTimelineNode, milestoneKinds, timelineKinds, timelineLabel, workflowStatus, linkedStepKey } from './src/studio-model.js'
 import { statusEmoji, syncProjectTitle } from './studio-feishu-title.mjs'
 
-const names = { 大纲: '大纲审核', 脚本: '脚本审核', 初稿: '视频初稿', 发布: release, 发稿: release, 上线: release }
-const day = String.raw`(?<![\d.])(?:(?:20\d{2})[年./-])?\d{1,2}[月./-]\d{1,2}(?![\d.])(?:日|号)?(?:\s*(?:上午|下午|晚上|中午))?`
-const kind = '(?:视频初稿|大纲|脚本|初稿|发布|发稿|上线)'
+// 先匹配所有协作阶段，再取四个默认节点，避免“选题 1.1，大纲 1.2”把选题日期记到大纲上。
+const names = Object.fromEntries(milestoneKinds.flatMap(kind => [[kind.normalize('NFKC'), kind], [timelineLabel(kind), kind]]))
+Object.assign(names, { 发稿: release, 上线: release, 发布与分享: release })
+const day = String.raw`(?<![\d.])(?:(?:20\d{2})[年./-])?\d{1,2}[月./-]\d{1,2}(?![\d.])(?:日|号)?(?:\s*(?:上午|下午|晚上|中午))?(?:\s*(?:[01]?\d|2[0-3]):[0-5]\d)?`
+const stageNames = [...Object.keys(names), '拍摄', '录制', '剪辑', '粗剪', '精剪', '封面', '修改']
+const kind = '(?:' + stageNames.sort((a, b) => b.length - a.length).join('|') + ')'
 const sep = '[ \\t:：|，,]*(?:计划|提交|完成|交付|时间|日期|截止|前|交|出|审|定稿|确认)*[ \\t:：|]*'
 const pairs = new RegExp('(' + day + ')' + sep + '(' + kind + ')|(' + kind + ')' + sep + '(' + day + ')', 'gu')
 
@@ -19,14 +22,19 @@ export function readSchedule(text, month) {
   for (const row of String(text || '').normalize('NFKC').split(/[\n；;]/)) {
     if (/取消|作废|待定|仅举例|示例|暂不/.test(row)) continue
     for (const match of row.matchAll(pairs)) {
+      const kind = names[match[2] || match[3]]
+      if (!timelineKinds.includes(kind)) continue
       const raw = match[1] || match[4]
-      const numbers = raw.match(/\d+/g).map(Number)
+      const clock = raw.match(/(\d{1,2}):(\d{2})$/)
+      const numbers = raw.slice(0, clock?.index).match(/\d+/g).map(Number)
       const d = numbers.pop(), mo = numbers.pop()
       const y = numbers.pop() || year + (mo - m > 6 ? -1 : m - mo > 6 ? 1 : 0)
       const date = [y, mo, d].map(n => String(n).padStart(2, '0')).join('-')
       if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0,10) !== date) continue
       const period = raw.includes('上午') ? 'am' : /下午|晚上|中午/.test(raw) ? 'pm' : ''
-      result.push({ kind: names[(match[2] || match[3]).replace('视频', '')], date, period })
+      let time = clock && clock[0].padStart(5, '0')
+      if (time && period) time = shiftClock(time, period)
+      result.push({ kind, date, period: time ? (time < '12:00' ? 'am' : 'pm') : period, ...(time && { endTime:time }) })
     }
   }
   return result
@@ -43,6 +51,13 @@ export function internalDocument(project, deal) {
 
 export function syncVersion(project, stages, deal) {
   return createHash('sha256').update(JSON.stringify([project, stages, deal])).digest('hex')
+}
+
+function canSyncNode(project, stages, kind, matches) {
+  if (matches.length > 1) return false
+  const stage = matches[0]
+  if (stage && (!isTimelineNode(stage) || stage.status === '已跳过')) return false
+  return workflowStatus(project, stages, linkedStepKey(kind)) !== 'skipped'
 }
 
 export async function cooperationPreview(project, stages, deal, read = readProjectDocument) {
@@ -66,20 +81,23 @@ export async function cooperationPreview(project, stages, deal, read = readProje
   const changes = []
   for (const kind of timelineKinds) {
     const targets = stages.filter(st => st.kind === kind)
-    if (targets.length > 1 || workflowStatus(project, stages, linkedStepKey(kind)) === 'skipped') continue
+    if (!canSyncNode(project, stages, kind, targets)) continue
     const target = targets[0]
     const current = target || kind === release ? stagePoint(target || { kind }, project) : null
     const entries = dates.filter(item => item.kind === kind)
     if (!entries.length) continue
-    if (new Set(entries.map(item => item.date)).size > 1 || new Set(entries.map(item => item.period).filter(Boolean)).size > 1) {
+    if (new Set(entries.map(item => item.date)).size > 1 || new Set(entries.map(item => item.period).filter(Boolean)).size > 1 ||
+        new Set(entries.map(item => item.endTime).filter(Boolean)).size > 1) {
       warnings.push(timelineLabel(kind) + '有多个日期或时段，已跳过，请核对原文。')
       continue
     }
-    const entry = entries.find(item => item.period) || entries[0]
+    const entry = entries.find(item => item.endTime) || entries.find(item => item.period) || entries[0]
     const period = entry.period || (current === null ? 'pm' : halfPeriod(current))
-    if (current !== null && entry.date === halfDate(current) && period === halfPeriod(current)) continue
+    const oldTime = (kind === release ? project : target)?.endTime
+    const endTime = entry.endTime || shiftClock(oldTime, period)
+    if (current !== null && entry.date === halfDate(current) && period === halfPeriod(current) && endTime === (oldTime || '')) continue
     changes.push({ kind, date: entry.date, period, source: entry.source, label: timelineLabel(kind),
-      before: current === null ? '' : halfLabel(current), selected: current === null && !isProjectClosed(project) })
+      ...(endTime && { endTime }), before: current === null ? '' : nodeTime(target || { kind }, project), selected: current === null && !isProjectClosed(project) })
   }
   // 没有开始日时给出可取消的建议，让已知节点落在总排期条内。
   const first = changes.filter(item => item.kind !== release && item.selected).sort((a,b) => a.date.localeCompare(b.date))[0]
@@ -134,24 +152,24 @@ export function applyCooperation(data, input, deal, actor, changeData) {
     }
   }
   const changes = input.changes
-  if (!Array.isArray(changes) || changes.length > 6) fail('请重新读取合作排期')
+  if (!Array.isArray(changes) || changes.length > timelineKinds.length + 2) fail('请重新读取合作排期')
   const status = changes.find(c => c.kind === 'status')?.status
   const start = changes.find(c => c.kind === 'start')
   const publishing = changes.find(c => c.kind === release)
   if (status || start) patch('project.save', project.id, {
     ...project, status:status || project.status,
     ...(start && { start:start.date, startPeriod:start.period }),
-    ...(start && publishing && { end:publishing.date, endPeriod:publishing.period }),
+    ...(start && publishing && { end:publishing.date, endPeriod:publishing.period, endTime:publishing.endTime }),
   }, Boolean(start))
   // 先更新发布日，使后续阶段的越界检查依据新范围。
   for (const kind of [release, ...timelineKinds.filter(k => k !== release)]) {
     const item = changes.find(c => c.kind === kind)
     if (!item) continue
     const matching = stages.filter(s => s.kind === kind)
-    if (!item.date || matching.length > 1 || workflowStatus(project, stages, linkedStepKey(kind)) === 'skipped') fail('节点已变更，请重新核对')
+    if (!item.date || !canSyncNode(project, stages, kind, matching)) fail('节点已变更，请重新核对')
     const stage = matching[0]
     patch('stage.save',stage?.id,{ projectId:project.id, kind, name:kind, status:'未开始', ...stage,
-      end:item.date, endPeriod:item.period, milestone:true })
+      end:item.date, endPeriod:item.period, endTime:item.endTime, milestone:true })
   }
   if (impacts.length) {
     const scheduleImpact = {}

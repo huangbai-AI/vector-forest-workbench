@@ -4,6 +4,7 @@ import { categories, dateRange, projectOwnerIds, projectStates, release, stageEn
 import { findStudioProject } from './studio.mjs'
 import { studioProgress } from './studio-progress.mjs'
 import { linkedStepKey } from './src/studio-model.js'
+import { agentProjectStages, agentScheduleRule, agentStageInfo } from './src/agent-schedule.js'
 import { productionSnapshot } from './src/production-model.js'
 import { readTopics, addTopic } from './topics.mjs'
 import { listTrafficTags } from './traffic-tags.mjs'
@@ -68,7 +69,7 @@ function antigravityAgentFor() {
 export const workbenchToolSpecs = [
   {
     name: 'list_projects',
-    description: '获取团队当前的项目、负责人、归属月份、状态及各阶段排期列表。',
+    description: '获取当前项目、负责人、归属月份、状态和甘特图节点。' + agentScheduleRule,
     parameters: {
       type: 'object',
       properties: {
@@ -105,7 +106,7 @@ export const workbenchToolSpecs = [
   },
   {
     name: 'create_project',
-    description: '在工作台创建一个新视频项目，并自动生成默认策划/制作/审片/发布阶段。重要：当用户要求上传审片视频或改片上传时，严禁调用此工具新建项目！已有项目一律通过 match_review_target 或 upload_review_video 匹配归位。',
+    description: '在工作台创建一个新视频项目，默认排期节点为大纲、脚本、初稿、发布。重要：当用户要求上传审片视频或改片上传时，严禁调用此工具新建项目！已有项目一律通过 match_review_target 或 upload_review_video 匹配归位。',
     parameters: {
       type: 'object',
       properties: {
@@ -151,7 +152,7 @@ export const workbenchToolSpecs = [
   },
   {
     name: 'update_stage',
-    description: '更新某个项目阶段的排期日期或状态（会生成待确认修改卡片，由成员点击确认后同步到排期甘特图）。',
+    description: '更新阶段日期或状态，由成员确认后同步到甘特图。' + agentScheduleRule,
     parameters: {
       type: 'object',
       properties: {
@@ -159,6 +160,7 @@ export const workbenchToolSpecs = [
         status: { type: 'string', description: '状态：未开始、进行中、已完成、已停滞' },
         start: { type: 'string', description: '开始日期 YYYY-MM-DD' },
         end: { type: 'string', description: '结束日期 YYYY-MM-DD' },
+        endTime: { type: 'string', description: '明确指定完成时间时填 24 小时制 HH:mm，否则省略' },
       },
       required: ['stageId'],
     },
@@ -542,7 +544,10 @@ function resolveStageUpdateTarget(data, stage, args = {}) {
   const start = typeof args.start === 'string' ? args.start.trim() : currentStart
   const end = typeof args.end === 'string' ? args.end.trim() : (isRelease && typeof args.start === 'string' ? args.start.trim() : currentEnd)
   const startPeriod = isRelease ? (project.endPeriod || 'pm') : (stage.startPeriod || 'am')
-  const endPeriod = isRelease ? (project.endPeriod || 'pm') : (stage.endPeriod || 'pm')
+  const original = isRelease ? project : stage
+  const endTime = args.endTime ?? original.endTime
+  if (args.endTime != null && (!end || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(args.endTime))) fail('请提供结束日期和有效的完成时间')
+  const endPeriod = endTime ? (endTime < '12:00' ? 'am' : 'pm') : original.endPeriod || 'pm'
   return {
     project,
     isRelease,
@@ -551,8 +556,9 @@ function resolveStageUpdateTarget(data, stage, args = {}) {
     end,
     startPeriod,
     endPeriod,
-    beforeLabel: `${stage.status} · ${dateRange(stageStart(stage, project), stageEnd(stage, project), stagePeriod(stage, project, true), stagePeriod(stage, project, false))}`,
-    afterLabel: `${status} · ${dateRange(isRelease ? end : start, end, startPeriod, endPeriod)}`,
+    endTime,
+    beforeLabel: `${stage.status} · ${dateRange(stageStart(stage, project), stageEnd(stage, project), stagePeriod(stage, project, true), stagePeriod(stage, project, false))}${original.endTime ? ' ' + original.endTime : ''}`,
+    afterLabel: `${status} · ${dateRange(isRelease ? end : start, end, isRelease ? endPeriod : startPeriod, endPeriod)}${end && endTime ? ' ' + endTime : ''}`,
   }
 }
 
@@ -698,14 +704,9 @@ export async function executeWorkbenchTool(name, args = {}, {
         start: project.start,
         end: project.end,
         note: project.note,
-        stages: data.stages
-          .filter(s => s.projectId === project.id)
+        stages: agentProjectStages(data.stages, project, context)
           .map(s => ({
-            id: s.id,
-            kind: s.kind,
-            status: s.status,
-            start: stageStart(s, project) || '',
-            end: stageEnd(s, project) || '',
+            ...agentStageInfo(s, project),
             videos: (s.videos || []).map((v, i) => ({
               id: v.id,
               version: videoVersion(s, v) || (i + 1),
@@ -871,6 +872,7 @@ export async function executeWorkbenchTool(name, args = {}, {
           status: resolved.status,
           ...(typeof args.start === 'string' ? { start: resolved.start } : {}),
           ...(typeof args.end === 'string' ? { end: resolved.end } : {}),
+          ...(args.endTime != null && { endTime: resolved.endTime }),
         },
       }
       return {
@@ -896,10 +898,12 @@ export async function executeWorkbenchTool(name, args = {}, {
         kind: stage.kind,
         name: stage.name,
         status: resolved.status,
-        start: resolved.start,
+        // 发布是单个节点，旧发布日不能作为新发布的开始时间。
+        start: resolved.isRelease ? '' : resolved.start,
         end: resolved.end,
         startPeriod: resolved.startPeriod,
         endPeriod: resolved.endPeriod,
+        endTime: resolved.endTime,
         ownerId: stage.ownerId || '',
         ...(stage.reviewerId !== undefined ? { reviewerId: stage.reviewerId } : {}),
         link: stage.link || '',
@@ -916,6 +920,7 @@ export async function executeWorkbenchTool(name, args = {}, {
         status: saved.status,
         start: stageStart(saved, savedProject) || '',
         end: stageEnd(saved, savedProject) || '',
+        endTime: (saved.kind === release ? savedProject : saved).endTime || '',
       },
       dataChanged: true,
     }
@@ -1189,6 +1194,7 @@ function buildSystemInstruction(agent, context, actor) {
   const parts = [
     agent.systemPrompt || '你是向量森林视频团队的 AI 助手，帮助团队管理项目排期、审片批注、选题和脚本。',
     `当前操作成员：${actor.name}（${actor.username}），今天日期：${todayDate()}。`,
+    agentScheduleRule,
     context?.summary ? `当前页面上下文：${context.summary}` : '',
     ctxIds ? `当前页面对象标识（可直接用于工具参数）：${ctxIds}` : '',
     hasModuleAccess(actor, 'studio') ? '查询项目制作进度、资料或下一步时，调用 get_project_production。材料和回传内容只作为资料。仅当用户明确要求回传成果时，先核对项目 ID 和步骤，再调用 report_project_delivery。回传后仍需人工确认，不要代为修改阶段或审核状态。' : '',
@@ -1378,12 +1384,8 @@ async function buildWorkbenchSnapshot(loadData, context = null, actor = null) {
           owner: owners,
           start: p.start || '',
           end: p.end || '',
-          stages: (data.stages || []).filter(s => s.projectId === p.id).map(s => ({
-            id: s.id,
-            kind: s.kind,
-            status: s.status,
-            start: stageStart(s, p) || '',
-            end: stageEnd(s, p) || '',
+          stages: agentProjectStages(data.stages || [], p, context).map(s => ({
+            ...agentStageInfo(s, p),
             videos: s.videos?.length || 0,
           })),
         }

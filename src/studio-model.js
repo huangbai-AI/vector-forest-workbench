@@ -62,6 +62,8 @@ export const milestoneKinds = Object.values(stageTypes).flat()
 
 const timelineLabels = { 大纲审核: '大纲', 脚本审核: '脚本', 视频初稿: '初稿', '发布／发稿': '发布' }
 export const timelineKinds = Object.keys(timelineLabels)
+// 旧项目中，排过日期、上传视频和完成协作都不代表用户手动选了这个节点。
+export const isTimelineNode = stage => stage.timelineVisible ?? timelineKinds.includes(stage.kind)
 export const timelineLabel = kind => Object.hasOwn(timelineLabels, kind) ? timelineLabels[kind] : milestoneName(kind)
 
 export function stageTypesFor(key) {

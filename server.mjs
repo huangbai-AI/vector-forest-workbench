@@ -40,7 +40,7 @@ import { hotBoard } from './hotboard.mjs'
 import { listTrafficTags, trafficTags } from './traffic-tags.mjs'
 import { topicSearch } from './studio-topics.mjs'
 import { materialKind } from './src/project-material.js'
-import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, isProjectFinished, projectOwnerIds, projectStates, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
+import { analyzeScheduleImpact, analyzeStageImpact, categories, defaultStageKinds, isProjectFinished, projectOwnerIds, projectStates, shiftClock, shiftStageSlots, stageStates, kinds, release, halfNumber, todayDate } from './src/model.js'
 import { linkedStepKey, milestoneKinds, stageReviewLocks, workflowStageStatus } from './src/studio-model.js'
 import {
   applyBatchTopicEnrichments, cleanupTopicMedia, healTopicCoversAndPreviews, importFavorites, importWeeklyHot, addTopic,
@@ -248,13 +248,18 @@ function checkedPeriod(value, fallback) {
   return value || fallback
 }
 
-function dateFields(input) {
+function dateFields(input, existing) {
   const start = validDate(input.start)
   const end = validDate(input.end)
   const startPeriod = checkedPeriod(input.startPeriod, 'am')
-  const endPeriod = checkedPeriod(input.endPeriod, 'pm')
-  if (start && end && halfNumber(start,startPeriod) > halfNumber(end,endPeriod)) fail('结束时间应在开始时间之后')
-  return { start, end, startPeriod, endPeriod }
+  const period = checkedPeriod(input.endPeriod, existing?.endPeriod || 'pm')
+  const clock = input.endTime === undefined ? existing?.endTime || '' : input.endTime
+  if (typeof clock !== 'string' || (clock && !/^([01]\d|2[0-3]):[0-5]\d$/.test(clock))) fail('请填写有效的时间，如 09:30')
+  // 旧入口只会修改半天。新输入的具体时间优先，原时间随半天移动。
+  const endTime = !end ? '' : clock === existing?.endTime ? shiftClock(clock, period) : clock
+  const endPeriod = endTime ? (endTime < '12:00' ? 'am' : 'pm') : period
+  if (start && end && halfNumber(start, startPeriod) > halfNumber(end, endPeriod)) fail('结束时间应在开始时间之后')
+  return { start, end, startPeriod, endPeriod, endTime }
 }
 
 function ownerId(data, value, existingAllowed = []) {
@@ -298,7 +303,7 @@ function normalizeProject(input, data, existing = null) {
     ...(input.reviewerId !== undefined ? { reviewerId: ownerId(data, input.reviewerId, existing?.reviewerId ? [existing.reviewerId] : []) } : {}),
     ...(input.sourceTopicId !== undefined ? { sourceTopicId: string(input.sourceTopicId, 80) } : {}),
     ...(input.dealId !== undefined ? { dealId: string(input.dealId, 80) } : {}),
-    ...dateFields(input),
+    ...dateFields(input, existing),
     platforms: [...new Set(input.platforms.map(platform => string(platform, 45)).filter(Boolean))],
     link: checkedLink(input.link), note: string(input.note, 6000),
   }
@@ -441,7 +446,7 @@ function changeData(data, { action, id, input, revision }, actor, source) {
     } else if (!existing && managedStatus) {
       status = managedStatus
     }
-    const dates = dateFields(input)
+    const dates = dateFields(input, kind === release ? project : existing)
     if (kind === release && data.stages.some(stage => stage.projectId === projectId && stage.kind === release && stage.id !== existing?.id)) fail('此项目已有发布节点')
     const checkedOwnerId = ownerId(data, input.ownerId, existing?.ownerId ? [existing.ownerId] : [])
     const checkedReviewerId = input.reviewerId !== undefined
@@ -463,6 +468,8 @@ function changeData(data, { action, id, input, revision }, actor, source) {
       }
       project.end = end || ''
       project.endPeriod = endPeriod
+      project.endTime = dates.endTime
+      delete dates.endTime
       project.updatedAt = now
       dates.start = ''
       dates.end = ''
@@ -486,6 +493,7 @@ function changeData(data, { action, id, input, revision }, actor, source) {
     }
     const stage = {
       projectId, kind, name, ...dates, status,
+      ...(typeof input.timelineVisible === 'boolean' ? { timelineVisible: input.timelineVisible } : {}),
       ownerId: checkedOwnerId,
       ...(checkedReviewerId !== undefined ? { reviewerId: checkedReviewerId } : {}),
       link: checkedLink(input.link), reviewUrl: checkedLink(input.reviewUrl),
@@ -1625,6 +1633,7 @@ export async function api(request, response) {
           if (!proj) return null
           proj.end = result.deal.deliveryDate || ''
           proj.endPeriod = result.deal.deliveryPeriod || 'pm'
+          proj.endTime = proj.end ? shiftClock(proj.endTime, proj.endPeriod) : ''
           if (proj.end && proj.status === '未排期') {
             proj.status = '已排期'
             changedStatus = proj
@@ -1728,11 +1737,8 @@ export async function api(request, response) {
           }
         } else {
           created = true
-          const end = validDate(body.input.end)
-          const endPeriod = checkedPeriod(body.input.endPeriod, 'pm')
-          const start = validDate(body.input.start)
-          const startPeriod = checkedPeriod(body.input.startPeriod, 'am')
-          if (start && end && halfNumber(start, startPeriod) > halfNumber(end, endPeriod)) fail('结束时间应在开始时间之后')
+          const dates = dateFields(body.input)
+          const { end } = dates
           const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(body.input.month) ? body.input.month : (end || todayDate()).slice(0, 7)
           const projectCats = Array.isArray(body.input.categories)
             ? [...new Set(body.input.categories.filter(c => categories.includes(c)))]
@@ -1760,10 +1766,7 @@ export async function api(request, response) {
             sourceTopicId: topic.id,
             sourceTopicIds: [topic.id],
             ...(body.input.dealId ? { dealId: string(body.input.dealId, 80) } : {}),
-            start,
-            end,
-            startPeriod,
-            endPeriod,
+            ...dates,
             platforms: Array.isArray(body.input.platforms) ? [...new Set(body.input.platforms.map(p => string(p, 45)).filter(Boolean))] : [],
             link: checkedLink(body.input.link),
             note: string(body.input.note, 6000),
@@ -1855,13 +1858,12 @@ export async function api(request, response) {
         } else {
           created = true
           const hasEndInput = Object.hasOwn(body.input, 'end')
-          const end = validDate(hasEndInput ? body.input.end : deal.deliveryDate)
-          const endPeriod = checkedPeriod(body.input.endPeriod || deal.deliveryPeriod, 'pm')
-          const start = validDate(body.input.start)
-          const startPeriod = checkedPeriod(body.input.startPeriod, 'am')
-          if (start && end && halfNumber(start, startPeriod) > halfNumber(end, endPeriod)) {
-            fail('结束时间应在开始时间之后')
-          }
+          const dates = dateFields({
+            ...body.input,
+            end: hasEndInput ? body.input.end : deal.deliveryDate,
+            endPeriod: body.input.endPeriod || deal.deliveryPeriod,
+          })
+          const { start, end, startPeriod, endPeriod } = dates
           const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(body.input.month) ? body.input.month : (end || start || todayDate()).slice(0, 7)
           const projectCats = Array.isArray(body.input.categories)
             ? [...new Set(body.input.categories.filter(c => categories.includes(c)))]
@@ -1898,10 +1900,7 @@ export async function api(request, response) {
             reviewerId: ownerId(data, body.input.reviewerId),
             dealId: deal.id,
             ...(sourceTopicId ? { sourceTopicId } : {}),
-            start,
-            end,
-            startPeriod,
-            endPeriod,
+            ...dates,
             platforms: Array.isArray(body.input.platforms) ? [...new Set(body.input.platforms.map(p => string(p, 45)).filter(Boolean))] : [],
             // A2: Client briefLink stays strictly inside the brief reference step, never auto-assigned as internal writing project.link.
             link: checkedLink(body.input.link),

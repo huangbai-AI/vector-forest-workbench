@@ -95,13 +95,11 @@
 .deals-toolbar { flex-wrap: wrap; }
 .deals-search { width: 196px; margin-left: 0; }
 .timeline-shift-toggle { color: var(--muted-foreground); }
-.timeline-studio-jump { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; }
-.timeline-studio-jump:hover { background: var(--accent); color: var(--foreground); }
-.timeline-weeks > span { min-height: 35px; display: grid; align-content: center; text-align: center; border-right: 1px solid var(--border); font-size: 11px; }
+.timeline-panel .timeline-grid { --fixed: 260px; }
+.timeline-row-actions { display: flex; flex: none; align-items: center; gap: 2px; }
 .timeline-panel .timeline-project small { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .timeline-project small > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-project output { color: var(--vf-info); font-size: 12px; font-variant-numeric: tabular-nums; }
-.timeline-head .tabs { height: var(--vf-control); }
 .timeline-panel .timeline-scroll { overflow-anchor: none; }
 .timeline-panel .axis .timeline-track, .timeline-panel .months span, .timeline-panel .track-body { overflow: clip; }
 .timeline-panel .months b { position: sticky; left: calc(var(--fixed) + 7px); font-weight: 600; }
@@ -137,10 +135,13 @@
   .timeline-panel .months b { left: calc(var(--fixed) + 3px); font-size: 10px; }
   .timeline-panel .timeline-fixed { padding-inline: 5px; }
   .timeline-panel .timeline-project small > span:last-child { display: none; }
-  .timeline-panel .timeline-studio-jump { display: none; }
+  .timeline-panel .timeline-project:not(.selected) + .timeline-row-actions :is(.timeline-studio-jump, .timeline-edit) { display: none; }
+  .timeline-panel .timeline-fixed:has(.timeline-project.selected) { flex-direction: column; justify-content: center; align-items: stretch; gap: 0; }
+  .timeline-panel .timeline-project.selected { flex: none; }
+  .timeline-panel .timeline-row-actions { justify-content: space-between; }
   .timeline-panel .timeline-project { min-height: 44px; }
   .timeline-panel .timeline-head .panel-actions { gap: 6px; }
-  .timeline-panel .timeline-fixed .icon-button:not(.timeline-studio-jump) { width: 44px; height: 44px; }
+  .timeline-panel .timeline-row-actions .icon-button { width: 44px; height: 44px; }
 }
 .mobile-only-hint { display: none; }
 
