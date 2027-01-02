@@ -21,6 +21,7 @@ import WeeklyHotConfigPanel, {
 import { FAVORITE_PUBLISH_WINDOW_OPTIONS } from './favorite-rules.js'
 import TopicPlayer, { OriginalTopicLink } from './TopicPlayer.jsx'
 import TeamDevicesSection from './TeamDevicesSection.jsx'
+import WeeklySpaceInspectionSection from './WeeklySpaceInspectionSection.jsx'
 import RoleAccessSection from './RoleAccessSection.jsx'
 import { isUserSuperAdmin } from './modules.js'
 import { syncLocalDeviceNow } from './local-device-bridge.js'
@@ -2693,6 +2694,15 @@ export default function OpsMonitorWorkspace({ active = true, refreshAuth, onAler
         renderServicesBar={renderNodeServicesGrid}
         onToggleDeviceConfig={updateDeviceToggle}
         toggleBusyKey={toggleBusyKey}
+        onApplyMonitor={applySnapshot}
+        onNotice={msg => setCmdNotice(msg)}
+      />
+
+      {/* 1.6 每周空间与飞书清理巡检（本机磁盘/剪映缓存/大文件只读盘点 + 飞书空间配额与瘦身清单） */}
+      <WeeklySpaceInspectionSection
+        spaceInspection={data.spaceInspection}
+        canAdminOps={Boolean(data.canControlOps)}
+        formatMonitorTime={formatMonitorTime}
         onApplyMonitor={applySnapshot}
         onNotice={msg => setCmdNotice(msg)}
       />

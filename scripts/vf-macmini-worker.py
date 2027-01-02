@@ -4758,6 +4758,59 @@ def handle_control_command(base_url: str, api_key: str, host: str, cmd_obj: dict
 
 
 _PROCESSED_RESET_KEYS: OrderedDict[str, bool] = OrderedDict()
+_PROCESSED_SPACE_REQ_IDS: OrderedDict[str, bool] = OrderedDict()
+
+
+def handle_remote_space_inspection_request(base_url: str, api_key: str, host: str, req_obj: dict) -> None:
+    """响应云端工作台下发的每周定时/手动磁盘缓存与飞书空间体检或安全白名单缓存清理指令。"""
+    req_id = str(req_obj.get("requestId") or "").strip()
+    if not req_id or req_id in _PROCESSED_SPACE_REQ_IDS:
+        return
+    _PROCESSED_SPACE_REQ_IDS[req_id] = True
+    while len(_PROCESSED_SPACE_REQ_IDS) > 64:
+        _PROCESSED_SPACE_REQ_IDS.popitem(last=False)
+
+    mode = "clean" if str(req_obj.get("mode") or "") == "clean" else "inspect"
+    targets = [str(x).strip() for x in (req_obj.get("targets") or []) if str(x).strip() in ("jianying_cache", "app_cache")]
+    large_mb = max(10, min(20480, int(req_obj.get("largeFileThresholdMb") or 500)))
+    auto_clean = bool(req_obj.get("autoCleanSafeCache"))
+    inspector_py = Path(__file__).resolve().parent / "vf-space-cleanup-inspector.py"
+    if not inspector_py.is_file():
+        log(f"未找到空间巡检脚本 {inspector_py}，略过远程请求 {req_id}")
+        return
+    cmd = [sys.executable, str(inspector_py), "--mode", mode, "--large-file-mb", str(large_mb)]
+    if mode == "clean":
+        if not targets:
+            log(f"拒绝执行未指定白名单目标的远程清理指令 {req_id}")
+            return
+        cmd.extend(["--targets", ",".join(targets)])
+    elif auto_clean:
+        cmd.append("--auto-clean-safe")
+
+    log(f"开始执行空间巡检指令 {req_id} (mode={mode})")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        parsed = json.loads((proc.stdout or "").strip() or "{}")
+        if proc.returncode != 0 or not parsed.get("ok"):
+            log(f"空间巡检指令 {req_id} 执行未通过: {(proc.stderr or proc.stdout or '')[:180]}")
+            return
+        post_workbench(
+            base_url,
+            api_key,
+            "ops.reportSpaceInspection",
+            {
+                **parsed,
+                "requestId": req_id,
+                "trigger": str(req_obj.get("trigger") or ("clean" if mode == "clean" else "manual")),
+                "slotKey": str(req_obj.get("slotKey") or ""),
+                "triggeredBy": str(req_obj.get("requestedBy") or "Mac mini 节点"),
+                "host": parsed.get("host") or host,
+            },
+            timeout_s=20,
+        )
+        log(f"空间巡检指令 {req_id} 已上报完成")
+    except Exception as exc:
+        log(f"空间巡检指令 {req_id} 上报失败: {sanitize_log_text(exc, 160)}")
 _CACHED_RESET_RESULTS: OrderedDict[str, dict] = OrderedDict()
 MAX_PROCESSED_RESET_KEYS = 96
 
@@ -4888,6 +4941,9 @@ def drain_control_commands_nonblocking(
                 resets = resp.get("accountResets") if isinstance(resp, dict) else []
                 if isinstance(resets, list) and resets:
                     process_account_resets(base_url, api_key, host, resets)
+                space_req = resp.get("spaceInspectionRequest") if isinstance(resp, dict) else None
+                if isinstance(space_req, dict) and space_req.get("requestId"):
+                    handle_remote_space_inspection_request(base_url, api_key, host, space_req)
             commands = resp.get("commands") if isinstance(resp, dict) else []
             if not isinstance(commands, list) or not commands:
                 break
@@ -5006,6 +5062,9 @@ def sleep_with_command_polling(base_url: str, api_key: str, host: str, total_sle
             resets = resp.get("accountResets") if isinstance(resp, dict) else []
             if isinstance(resets, list) and resets:
                 process_account_resets(base_url, api_key, host, resets)
+            space_req = resp.get("spaceInspectionRequest") if isinstance(resp, dict) else None
+            if isinstance(space_req, dict) and space_req.get("requestId"):
+                handle_remote_space_inspection_request(base_url, api_key, host, space_req)
             commands = resp.get("commands") if isinstance(resp, dict) else []
             if isinstance(commands, list) and commands:
                 for cmd_obj in commands:
